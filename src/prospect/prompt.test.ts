@@ -20,6 +20,23 @@ describe("generatorSystemPrompt", () => {
     expect(prompt).not.toContain("[firstName not set]");
   });
 
+  it("stages Rhieza's three objections and the interruption in her words", () => {
+    const prompt = generatorSystemPrompt(seed);
+    expect(prompt).toContain("I'm kind of in the middle of something here. What's this about?");
+    expect(prompt).toContain("We've already got GPS on our trucks.");
+    expect(prompt).toContain("Can you just send me some information? I'll take a look.");
+    expect(prompt).toContain("I don't know. Let me think about it.");
+    expect(prompt).toContain("Tell you what, I'm gonna pass. Thanks.");
+    expect(prompt).toContain("Do not agree to a meeting before Stage 5.");
+    expect(prompt).toContain("You tell me, you called me.");
+  });
+
+  it("does not let a bare okay or a permission question move the call", () => {
+    const prompt = generatorSystemPrompt(seed);
+    expect(prompt).toContain("Not really. What's this about?");
+    expect(prompt).toContain("moves nothing forward");
+  });
+
   it("forbids coaching, deadbolt, and script, and names the AI answer", () => {
     const prompt = generatorSystemPrompt(seed);
     expect(prompt).toContain("Never coach");

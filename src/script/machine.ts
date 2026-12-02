@@ -10,7 +10,9 @@ import type {
 } from "../types/index.ts";
 import { PickerError } from "../types/index.ts";
 
-const RECENT_TURN_LIMIT = 6;
+// A whole call fits (calls stop at the minute limit), so the prospect remembers which
+// objections it has already used instead of repeating one after six turns.
+const RECENT_TURN_LIMIT = 40;
 const MS_PER_MINUTE = 60_000;
 
 export function allowedLineIds(script: ScriptConfig, state: SessionState): string[] {
@@ -176,6 +178,9 @@ export async function turnStep(
     const validStages = allowedNextStages(script, state.stage);
     const validEnd =
       endReason === undefined || endReason === "booked" || endReason === "prospect_ended";
+    // Agreeing to the meeting is not a booking: the caller still has to set the time, so a
+    // generated "booked" before scheduling moves the call to scheduling instead of ending it.
+    const earlyBooking = endReason === "booked" && state.stage !== "d4_schedule";
     if (
       typeof text === "string" &&
       text.trim() !== "" &&
@@ -184,14 +189,21 @@ export async function turnStep(
       (validStages as string[]).includes(nextStage) &&
       validEnd
     ) {
+      const stageAfter =
+        earlyBooking && (validStages as string[]).includes("d4_schedule")
+          ? "d4_schedule"
+          : (nextStage as Stage);
       return finish(
         applyGenerated(
           state,
           {
             text: text.trim(),
-            nextStage: nextStage as Stage,
-            endReason:
-              endReason === "booked" || endReason === "prospect_ended" ? endReason : undefined,
+            nextStage: stageAfter,
+            endReason: earlyBooking
+              ? undefined
+              : endReason === "booked" || endReason === "prospect_ended"
+                ? endReason
+                : undefined,
           },
           base(input.text),
         ),

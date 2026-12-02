@@ -293,16 +293,18 @@ describe("turnStep", () => {
     ]);
   });
 
-  it("passes only the last 6 completed turns, oldest first", async () => {
+  it("passes only the last 40 completed turns, oldest first", async () => {
     let state = fixtureState();
     const filler = pickerReturning("d1.who");
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 42; i++) {
       state = (await say(state, `t${i}`, filler, 10 * (i + 1))).state;
     }
     const picker = pickerReturning("d1.who");
-    await say(state, "latest", picker, 100);
+    await say(state, "latest", picker, 500);
     const recent = picker.calls[0]?.recentTurns ?? [];
-    expect(recent.map((t) => t.candidateText)).toEqual(["t2", "t3", "t4", "t5", "t6", "t7"]);
+    expect(recent.map((t) => t.candidateText)).toEqual(
+      Array.from({ length: 40 }, (_, i) => `t${i + 2}`),
+    );
     expect(picker.calls[0]?.candidateText).toBe("latest");
   });
 
@@ -408,19 +410,41 @@ describe("turnStep", () => {
     expect(result.ended).toBe(false);
   });
 
-  it("ends with booked when the generated reply agrees to the meeting", async () => {
+  it("moves to scheduling, not booked, when the generated reply agrees before a time is set", async () => {
     const generator: LinePicker = {
       async pick() {
         return {
-          text: "Alright. Twenty minutes, Thursday at ten.",
-          nextStage: "d4_schedule",
+          text: "Alright. Twenty minutes, I can do that.",
+          nextStage: "d3_pitch",
           endReason: "booked",
         };
       },
     };
     const start = fixtureState({ stage: "d3_pitch" });
-    const result = await say(start, "Can we meet Thursday at ten?", generator);
-    expect(result.displayText).toBe("Alright. Twenty minutes, Thursday at ten.");
+    const result = await say(
+      start,
+      "It's only twenty minutes and it protects your drivers.",
+      generator,
+    );
+    expect(result.displayText).toBe("Alright. Twenty minutes, I can do that.");
+    expect(result.state.endReason).toBeUndefined();
+    expect(result.state.stage).toBe("d4_schedule");
+    expect(result.ended).toBe(false);
+  });
+
+  it("ends with booked when the generated reply closes during scheduling", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return {
+          text: "Alright, talk to you Thursday.",
+          nextStage: "d4_schedule",
+          endReason: "booked",
+        };
+      },
+    };
+    const start = fixtureState({ stage: "d4_schedule" });
+    const result = await say(start, "Great, Thursday at ten it is. Thanks John.", generator);
+    expect(result.displayText).toBe("Alright, talk to you Thursday.");
     expect(result.state.endReason).toBe("booked");
     expect(result.ended).toBe(true);
   });
