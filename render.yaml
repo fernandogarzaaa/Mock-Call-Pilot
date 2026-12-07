@@ -7,7 +7,7 @@ services:
     runtime: docker
     plan: free
     region: oregon
-    branch: feat/mock-call-pilot
+    branch: main
     dockerfilePath: ./Dockerfile
     healthCheckPath: /healthz
     autoDeploy: true
