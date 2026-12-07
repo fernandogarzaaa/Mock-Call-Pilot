@@ -11,7 +11,7 @@
 ## Overview
 
 This is a web page where a sales candidate runs one mock cold call against an AI prospect.
-The AI prospect's lines appear as text on screen, and the candidate speaks their own lines
+The AI prospect's lines appear as text on screen and are read aloud by an AI voice (D9), and the candidate speaks their own lines
 into the microphone. The page records the candidate's audio for the whole call, and each
 spoken turn is transcribed. When the call ends, the server creates a public recording page
 (an audio player plus the transcript, with no login) and shows the candidate its link. The
@@ -77,16 +77,17 @@ tests only those two risks, before anyone invests in voice AI, scoring or bookin
 ## Non-Goals
 
 *   AI scoring, grading or rating of any kind. Harold scores manually.
-*   The AI speaking (voice AI). Phase 2.
 *   A booking or scheduling system (pending gap 2).
 *   Redo of the final call. Only practice calls can be redone (D4).
 *   Recording, storing or linking practice calls (D4).
 *   The under-10 fleet branch, the Lost jobs and Growing pains paths, the cold voicemail, and
     the follow-up email.
 *   A results dashboard, reviewer accounts or an admin UI.
-*   Audio of the AI's side. It has no audio; its lines are text.
 *   Any cost figure, pricing page or build date.
 *   Production readiness. This is a pilot.
+*   Superseded by D9 (2026-11-26): the AI speaking (voice AI) and audio of the AI's side. The
+    prospect's lines are now read aloud by an Orpheus voice on Groq, with a speaking state on
+    the page and text-only fallback when synthesis fails.
 
 ## Decisions
 
@@ -215,6 +216,97 @@ tests only those two risks, before anyone invests in voice AI, scoring or bookin
     *   Past a limit Groq answers 429. That turn falls back like any failed transcription
         (`stt_error`); the recording is unaffected.
     *   Accuracy on accented speech is not measured yet. Scribe stays available (`STT=scribe`).
+
+*   **D9, the prospect speaks: Groq Orpheus voice (2026-11-26, Inan).** Rhieza asked for an AI
+    voice so the call sounds like a real phone call, and for the real script to be integrated.
+    Both landed together. The voice is Groq text-to-speech, model `canopylabs/orpheus-v1-english`,
+    voice `austin` (male, Texas-neutral), because Groq removed PlayAI on 2025-12-31 and Orpheus
+    is what the speech endpoint now offers. ElevenLabs was ruled out by Inan (paid), and
+    browser speech synthesis was ruled out (robotic).
+    *   `TTS=groq` selects the Groq synthesizer; `TTS=fake` is the default and returns 0.1s of
+        silence, so the page stays text only unless the voice is turned on. It reuses the same
+        `GROQ_API_KEY` as STT. `GROQ_TTS_MODEL` and `GROQ_TTS_VOICE` override the model and
+        voice.
+    *   Orpheus returns WAV only, and caps each request at 200 characters. The adapter refuses
+        longer text without calling Groq and never truncates, so the voice never says a cut-off
+        line. Every prospect line is under the cap.
+    *   `POST /api/speech` takes the access code and a text, and answers the audio bytes. The
+        text must match a line in `config/script.json`, an objection's `prospectLine`, or the
+        fallback text, so the voice can only speak script text (the same G1 rule as the screen).
+        A TTS failure answers 502 `tts_failed` and the page falls back to text only; it never
+        breaks the call.
+    *   The page plays each prospect line as it appears, with one reused Audio element, a
+        "Prospect is speaking…" state in the status line, and the previous line stopped first.
+        A slow voice answer to an old line never plays over a newer one.
+    *   Voice choice (2026-11-26, Inan): the candidate picks Male or Female on the Ready
+        screen, before the call starts, and can change it between a practice call and the
+        final call. Male is `troy`, female is `autumn` (Inan picked autumn over diana and
+        hannah after hearing samples of all three). The page sends the choice with each
+        speech request; the server only accepts `male` or `female` and defaults to male.
+    *   Male voice changed 2026-11-26 from `austin` to `daniel`, then to `troy` the same day
+        (Inan picked troy after hearing both). Austin hallucinated trailing speech on short
+        lines: "Hello?" came back as "Hello? Uhhh... Let's not." (4.2 seconds of audio for a
+        one-word line, verified by transcribing the TTS output). Daniel and troy both say
+        "Hello?" cleanly. Daniel is available via `GROQ_TTS_VOICE=daniel`.
+    *   Opening (2026-11-26, Inan): the prospect speaks first. When a call starts, the
+        prospect picks up with "Hello?" (line `d1.hello`) before the candidate speaks, the
+        way a real call opens. The server seeds that line as turn 0 of the fresh state, so
+        it is in the transcript, and returns it as `openingText` on both start routes; the
+        page shows it and speaks it, then prompts the candidate. The candidate's first turn
+        is index 1. Before this fix the candidate spoke first into silence, which read as
+        not interactive even though the picker was already answering correctly.
+    *   The full-call recorder only captures the microphone, so playback never enters the
+        recording. The speaker-bleed risk is real and not fixed: the prospect's voice can leak
+        into the candidate's mic through their speakers. Headphones are the answer.
+    *   Cost at list price is $22 per 1M characters; one full call is roughly 1,000 characters
+        of prospect text, about $0.02. Free-tier figures are third-party, not Groq's own page.
+    *   Open risk: one third-party source says an org admin must accept the Orpheus model terms
+        in the Groq console once before the API works; another says no such step. If the first
+        real TTS call fails, Inan may need to accept the terms in the console.
+*   **D10, the generative prospect: John answers in his own words (2026-11-26, Inan).** Testing
+    the scripted pilot, Inan found it still felt like a quiz, not a call: the prospect could
+    only pick from 21 pre-written lines, so an unexpected candidate line got a generic
+    "Okay." instead of a real answer. He told Cookie to build the right thing without waiting
+    for Rhieza's approval, and clarified with her separately. The generative prospect uses
+    Claude to write John's reply in the moment, staying in character (direct, Texas, 24
+    trucks, Lone Mesa Site Services) and steering toward booking Thursday December 3 at 10 AM
+    Central or Friday December 4 at 2 PM Central. The script becomes guardrails, not a list
+    of lines: the stage beats, the trucks-only-if-asked rule, the email, and the never-say
+    list (deadbolt, script) all live in the generator prompt.
+    *   `PROSPECT=generative` selects the generator; anything else keeps the scripted picker.
+        The generator reuses the picker's Claude client, model, and effort. It needs
+        `ANTHROPIC_API_KEY`, which is not set on Render yet; until it is, the live site stays
+        scripted.
+    *   The generator returns JSON `{ text, nextStage, endReason }`. `nextStage` is restricted
+        to the stages the current stage can move to, and is validated again in `turnStep`;
+        an invalid stage or end reason falls back to the fallback line. `endReason` is only
+        `booked` or `prospect_ended`. Generated text is capped at 200 characters so it fits
+        one TTS request.
+    *   The voice only speaks generated text with a token: the turn response carries a
+        `speechToken` (a hash of the server secret and the text), and `/api/speech` accepts a
+        generated line only with a matching token. Script lines still speak without a token.
+        This keeps the G1 rule (the voice cannot be made to say arbitrary text) while letting
+        the prospect speak its own words.
+    *   Tradeoff, stated to Inan before building: generative is less predictable than scripted.
+        Harold scores against a fixed script, so a generative John makes scoring less
+        standardized, and he can occasionally say something off-script. The scripted picker
+        stays available by unsetting `PROSPECT=generative`.
+*   **D11, the recording has both voices (2026-11-26, Rhieza).** Rhieza tested the fixed pilot
+    and asked for the AI voice in the call recording: it only had her voice, not John's. The
+    full-call recorder only captured the microphone, and the prospect's voice played through
+    the speakers, so it never entered the recording. Now the page mixes both into one track:
+    the microphone and every prospect line go through a `MediaStreamDestination` in the
+    browser, and the final call records that mixed stream. Per-turn recordings stay
+    microphone-only, so the prospect's voice never reaches the transcriber. If the audio
+    graph is unavailable, the prospect still plays directly and the recording falls back to
+    the microphone alone.
+    *   The script is now integrated from Rhieza's prospect script doc (the 9-stage John Smith
+        script, Lone Mesa Site Services). Judgment calls: `d2.listen` keeps its id even though
+        the text is now "Sounds like a sales pitch to me."; `d3.consider` ("Yeah, send it
+        over,") gained `endsCall: prospect_ended`; the price line "You tell me, you called me."
+        and the "Look, I'm busy. Can you get to the point?" line are left out, with no slot
+        for them; the caller replies are still placeholders, so live mode still refuses to
+        start and the pilot stays in demo mode.
 
 ## Open Questions
 
@@ -345,16 +437,21 @@ browser page is plain JavaScript.
         that reason, and its `nextStage` is ignored.
     *   Example: `{ "id": "d1.who", "stage": "d1_attention", "text": "Who is this...",
         "nextStage": "d1_attention", "approved": true }`.
-    *   Four lines come from the client's script and start approved: "Who is this...", "I'm
-        busy.", "This is a bad time." and "Okay." Every other line starts with
-        `approved: false`.
+    *   All 21 lines now come from Rhieza's prospect script doc (2026-11-26) and are approved.
+        The persona is John Smith of Lone Mesa Site Services, 24 trucks. Two doc lines were
+        left out with no slot for them: the price line "You tell me, you called me." and
+        "Look, I'm busy. Can you get to the point?" The caller replies are still
+        placeholders, so live mode still refuses to start.
 *   **`objections`**: per D1, each has `id`, `prospectLine`, `callerReply`, `allowedStages` and
     `approved`.
     *   Showing an objection does not change the stage. The call stays where it was, so the
         candidate's answer is judged in that stage.
     *   Each objection is used at most once per call.
     *   The brief's six are seeded as placeholders: too busy, not interested, already have
-        telematics, send info, no budget, call back later.
+        telematics, send info, no budget, call back later. Three now carry real prospect lines
+        from Rhieza's doc (busy, already have telematics, send info), plus a seventh,
+        think-about-it. Every `callerReply` is still a placeholder, so every objection is
+        still unapproved and live mode still refuses to start.
 *   **`fallbackLine`**: one text (for example "Sorry, could you say that again?") plus
     `approved`.
     *   It is not a stage line and is never in the allowed list.
@@ -395,7 +492,18 @@ The picker receives the candidate's latest words separately from the earlier tur
 
 The fake picker exists for tests and for load runs on fakes. It is selected with `PICKER=fake`,
 separately from `MODE`. `MODE=demo` with `PICKER=claude` is how the owner sees the real AI on
-placeholder content before the gaps close.
+placeholder content before the gaps close. The fake picker is rule-based, not a fixed sequence:
+it reads the candidate's words and picks the line or objection that answers them (a greeting
+gets the greeting line, a GPS argument gets the sales-pitch line, a meeting ask escalates
+through send-info, think-about-it, then agree), and only falls back to advancing toward
+`booked` when nothing matches. The old version ignored the candidate entirely and always
+picked the first advancing line, so the prospect said "Okay." twice at the start of every
+call no matter what the candidate said; that was fixed 2026-11-26 after Inan heard it live.
+The truck line (fc.count) lives in d2_lawsuit, not its own fleet_check stage, so a fleet
+question is answered in the same turn it is asked instead of one turn late. That also
+matches the script's "only if asked" rule: when the candidate never asks, the call moves
+from d2_lawsuit straight to d3_pitch and the truck line is never spoken. fleet_check stays
+a named stage but the call never enters it.
 
 ### Speech-to-text
 

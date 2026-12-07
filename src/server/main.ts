@@ -10,7 +10,15 @@ import { R2Storage } from "../storage/r2.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
 import { GroqTranscriber } from "../stt/groq.ts";
 import { ScribeTranscriber } from "../stt/scribe.ts";
-import type { LinePicker, ResolvedConfig, Storage, Transcriber } from "../types/index.ts";
+import { FakeSynthesizer } from "../tts/fake.ts";
+import { GroqSynthesizer } from "../tts/groq.ts";
+import type {
+  LinePicker,
+  ResolvedConfig,
+  Storage,
+  Synthesizer,
+  Transcriber,
+} from "../types/index.ts";
 import { ConfigError } from "../types/index.ts";
 import { buildApp } from "./app.ts";
 
@@ -58,7 +66,31 @@ function buildTranscriber(env: Env): Transcriber {
   );
 }
 
+function buildSynthesizer(env: Env): Synthesizer {
+  if (env.TTS === "groq") {
+    return new GroqSynthesizer(
+      requireEnv(env, "GROQ_API_KEY"),
+      env.GROQ_TTS_MODEL || "canopylabs/orpheus-v1-english",
+      env.GROQ_TTS_VOICE || "troy",
+      env.GROQ_TTS_VOICE_FEMALE || "autumn",
+    );
+  }
+  return new FakeSynthesizer();
+}
+
 async function buildPicker(env: Env, config: ResolvedConfig): Promise<LinePicker> {
+  if (env.PROSPECT === "generative") {
+    const { default: Anthropic } = await import("@anthropic-ai/sdk");
+    const { ClaudeGenerator } = await import("../prospect/claude.ts");
+    const { generatorSystemPrompt } = await import("../prospect/prompt.ts");
+    const client = new Anthropic({ apiKey: requireEnv(env, "ANTHROPIC_API_KEY") });
+    return new ClaudeGenerator(
+      client,
+      env.PICKER_MODEL || "claude-opus-5-5",
+      env.PICKER_EFFORT || "low",
+      generatorSystemPrompt(config.script),
+    );
+  }
   if (env.PICKER === "fake") return new FakePicker(config.script);
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
   const client = new Anthropic({ apiKey: requireEnv(env, "ANTHROPIC_API_KEY") });
@@ -73,11 +105,14 @@ async function buildPicker(env: Env, config: ResolvedConfig): Promise<LinePicker
 async function main(): Promise<void> {
   const env: Env = process.env;
   const config = loadConfig("./config", env);
+  const speechSecret = env.SPEECH_SECRET || randomBytes(32).toString("hex");
   const app = buildApp({
     config,
     storage: await buildStorage(env),
     transcriber: buildTranscriber(env),
+    synthesizer: buildSynthesizer(env),
     picker: await buildPicker(env, config),
+    speechSecret,
   });
   // Bind IPv4 explicitly: with the default dual-stack "::" bind, a port 0 the kernel picks can
   // already be held on 127.0.0.1 by another process, and IPv4 clients then reach that process.

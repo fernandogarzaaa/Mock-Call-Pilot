@@ -288,20 +288,23 @@ describe("turnStep", () => {
           { id: "obj.busy", text: "FIXTURE obj.busy" },
           { id: "obj.pitchonly", text: "FIXTURE obj.pitchonly" },
         ],
+        allowedNextStages: ["d3_pitch", "d4_schedule"],
       },
     ]);
   });
 
-  it("passes only the last 6 completed turns, oldest first", async () => {
+  it("passes only the last 40 completed turns, oldest first", async () => {
     let state = fixtureState();
     const filler = pickerReturning("d1.who");
-    for (let i = 0; i < 8; i++) {
+    for (let i = 0; i < 42; i++) {
       state = (await say(state, `t${i}`, filler, 10 * (i + 1))).state;
     }
     const picker = pickerReturning("d1.who");
-    await say(state, "latest", picker, 100);
+    await say(state, "latest", picker, 500);
     const recent = picker.calls[0]?.recentTurns ?? [];
-    expect(recent.map((t) => t.candidateText)).toEqual(["t2", "t3", "t4", "t5", "t6", "t7"]);
+    expect(recent.map((t) => t.candidateText)).toEqual(
+      Array.from({ length: 40 }, (_, i) => `t${i + 2}`),
+    );
     expect(picker.calls[0]?.candidateText).toBe("latest");
   });
 
@@ -389,6 +392,72 @@ describe("turnStep", () => {
       const result = await say(fixtureState(), "hi", picker);
       expect(result.state.turns[0]?.fallbackCause).toBe("picker_invalid_id");
     }
+  });
+
+  it("applies a generated reply in its own words and moves to its next stage", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return { text: "That gets my attention. Go on.", nextStage: "d2_lawsuit" };
+      },
+    };
+    const result = await say(fixtureState(), "A Texas company got sued.", generator);
+    expect(result.displayText).toBe("That gets my attention. Go on.");
+    expect(result.state.stage).toBe("d2_lawsuit");
+    expect(result.state.turns[0]?.prospect).toEqual({
+      lineId: null,
+      text: "That gets my attention. Go on.",
+    });
+    expect(result.ended).toBe(false);
+  });
+
+  it("moves to scheduling, not booked, when the generated reply agrees before a time is set", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return {
+          text: "Alright. Twenty minutes, I can do that.",
+          nextStage: "d3_pitch",
+          endReason: "booked",
+        };
+      },
+    };
+    const start = fixtureState({ stage: "d3_pitch" });
+    const result = await say(
+      start,
+      "It's only twenty minutes and it protects your drivers.",
+      generator,
+    );
+    expect(result.displayText).toBe("Alright. Twenty minutes, I can do that.");
+    expect(result.state.endReason).toBeUndefined();
+    expect(result.state.stage).toBe("d4_schedule");
+    expect(result.ended).toBe(false);
+  });
+
+  it("ends with booked when the generated reply closes during scheduling", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return {
+          text: "Alright, talk to you Thursday.",
+          nextStage: "d4_schedule",
+          endReason: "booked",
+        };
+      },
+    };
+    const start = fixtureState({ stage: "d4_schedule" });
+    const result = await say(start, "Great, Thursday at ten it is. Thanks John.", generator);
+    expect(result.displayText).toBe("Alright, talk to you Thursday.");
+    expect(result.state.endReason).toBe("booked");
+    expect(result.ended).toBe(true);
+  });
+
+  it("falls back when a generated reply names a stage it cannot move to", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return { text: "Sure, whatever.", nextStage: "d4_schedule" };
+      },
+    };
+    const result = await say(fixtureState(), "hi", generator);
+    expect(result.state.turns[0]?.fallbackCause).toBe("picker_invalid_id");
+    expect(result.displayText).toBe("FIXTURE fallback");
   });
 
   it("leaves the stage and used objections alone on a fallback", async () => {

@@ -9,19 +9,28 @@ import type {
   ResolvedConfig,
   SessionState,
   Storage,
+  Synthesizer,
   Transcriber,
   Transcript,
   TurnInput,
 } from "../types/index.ts";
-import { PreconditionFailed, TranscribeError } from "../types/index.ts";
-import { asSession, freshPractice, parsePracticeState, toPractice } from "./practice.ts";
+import { PreconditionFailed, SynthesizeError, TranscribeError } from "../types/index.ts";
+import {
+  asSession,
+  freshPractice,
+  openingTurn,
+  parsePracticeState,
+  toPractice,
+} from "./practice.ts";
 import { callShell, messagePage, recordingPage } from "./views.ts";
 
 export interface AppDeps {
   config: ResolvedConfig;
   storage: Storage;
   transcriber: Transcriber;
+  synthesizer: Synthesizer;
   picker: LinePicker;
+  speechSecret: string;
   now: () => Date;
 }
 
@@ -35,12 +44,15 @@ interface TurnResult {
   text: string;
   ended: boolean;
   endReason?: EndReason;
+  /** Authorizes /api/speech to speak this text when it is generated, not a script line. */
+  speechToken?: string;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 const MEGABYTE = 1024 * 1024;
 const TURN_BODY_LIMIT = 2 * MEGABYTE;
 const END_BODY_LIMIT = 25 * MEGABYTE;
+const SPEECH_BODY_LIMIT = 4 * 1024;
 const AUDIO_URL_TTL_SEC = 3600;
 const MAX_NAME_LENGTH = 80;
 const AUDIO_EXTENSIONS = new Map([
@@ -144,12 +156,34 @@ function isFileStore(storage: Storage): storage is Storage & FileStore {
   return "verify" in storage && "read" in storage;
 }
 
+/** The voice only ever speaks script text: a line, an objection's prospect line, or the fallback. */
+function isScriptText(config: ResolvedConfig, text: string): boolean {
+  if (text === "") return false;
+  if (config.script.fallbackLine.text === text) return true;
+  if (config.script.lines.some((line) => line.text === text)) return true;
+  return config.script.objections.some((objection) => objection.prospectLine === text);
+}
+
+/** Short token authorizing /api/speech to speak a generated line. The page gets it from
+ *  the turn response; a caller cannot mint one without the server secret. */
+function speechToken(secret: string, text: string): string {
+  return createHash("sha256").update(`${secret}:${text}`).digest("hex").slice(0, 16);
+}
+
+function speechTokenMatches(secret: string, text: string, token: unknown): boolean {
+  if (typeof token !== "string" || token === "") return false;
+  const expected = speechToken(secret, text);
+  if (token.length !== expected.length) return false;
+  return timingSafeEqual(Buffer.from(token), Buffer.from(expected));
+}
+
 export function registerRoutes(app: Hono, deps: AppDeps): void {
-  const { config, storage, transcriber, picker, now } = deps;
+  const { config, storage, transcriber, synthesizer, picker, speechSecret, now } = deps;
   const demo = config.mode === "demo";
   const tooLarge = (c: Context) => c.json({ error: "too_large" }, 413);
   const turnLimit = bodyLimit({ maxSize: TURN_BODY_LIMIT, onError: tooLarge });
   const endLimit = bodyLimit({ maxSize: END_BODY_LIMIT, onError: tooLarge });
+  const speechLimit = bodyLimit({ maxSize: SPEECH_BODY_LIMIT, onError: tooLarge });
 
   app.get("/healthz", (c) => c.text("ok"));
 
@@ -185,16 +219,20 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
 
     const id = randomBytes(16).toString("base64url");
+    const opening = openingTurn(config.script);
     const state: SessionState = {
       id,
       name,
       stage: config.script.stages[0] ?? "d1_attention",
       usedObjections: [],
-      turns: [],
+      turns: opening ? [opening] : [],
       startedAt: now().toISOString(),
     };
     await storage.putJson(stateKey(id), state, "0");
-    return c.json({ id, maxCallMinutes: config.maxCallMinutes }, 201);
+    return c.json(
+      { id, maxCallMinutes: config.maxCallMinutes, openingText: opening?.prospect.text ?? null },
+      201,
+    );
   });
 
   // Practice: same script, picker and limit as a real call, but nothing is ever stored.
@@ -208,7 +246,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const given = typeof body === "object" && body !== null ? (body as { code?: unknown }) : {};
     if (!codeMatches(config.accessCode, given.code)) return c.json({ error: "bad_code" }, 403);
     const state = freshPractice(config.script, now());
-    return c.json({ state, maxCallMinutes: config.maxCallMinutes }, 201);
+    return c.json(
+      {
+        state,
+        maxCallMinutes: config.maxCallMinutes,
+        openingText: state.turns[0]?.prospect.text ?? null,
+      },
+      201,
+    );
   });
 
   app.post("/api/practice/turn", turnLimit, async (c) => {
@@ -243,7 +288,33 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       state: toPractice(step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
+    if (step.displayText !== "" && !isScriptText(config, step.displayText)) {
+      result.speechToken = speechToken(speechSecret, step.displayText);
+    }
     return c.json(result);
+  });
+
+  // Speech: the prospect's line as audio. The page asks for it after a turn, so the text
+  // shows at once and the voice follows. A failure here never breaks the call: the page
+  // just shows the text.
+  app.post("/api/speech", speechLimit, async (c) => {
+    const form = await readForm(c);
+    if (!codeMatches(config.accessCode, form.code)) return c.json({ error: "bad_code" }, 403);
+    const text = typeof form.text === "string" ? form.text : "";
+    const tokenOk =
+      isScriptText(config, text) || speechTokenMatches(speechSecret, text, form.token);
+    if (!tokenOk) return c.json({ error: "bad_text" }, 422);
+    const voice = form.voice === undefined ? "male" : form.voice;
+    if (voice !== "male" && voice !== "female") return c.json({ error: "bad_voice" }, 422);
+    try {
+      const { audio, mime } = await synthesizer.synthesize(text, voice);
+      return new Response(audio, { headers: { "content-type": mime } });
+    } catch (error) {
+      const known = error instanceof SynthesizeError;
+      const detail = known ? error.detail : String(error);
+      console.warn(JSON.stringify({ event: "tts_failed", detail }));
+      return c.json({ error: "tts_failed" }, 502);
+    }
   });
 
   app.post("/api/s/:id/turn", turnLimit, async (c) => {
@@ -301,6 +372,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const result: TurnResult = { text: step.displayText, ended: step.ended };
     if (step.ended) result.endReason = step.state.endReason;
+    if (step.displayText !== "" && !isScriptText(config, step.displayText)) {
+      result.speechToken = speechToken(speechSecret, step.displayText);
+    }
     return c.json(result);
   });
 

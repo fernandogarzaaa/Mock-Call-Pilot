@@ -61,9 +61,18 @@ const state = {
   confirmTicked: false,
   // Bumped by Redo and by the end of a practice call, so late answers to an old call are dropped.
   callGen: 0,
+  // The prospect's voice: the Audio element now playing, if any.
+  voice: null,
+  // Which prospect voice the candidate chose on the Ready screen. Male is the default.
+  voiceChoice: "male",
   // Sound check: the level meter runs from the moment the microphone is granted.
   audioCtx: null,
   analyser: null,
+  // The full-call recording mixes the microphone and the prospect's voice. The mix
+  // destination takes the mic and every prospect line; its stream is what the final
+  // call records, so the recording has both voices. Per-turn recordings stay mic-only.
+  mixDest: null,
+  mixStream: null,
   meterTimer: null,
   micPhase: "ask",
   micLabel: "",
@@ -74,6 +83,9 @@ const state = {
   turnPeak: Number.NEGATIVE_INFINITY,
 };
 let ui = {};
+
+// Bumped per prospect line, so a slow voice answer to an old line never plays over a newer one.
+let speechSeq = 0;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -272,6 +284,35 @@ const views = {
           : "Typed test: type each turn and press Send. Nothing is recorded.",
       ),
       h("p", {}, `Time limit: ${limitLabel()}.`),
+      h(
+        "div",
+        { className: "voice-choice" },
+        h("p", {}, "Prospect voice: pick the one you are most comfortable with."),
+        h(
+          "button",
+          {
+            type: "button",
+            className: state.voiceChoice === "male" ? "voice selected" : "voice",
+            onclick: () => {
+              state.voiceChoice = "male";
+              render();
+            },
+          },
+          "Male",
+        ),
+        h(
+          "button",
+          {
+            type: "button",
+            className: state.voiceChoice === "female" ? "voice selected" : "voice",
+            onclick: () => {
+              state.voiceChoice = "female";
+              render();
+            },
+          },
+          "Female",
+        ),
+      ),
     ];
     if (state.practiceNote) {
       children.push(h("p", { className: "note", role: "status" }, state.practiceNote));
@@ -666,16 +707,24 @@ async function requestMic(deviceId) {
     await state.audioCtx.resume().catch(() => {});
     state.analyser = state.audioCtx.createAnalyser();
     state.audioCtx.createMediaStreamSource(stream).connect(state.analyser);
+    // Mix the mic into the full-call recording. The prospect's voice joins the same
+    // destination in speakLine, so the recording has both voices on one track.
+    state.mixDest = state.audioCtx.createMediaStreamDestination();
+    state.audioCtx.createMediaStreamSource(stream).connect(state.mixDest);
+    state.mixStream = state.mixDest.stream;
     state.meterTimer = setInterval(readMeter, 100);
   }
   render();
 }
 
 // Each recording is a complete file: no timeslice, one chunk at stop.
-function record() {
+// The stream defaults to the microphone. The final call passes the mixed stream
+// (mic plus prospect voice) so the recording has both voices; a turn passes nothing
+// and stays mic-only, so the prospect's voice never reaches the transcriber.
+function record(stream) {
   const options = { audioBitsPerSecond: AUDIO_BITS_PER_SECOND };
   if (state.mimeType) options.mimeType = state.mimeType;
-  const recorder = new MediaRecorder(state.stream, options);
+  const recorder = new MediaRecorder(stream ?? state.stream, options);
   const chunks = [];
   recorder.addEventListener("dataavailable", (event) => {
     if (event.data.size > 0) chunks.push(event.data);
@@ -722,16 +771,24 @@ async function startCall() {
   state.id = session.id;
   state.limitMs = session.maxCallMinutes * 60000;
   resetCall();
-  state.full = record();
+  state.full = record(state.mixStream ?? state.stream);
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
   go({ type: "start", confirmed: state.confirmTicked });
+  // The prospect picks up first: speak the opening greeting, then the candidate answers.
+  if (session.openingText) {
+    state.turnIndex = 1;
+    state.lines.push(session.openingText);
+    addLine(session.openingText);
+    speakLine(session.openingText);
+  }
 }
 
 // Fresh per-call page state, shared by the final call, a practice call and Redo.
 function resetCall() {
   state.callGen++;
   clearInterval(state.timer);
+  stopVoice();
   state.turn?.stop();
   state.turn = null;
   state.pending = null;
@@ -770,6 +827,13 @@ async function startPractice() {
   state.timer = setInterval(tick, 250);
   // Redo starts a practice call while already on the practice screen, so render directly.
   if (!go({ type: "practice" })) render();
+  // The prospect picks up first: speak the opening greeting, then the candidate answers.
+  if (body.openingText) {
+    state.turnIndex = 1;
+    state.lines.push(body.openingText);
+    addLine(body.openingText);
+    speakLine(body.openingText);
+  }
 }
 
 const REASON_WORDS = {
@@ -805,6 +869,79 @@ function tick() {
 function setStatus(text) {
   state.status = text;
   if (ui.status) ui.status.textContent = text;
+}
+
+// The prospect's voice. Fire and forget: the line is already on screen, so a slow or failed
+// voice answer just means the candidate reads it. Never an error, never a block.
+async function speakLine(text, token) {
+  if (!text) return;
+  const gen = state.callGen;
+  const seq = ++speechSeq;
+  stopVoice();
+  let response = null;
+  try {
+    const form = new FormData();
+    form.append("code", code);
+    form.append("text", text);
+    if (token) form.append("token", token);
+    form.append("voice", state.voiceChoice);
+    response = await fetch("/api/speech", { method: "POST", body: form });
+  } catch {
+    // No voice: the text is already on screen.
+    return;
+  }
+  if (gen !== state.callGen || seq !== speechSeq || !response?.ok) return;
+  let blob = null;
+  try {
+    blob = await response.blob();
+  } catch {
+    return;
+  }
+  if (gen !== state.callGen || seq !== speechSeq || !blob || blob.size === 0) return;
+  const audio = new Audio(URL.createObjectURL(blob));
+  state.voice = audio;
+  // Route the prospect's voice through the audio graph when one exists: to the speakers
+  // so the candidate hears it, and to the mix destination so the final-call recording
+  // has it. If that fails, the element still plays directly and the line is on screen.
+  if (state.audioCtx && state.mixDest) {
+    try {
+      await state.audioCtx.resume().catch(() => {});
+      const source = state.audioCtx.createMediaElementSource(audio);
+      source.connect(state.audioCtx.destination);
+      source.connect(state.mixDest);
+    } catch {
+      // Plain playback below.
+    }
+  }
+  setSpeaking(true);
+  const done = () => {
+    if (state.voice === audio) {
+      state.voice = null;
+      setSpeaking(false);
+    }
+  };
+  audio.addEventListener("ended", done);
+  audio.addEventListener("error", done);
+  try {
+    await audio.play();
+  } catch {
+    done();
+  }
+}
+
+function stopVoice() {
+  if (state.voice) {
+    state.voice.pause();
+    state.voice = null;
+  }
+  setSpeaking(false);
+}
+
+function setSpeaking(on) {
+  if (ui.section) ui.section.dataset.speaking = on ? "true" : "false";
+  if (!ui.status) return;
+  if (on) ui.status.textContent = "Prospect is speaking…";
+  else if (ui.status.textContent === "Prospect is speaking…") ui.status.textContent = "";
 }
 
 function updateControls() {
@@ -921,6 +1058,7 @@ async function submitPractice() {
     state.lines.push(body.text);
     addLine(body.text);
   }
+  speakLine(body.text, body.speechToken);
   setStatus(turn.quiet ? QUIET_TURN : "");
   if (body.ended) finishPractice(body.endReason, body.text === "" ? 0 : LAST_LINE_MS);
 }
@@ -950,6 +1088,7 @@ async function submitPending() {
     state.turnIndex = turn.index + 1;
     state.lines.push(body.text);
     addLine(body.text);
+    speakLine(body.text, body.speechToken);
     setStatus(turn.quiet ? QUIET_TURN : "");
     if (body.ended) beginFinish("candidate_ended", LAST_LINE_MS);
     return;

@@ -6,17 +6,25 @@ import { FakePicker } from "../picker/fake.ts";
 import { FIXTURE_START, fixtureScript } from "../script/fixture.ts";
 import { FsStorage } from "../storage/fs.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
+import { FakeSynthesizer } from "../tts/fake.ts";
 import type {
   LinePicker,
   PickInput,
+  PickResult,
   ResolvedConfig,
   ScriptConfig,
   SessionState,
   Storage,
+  Synthesizer,
   Transcriber,
   Transcript,
 } from "../types/index.ts";
-import { PickerError, PreconditionFailed, TranscribeError } from "../types/index.ts";
+import {
+  PickerError,
+  PreconditionFailed,
+  SynthesizeError,
+  TranscribeError,
+} from "../types/index.ts";
 import { buildApp } from "./app.ts";
 import { DEMO_BANNER } from "./views.ts";
 
@@ -65,6 +73,7 @@ interface Options {
   script?: ScriptConfig;
   picker?: LinePicker;
   transcriber?: Transcriber;
+  synthesizer?: Synthesizer;
   config?: Partial<ResolvedConfig>;
   wrapStorage?: (fs: FsStorage) => Storage;
 }
@@ -91,7 +100,9 @@ async function harness(options: Options = {}) {
     config,
     storage,
     transcriber: options.transcriber ?? new FakeTranscriber(),
+    synthesizer: options.synthesizer ?? new FakeSynthesizer(),
     picker: options.picker ?? new FakePicker(script),
+    speechSecret: "test-speech-secret",
     now: () => new Date(clock.ms),
   });
   return { app, storage, clock };
@@ -201,7 +212,7 @@ class CountingPicker implements LinePicker {
     this.#inner = inner;
   }
 
-  async pick(input: PickInput): Promise<{ lineId: string }> {
+  async pick(input: PickInput): Promise<PickResult> {
     this.calls++;
     return this.#inner.pick(input);
   }
@@ -326,6 +337,60 @@ describe("starting a session", () => {
       turns: [],
       startedAt: new Date(FIXTURE_START).toISOString(),
     });
+  });
+});
+
+describe("the opening greeting", () => {
+  it("opens a final call with the prospect's Hello before the candidate speaks", async () => {
+    const { readFileSync } = await import("node:fs");
+    const seed = JSON.parse(
+      readFileSync(new URL("../../config/script.json", import.meta.url), "utf8"),
+    ) as ScriptConfig;
+    const h = await harness({ script: seed });
+    const res = await createSession(h, { code: CODE, name: "Ada" });
+    expect(res.status).toBe(201);
+    const created = await json<{ id: string; openingText: string | null }>(res);
+    expect(created.openingText).toBe("Hello?");
+    const state = await getState(h, created.id);
+    expect(state.turns).toEqual([
+      {
+        index: 0,
+        clientMs: 0,
+        candidateText: "",
+        prospect: { lineId: "d1.hello", text: "Hello?" },
+      },
+    ]);
+    // The candidate's first turn is index 1, not 0: turn 0 is the opening.
+    const first = await json<TurnBody>(await postTurn(h, created.id, "Hi, is this John?", 1));
+    expect(first.text).toBe("Yeah, speaking. Who's calling?");
+    expect(first.ended).toBe(false);
+  });
+
+  it("opens a practice call with the prospect's Hello in the state", async () => {
+    const { readFileSync } = await import("node:fs");
+    const seed = JSON.parse(
+      readFileSync(new URL("../../config/script.json", import.meta.url), "utf8"),
+    ) as ScriptConfig;
+    const h = await harness({ script: seed });
+    const res = await h.app.request("/api/practice", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: CODE }),
+    });
+    expect(res.status).toBe(201);
+    const body = await json<{
+      state: { turns: { index: number; prospect: { lineId: string; text: string } }[] };
+      openingText: string | null;
+    }>(res);
+    expect(body.openingText).toBe("Hello?");
+    expect(body.state.turns).toEqual([
+      {
+        index: 0,
+        clientMs: 0,
+        candidateText: "",
+        prospect: { lineId: "d1.hello", text: "Hello?" },
+      },
+    ]);
   });
 });
 
@@ -1250,5 +1315,151 @@ describe("practice calls", () => {
       mime: "audio/webm",
     });
     expect((await getTranscript(h, id)).turns.map((turn) => turn.candidateText)).toEqual(WALK);
+  });
+});
+
+describe("speech", () => {
+  function speechForm(text: string, code: unknown = CODE, voice?: string): FormData {
+    const form = new FormData();
+    form.append("code", String(code));
+    form.append("text", text);
+    if (voice !== undefined) form.append("voice", voice);
+    return form;
+  }
+
+  function postSpeech(
+    h: Harness,
+    text: string,
+    code: unknown = CODE,
+    voice?: string,
+  ): Response | Promise<Response> {
+    return h.app.request("/api/speech", { method: "POST", body: speechForm(text, code, voice) });
+  }
+
+  it("returns WAV audio for a line in the script", async () => {
+    const h = await harness();
+    const res = await postSpeech(h, "FIXTURE d1.okay");
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toBe("audio/wav");
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    expect(bytes.byteLength).toBeGreaterThan(44);
+    expect(String.fromCharCode(...bytes.slice(0, 4))).toBe("RIFF");
+  });
+
+  it("also speaks an objection line and the fallback line", async () => {
+    const h = await harness();
+    for (const text of ["FIXTURE obj.busy", "FIXTURE fallback"]) {
+      const res = await postSpeech(h, text);
+      expect(res.status, text).toBe(200);
+      expect(res.headers.get("content-type")).toBe("audio/wav");
+    }
+  });
+
+  it("accepts the female voice and defaults to male when no voice is sent", async () => {
+    const h = await harness();
+    for (const voice of ["female", "male", undefined]) {
+      const res = await postSpeech(h, "FIXTURE d1.okay", CODE, voice);
+      expect(res.status, String(voice)).toBe(200);
+      expect(res.headers.get("content-type")).toBe("audio/wav");
+    }
+  });
+
+  it("answers 422 for a voice that is not male or female", async () => {
+    const h = await harness();
+    for (const voice of ["banana", "MALE", ""]) {
+      const res = await postSpeech(h, "FIXTURE d1.okay", CODE, voice);
+      expect(res.status, JSON.stringify(voice)).toBe(422);
+      expect(await res.json()).toEqual({ error: "bad_voice" });
+    }
+  });
+
+  it("speaks generated text only with the token from its turn, and rejects it without one", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return { text: "That gets my attention. Go on.", nextStage: "d2_lawsuit" };
+      },
+    };
+    const h = await harness({ picker: generator });
+    const start = await h.app.request("/api/practice", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: CODE }),
+    });
+    expect(start.status).toBe(201);
+    const started = await json<{ state: Record<string, unknown> }>(start);
+    const form = new FormData();
+    form.append(
+      "audio",
+      new Blob(["A Texas company got sued."], { type: "audio/webm" }),
+      "turn.webm",
+    );
+    form.append("mime", "audio/webm");
+    form.append("clientMs", "1000");
+    form.append("code", CODE);
+    form.append("state", JSON.stringify(started.state));
+    const turn = await h.app.request("/api/practice/turn", { method: "POST", body: form });
+    expect(turn.status).toBe(200);
+    const body = await json<{ text: string; speechToken?: string }>(turn);
+    expect(body.text).toBe("That gets my attention. Go on.");
+    expect(typeof body.speechToken).toBe("string");
+    expect(body.speechToken?.length).toBeGreaterThan(0);
+
+    const without = await postSpeech(h, body.text);
+    expect(without.status).toBe(422);
+    expect(await without.json()).toEqual({ error: "bad_text" });
+
+    const withTokenForm = speechForm(body.text);
+    withTokenForm.append("token", body.speechToken ?? "");
+    const withToken = await h.app.request("/api/speech", { method: "POST", body: withTokenForm });
+    expect(withToken.status).toBe(200);
+    expect(withToken.headers.get("content-type")).toBe("audio/wav");
+
+    const wrong = speechForm(body.text);
+    wrong.append("token", "0000000000000000");
+    const wrongToken = await h.app.request("/api/speech", { method: "POST", body: wrong });
+    expect(wrongToken.status).toBe(422);
+  });
+
+  it("answers 403 to a wrong or missing access code", async () => {
+    const h = await harness();
+    expect((await postSpeech(h, "FIXTURE d1.okay", "nope")).status).toBe(403);
+    expect((await postSpeech(h, "FIXTURE d1.okay", "")).status).toBe(403);
+  });
+
+  it("answers 422 for text that is not a script line", async () => {
+    const h = await harness();
+    for (const text of ["", "Hello there", "FIXTURE obj.busy reply", "d1.okay"]) {
+      const res = await postSpeech(h, text);
+      expect(res.status, JSON.stringify(text)).toBe(422);
+      expect(await res.json()).toEqual({ error: "bad_text" });
+    }
+  });
+
+  it("answers 502 and logs the failure when synthesis fails, without leaking the key", async () => {
+    const spy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const failing: Synthesizer = {
+      async synthesize() {
+        throw new SynthesizeError("tts_error", "Groq answered 429: slow down");
+      },
+    };
+    const h = await harness({ synthesizer: failing });
+    const res = await postSpeech(h, "FIXTURE d1.okay");
+    expect(res.status).toBe(502);
+    expect(await res.json()).toEqual({ error: "tts_failed" });
+    expect(spy).toHaveBeenCalledOnce();
+    expect(spy.mock.calls[0]?.[0]).toContain('"event":"tts_failed"');
+    expect(spy.mock.calls[0]?.[0]).toContain("Groq answered 429");
+    spy.mockRestore();
+  });
+
+  it("rejects a speech body over 4 KB with 413", async () => {
+    const h = await harness();
+    const res = await h.app.request("/api/speech", {
+      method: "POST",
+      body: speechForm("FIXTURE d1.okay"),
+      headers: { "content-length": String(4 * 1024 + 1) },
+    });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "too_large" });
   });
 });
