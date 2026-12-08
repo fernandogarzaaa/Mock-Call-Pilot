@@ -1,9 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   callControls,
+  callCopy,
   callPhase,
   formatRemaining,
   HEARD_DB,
+  initials,
   LOST_MESSAGE,
   MAX_UPLOAD_BYTES,
   METER_FLOOR_DB,
@@ -17,6 +19,7 @@ import {
   peakDb,
   pickMimeType,
   postWithRetry,
+  presenceState,
   recordingExtension,
   STEPS,
   stepFor,
@@ -476,5 +479,51 @@ describe("micConstraints", () => {
   });
   it("asks for exactly the chosen microphone", () => {
     expect(micConstraints("abc123")).toEqual({ audio: { deviceId: { exact: "abc123" } } });
+  });
+});
+
+describe("callCopy", () => {
+  it("interviewer copy names the client, role and interviewer, never the mock call", () => {
+    const copy = callCopy({
+      kind: "interviewer",
+      clientName: "Acme Inc",
+      role: "Virtual Assistant",
+      interviewerName: "Alex",
+    });
+    expect(copy.heading).toBe("Virtual Assistant interview");
+    expect(copy.lead).toContain("Acme Inc");
+    expect(copy.lead).toContain("Alex");
+    expect(copy.steps.at(-1)).toBe("Interview");
+    expect(copy.finalLabel).toBe("Your interview");
+    const all = Object.values(copy).flat().join(" ");
+    expect(all).not.toMatch(/mock call|prospect|scripted/i);
+  });
+  it("mock-call copy keeps the prospect language", () => {
+    const copy = callCopy({ kind: "mock-call", interviewerName: "John" });
+    expect(copy.heading).toBe("Mock call");
+    expect(copy.person).toBe("John");
+    expect(copy.personRole).toBe("Prospect");
+    expect(copy.steps).toEqual(STEPS);
+  });
+  it("missing definition fields fall back without blanks", () => {
+    const copy = callCopy({ kind: "interviewer" });
+    expect(copy.heading).toBe("Interview");
+    expect(copy.person).toBe("Your interviewer");
+    expect(copy.lead).not.toContain("undefined");
+  });
+});
+
+describe("initials and presenceState", () => {
+  it("takes up to two initials", () => {
+    expect(initials("Alex")).toBe("A");
+    expect(initials("Alex Rivera")).toBe("AR");
+    expect(initials("")).toBe("?");
+  });
+  it("speaking wins over listening, ending wins over all", () => {
+    expect(presenceState({ speaking: true, listening: true })).toBe("speaking");
+    expect(presenceState({ listening: true, busy: true })).toBe("listening");
+    expect(presenceState({ busy: true })).toBe("thinking");
+    expect(presenceState({})).toBe("your-turn");
+    expect(presenceState({ speaking: true, finishing: true })).toBe("ending");
   });
 });
