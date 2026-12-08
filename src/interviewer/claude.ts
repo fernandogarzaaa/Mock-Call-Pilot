@@ -17,6 +17,161 @@ import {
 const INTERVIEW_TIMEOUT_MS = 12000;
 const SCORE_TIMEOUT_MS = 60000;
 
+/**
+ * Structured-output schemas sent to the Anthropic API. The API rejects a schema whose
+ * object nodes do not explicitly set additionalProperties to false, and it does not
+ * support numeric bounds or string length bounds, so those rules live in descriptions
+ * here and stay enforced by code validation after the response. Exported so tests can
+ * walk every schema and assert the object rule holds at every depth.
+ */
+export const interviewerReplySchema: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    text: { type: "string", description: "Non-empty spoken reply, at most 400 characters." },
+    action: { type: "string", enum: ["follow_up", "next_question", "close"] },
+  },
+  required: ["text", "action"],
+  additionalProperties: false,
+};
+
+export function scoreCardSchema(competencyIds: string[]): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      competencies: {
+        type: "array",
+        items: {
+          type: "object",
+          properties: {
+            competencyId: { type: "string", enum: competencyIds },
+            level: { type: "string", enum: ["poor", "mixed", "good", "excellent"] },
+            evidence: { type: "array", items: { type: "string" } },
+            rationale: { type: "string", description: "Non-empty rationale for the level." },
+          },
+          required: ["competencyId", "level", "evidence", "rationale"],
+          additionalProperties: false,
+        },
+      },
+      strengths: { type: "array", items: { type: "string" } },
+      gaps: { type: "array", items: { type: "string" } },
+      summary: { type: "string" },
+    },
+    required: ["competencies", "strengths", "gaps", "summary"],
+    additionalProperties: false,
+  };
+}
+
+const slugSchema = {
+  type: "string",
+  description: "Lowercase slug: letters, digits and single hyphens, for example client-handling.",
+} as const;
+
+const textSchema = { type: "string", description: "Non-empty text." } as const;
+
+/**
+ * The fields the model authors for a generated definition. Identity fields (version,
+ * client, role, mode, demo) are set in code from the admin input in generateDefinition,
+ * so they are absent here: the model is never asked for values that would be discarded.
+ * Shape mirrors definition.ts validation and the generator prompt in generate.ts.
+ */
+export const generatedDefinitionSchema: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    interviewer: {
+      type: "object",
+      properties: { name: textSchema, tone: textSchema, objective: textSchema },
+      required: ["name", "tone", "objective"],
+      additionalProperties: false,
+    },
+    candidate: {
+      type: "object",
+      properties: {
+        title: textSchema,
+        instructions: textSchema,
+        recordingNotice: textSchema,
+        clientDetails: textSchema,
+      },
+      required: ["title", "instructions", "recordingNotice", "clientDetails"],
+      additionalProperties: false,
+    },
+    maxCallMinutes: {
+      type: "integer",
+      description: "Whole minutes, between 10 and 30.",
+    },
+    opening: textSchema,
+    closing: textSchema,
+    questions: {
+      type: "array",
+      minItems: 1,
+      description: "4 to 7 questions in the order they are asked.",
+      items: {
+        type: "object",
+        properties: {
+          id: slugSchema,
+          text: textSchema,
+          competencies: {
+            type: "array",
+            minItems: 1,
+            description: "One or two competency ids this question gives evidence for.",
+            items: slugSchema,
+          },
+          probes: {
+            type: "array",
+            description: "Seeded follow-up probes, asked in order. May be empty.",
+            items: textSchema,
+          },
+          followUpBudget: {
+            type: "integer",
+            description:
+              "Hard cap on follow-ups for this question, 0 to 3. At least 1 when probes exist.",
+          },
+        },
+        required: ["id", "text", "competencies", "probes", "followUpBudget"],
+        additionalProperties: false,
+      },
+    },
+    competencies: {
+      type: "array",
+      minItems: 1,
+      description: "3 to 5 competencies. Weights are decimals summing to exactly 1.",
+      items: {
+        type: "object",
+        properties: {
+          id: slugSchema,
+          label: textSchema,
+          weight: {
+            type: "number",
+            description: "Share of the overall score, greater than 0 and at most 1.",
+          },
+          anchors: {
+            type: "object",
+            properties: {
+              poor: textSchema,
+              mixed: textSchema,
+              good: textSchema,
+              excellent: textSchema,
+            },
+            required: ["poor", "mixed", "good", "excellent"],
+            additionalProperties: false,
+          },
+        },
+        required: ["id", "label", "weight", "anchors"],
+        additionalProperties: false,
+      },
+    },
+  },
+  required: [
+    "interviewer",
+    "candidate",
+    "maxCallMinutes",
+    "opening",
+    "closing",
+    "questions",
+    "competencies",
+  ],
+  additionalProperties: false,
+};
+
 function isTimeout(err: unknown): boolean {
   let cur: unknown = err;
   for (let depth = 0; depth < 4 && cur instanceof Error; depth++) {
@@ -104,15 +259,7 @@ export class ClaudeInterviewer implements Interviewer {
       this.#effort,
       systemPrompt,
       interviewerUserMessage(input),
-      {
-        type: "object",
-        properties: {
-          text: { type: "string", minLength: 1, maxLength: 400 },
-          action: { type: "string", enum: ["follow_up", "next_question", "close"] },
-        },
-        required: ["text", "action"],
-        additionalProperties: false,
-      },
+      interviewerReplySchema,
       INTERVIEW_TIMEOUT_MS,
       512,
     )) as { text?: unknown; action?: unknown } | null;
@@ -150,30 +297,7 @@ export class ClaudeScorer implements Scorer {
         this.#effort,
         scorerSystemPrompt(def),
         scorerUserMessage(def, turns),
-        {
-          type: "object",
-          properties: {
-            competencies: {
-              type: "array",
-              items: {
-                type: "object",
-                properties: {
-                  competencyId: { type: "string", enum: def.competencies.map((c) => c.id) },
-                  level: { type: "string", enum: ["poor", "mixed", "good", "excellent"] },
-                  evidence: { type: "array", items: { type: "string" } },
-                  rationale: { type: "string", minLength: 1 },
-                },
-                required: ["competencyId", "level", "evidence", "rationale"],
-                additionalProperties: false,
-              },
-            },
-            strengths: { type: "array", items: { type: "string" } },
-            gaps: { type: "array", items: { type: "string" } },
-            summary: { type: "string" },
-          },
-          required: ["competencies", "strengths", "gaps", "summary"],
-          additionalProperties: false,
-        },
+        scoreCardSchema(def.competencies.map((c) => c.id)),
         SCORE_TIMEOUT_MS,
         4096,
       );
@@ -211,7 +335,7 @@ export class ClaudeDefinitionGenerator implements DefinitionGenerator {
         this.#effort,
         generatorSystemPrompt(),
         generatorUserMessage(input),
-        { type: "object" },
+        generatedDefinitionSchema,
         GENERATE_TIMEOUT_MS,
         8192,
       );
