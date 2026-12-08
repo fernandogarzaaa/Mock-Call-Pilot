@@ -1,6 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import type { InterviewDefinition } from "../interviewer/definition.ts";
+import { definitionLines } from "../interviewer/definition.ts";
+import type { Interviewer } from "../interviewer/engine.ts";
+import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
+import type { ScoreCard, Scorer } from "../interviewer/score.ts";
+import { UnavailableScorer } from "../interviewer/score.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
 import type {
   CallTurn,
@@ -32,6 +38,10 @@ export interface AppDeps {
   picker: LinePicker;
   speechSecret: string;
   now: () => Date;
+  /** Client interview definitions by id. Empty runs the mock call only. */
+  definitions?: Map<string, InterviewDefinition>;
+  interviewer?: Interviewer;
+  scorer?: Scorer;
 }
 
 /** The two extra methods FsStorage offers for serving its own signed URLs. */
@@ -63,6 +73,7 @@ const AUDIO_EXTENSIONS = new Map([
 
 const stateKey = (id: string) => `sessions/${id}/state.json`;
 const transcriptKey = (id: string) => `sessions/${id}/transcript.json`;
+const scoreCardKey = (id: string) => `sessions/${id}/scorecard.json`;
 
 function codeMatches(expected: string, given: unknown): boolean {
   if (typeof given !== "string" || expected === "") return false;
@@ -123,7 +134,10 @@ async function transcribe(t: Transcriber, audio: Uint8Array, mime: string): Prom
 }
 
 /** What an already-stored turn answered. Only a picker line can have ended the call. */
-function storedResult(config: ResolvedConfig, turn: CallTurn): TurnResult {
+function storedResult(config: ResolvedConfig, turn: CallTurn, state?: SessionState): TurnResult {
+  if (state?.interview && state.endReason !== undefined && turn.index === state.turns.length - 1) {
+    return { text: turn.prospect.text, ended: true, endReason: state.endReason };
+  }
   const line = config.script.lines.find((candidate) => candidate.id === turn.prospect.lineId);
   if (line?.endsCall === undefined) return { text: turn.prospect.text, ended: false };
   return { text: turn.prospect.text, ended: true, endReason: line.endsCall };
@@ -137,7 +151,11 @@ function decideEndReason(
 ): EndReason | null {
   if (state.endReason !== undefined) return state.endReason;
   if (limitPassed(state, maxCallMinutes, now)) return "limit_reached";
-  return claimed === "candidate_ended" || claimed === "limit_reached" ? claimed : null;
+  return claimed === "candidate_ended" ||
+    claimed === "limit_reached" ||
+    claimed === "interview_complete"
+    ? claimed
+    : null;
 }
 
 function parseRange(header: string, size: number): { start: number; end: number } | null {
@@ -156,12 +174,23 @@ function isFileStore(storage: Storage): storage is Storage & FileStore {
   return "verify" in storage && "read" in storage;
 }
 
-/** The voice only ever speaks script text: a line, an objection's prospect line, or the fallback. */
-function isScriptText(config: ResolvedConfig, text: string): boolean {
+/** The voice only ever speaks approved text: a script line, an objection's prospect line,
+ *  the fallback, or a line from a client interview definition. Generated text needs a token. */
+function isScriptText(
+  config: ResolvedConfig,
+  text: string,
+  definitions: Map<string, InterviewDefinition>,
+): boolean {
   if (text === "") return false;
   if (config.script.fallbackLine.text === text) return true;
   if (config.script.lines.some((line) => line.text === text)) return true;
-  return config.script.objections.some((objection) => objection.prospectLine === text);
+  if (config.script.objections.some((objection) => objection.prospectLine === text)) return true;
+  for (const def of definitions.values()) {
+    if (definitionLines(def).includes(text)) return true;
+    const first = def.questions[0];
+    if (first && text === `${def.opening} ${first.text}`) return true;
+  }
+  return false;
 }
 
 /** Short token authorizing /api/speech to speak a generated line. The page gets it from
@@ -179,6 +208,9 @@ function speechTokenMatches(secret: string, text: string, token: unknown): boole
 
 export function registerRoutes(app: Hono, deps: AppDeps): void {
   const { config, storage, transcriber, synthesizer, picker, speechSecret, now } = deps;
+  const definitions = deps.definitions ?? new Map<string, InterviewDefinition>();
+  const interviewer = deps.interviewer ?? new FakeInterviewer();
+  const scorer = deps.scorer ?? new UnavailableScorer();
   const demo = config.mode === "demo";
   const tooLarge = (c: Context) => c.json({ error: "too_large" }, 413);
   const turnLimit = bodyLimit({ maxSize: TURN_BODY_LIMIT, onError: tooLarge });
@@ -190,6 +222,28 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.get("/call", async (c) => {
     if (!codeMatches(config.accessCode, c.req.query("code"))) {
       return c.html(await messagePage("Access code needed", "Check the call link.", demo), 403);
+    }
+    const definitionId = c.req.query("definition");
+    if (definitionId !== undefined) {
+      const def = definitions.get(definitionId);
+      if (!def) {
+        return c.html(
+          await messagePage("Interview not found", "Check the interview link.", demo),
+          404,
+        );
+      }
+      return c.html(
+        await callShell({
+          mode: def.demo ? "demo" : config.mode,
+          definitionId: def.id,
+          title: def.candidate.title,
+          clientDetails: def.candidate.clientDetails,
+          taskInstructions: def.candidate.instructions,
+          noticeText: def.candidate.recordingNotice,
+          maxCallMinutes: def.maxCallMinutes,
+          maxCallMinutesIsDemo: def.demo,
+        }),
+      );
     }
     return c.html(
       await callShell({
@@ -219,6 +273,21 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
 
     const id = randomBytes(16).toString("base64url");
+    if (fields.definitionId !== undefined) {
+      const def =
+        typeof fields.definitionId === "string" ? definitions.get(fields.definitionId) : undefined;
+      if (!def) return c.json({ error: "bad_definition" }, 422);
+      const state = freshInterviewState(def, id, name, now());
+      await storage.putJson(stateKey(id), state, "0");
+      return c.json(
+        {
+          id,
+          maxCallMinutes: def.maxCallMinutes,
+          openingText: state.turns[0]?.prospect.text ?? null,
+        },
+        201,
+      );
+    }
     const opening = openingTurn(config.script);
     const state: SessionState = {
       id,
@@ -288,7 +357,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       state: toPractice(step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.displayText !== "" && !isScriptText(config, step.displayText)) {
+    if (step.displayText !== "" && !isScriptText(config, step.displayText, definitions)) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
     return c.json(result);
@@ -302,7 +371,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!codeMatches(config.accessCode, form.code)) return c.json({ error: "bad_code" }, 403);
     const text = typeof form.text === "string" ? form.text : "";
     const tokenOk =
-      isScriptText(config, text) || speechTokenMatches(speechSecret, text, form.token);
+      isScriptText(config, text, definitions) || speechTokenMatches(speechSecret, text, form.token);
     if (!tokenOk) return c.json({ error: "bad_text" }, 422);
     const voice = form.voice === undefined ? "male" : form.voice;
     if (voice !== "male" && voice !== "female") return c.json({ error: "bad_voice" }, 422);
@@ -335,24 +404,27 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const { value: state, generation } = loaded;
 
     const stored = state.turns[turnIndex];
-    if (stored) return c.json(storedResult(config, stored));
+    if (stored) return c.json(storedResult(config, stored, state));
     if (state.endReason !== undefined) return c.json({ error: "ended" }, 409);
     if (turnIndex > state.turns.length) return c.json({ error: "gap" }, 409);
 
     const at = now();
-    // Past the limit turnStep ends the call before using the input, so skip the vendor call.
-    const input: TurnInput = limitPassed(state, config.maxCallMinutes, at)
+    const def = state.interview ? definitions.get(state.interview.definitionId) : undefined;
+    if (state.interview && !def) return c.json({ error: "bad_definition" }, 422);
+    const maxMinutes = def ? def.maxCallMinutes : config.maxCallMinutes;
+    // Past the limit the step ends the call before using the input, so skip the vendor call.
+    const input: TurnInput = limitPassed(state, maxMinutes, at)
       ? { text: "" }
       : await transcribe(transcriber, audio, mime);
-    const step = await turnStep(
-      config.script,
-      config.maxCallMinutes,
-      state,
-      input,
-      clientMs,
-      picker,
-      at,
-    );
+    const step = def
+      ? limitPassed(state, maxMinutes, at)
+        ? {
+            state: { ...state, endReason: "limit_reached" as EndReason },
+            displayText: "",
+            ended: true,
+          }
+        : await interviewTurnStep(def, state, input, clientMs, interviewer)
+      : await turnStep(config.script, config.maxCallMinutes, state, input, clientMs, picker, at);
 
     try {
       await storage.putJson(stateKey(id), step.state, generation);
@@ -360,7 +432,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!(error instanceof PreconditionFailed)) throw error;
       const again = await storage.getJson<SessionState>(stateKey(id));
       const winner = again?.value.turns[turnIndex];
-      if (winner) return c.json(storedResult(config, winner));
+      if (winner) return c.json(storedResult(config, winner, again?.value));
       console.warn(JSON.stringify({ event: "conflict", session: id, detail: error.message }));
       return c.json({ error: "conflict" }, 409);
     }
@@ -372,7 +444,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const result: TurnResult = { text: step.displayText, ended: step.ended };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.displayText !== "" && !isScriptText(config, step.displayText)) {
+    if (step.displayText !== "" && !isScriptText(config, step.displayText, definitions)) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
     return c.json(result);
@@ -409,6 +481,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         endReason,
         turns: state.turns,
       };
+      if (state.interview) transcript.definitionId = state.interview.definitionId;
       await storage.put(audioKey, audio, mime);
       const existing = await storage.getJson<Transcript>(transcriptKey(id));
       try {
@@ -420,6 +493,15 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           endedAt,
         };
         await storage.putJson(stateKey(id), ended, generation);
+        if (state.interview) {
+          const def = definitions.get(state.interview.definitionId);
+          if (def) {
+            // Scoring never blocks the recording link: failures land in the scorecard.
+            const card = await scorer.score(def, state.turns);
+            const existingCard = await storage.getJson<ScoreCard>(scoreCardKey(id));
+            await storage.putJson(scoreCardKey(id), card, existingCard?.generation ?? "0");
+          }
+        }
         return c.json({ url: recordingUrl(c, id) });
       } catch (error) {
         if (!(error instanceof PreconditionFailed)) throw error;
@@ -441,7 +523,16 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const waiting = await messagePage("Call in progress", "Check back after the call.", demo);
       return c.html(waiting);
     }
-    return c.html(await recordingPage(loaded.value, demo));
+    const card = loaded.value.interview ? await storage.getJson<ScoreCard>(scoreCardKey(id)) : null;
+    return c.html(await recordingPage(loaded.value, demo, card?.value ?? null));
+  });
+
+  app.get("/r/:id/scorecard.json", async (c) => {
+    const id = c.req.param("id");
+    if (!ID_PATTERN.test(id)) return c.notFound();
+    const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
+    if (!loaded) return c.notFound();
+    return c.json(loaded.value);
   });
 
   app.get("/r/:id/audio", async (c) => {
