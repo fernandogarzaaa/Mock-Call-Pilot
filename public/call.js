@@ -1,19 +1,22 @@
 import {
   callControls,
+  callCopy,
   callPhase,
   formatRemaining,
   HEARD_DB,
+  initials,
   meterFraction,
   micCheck,
   micConstraints,
   NAME_MAX,
   nextScreen,
   onTurnError,
+  PRESENCE_WORDS,
   peakDb,
   pickMimeType,
   postWithRetry,
+  presenceState,
   recordingExtension,
-  STEPS,
   stepFor,
   tooLargeToUpload,
   typedTurnBytes,
@@ -25,6 +28,7 @@ const QUIET_TURN = "We did not hear you in that turn. Check that your microphone
 const LOST_PRACTICE = "Connection lost. Press Done to send that turn again, or Redo to start over.";
 const LOST_TYPED = "Connection lost. Press Send to send that turn again, or Redo to start over.";
 const cfg = JSON.parse(document.getElementById("cfg").textContent);
+const copy = callCopy(cfg);
 const app = document.getElementById("app");
 const params = new URLSearchParams(location.search);
 const code = params.get("code") ?? "";
@@ -81,6 +85,9 @@ const state = {
   heard: false,
   checkStart: 0,
   turnPeak: Number.NEGATIVE_INFINITY,
+  // Interview question position from the server, for the progress bar.
+  progress: null,
+  speaking: false,
 };
 let ui = {};
 
@@ -123,7 +130,7 @@ function render() {
 // own colours here too, matching the call screens.
 function stepBar() {
   const { index, finished } = stepFor(state.screen);
-  const items = STEPS.map((label, i) => {
+  const items = copy.steps.map((label, i) => {
     let stage = "todo";
     if (i < index || finished) stage = "done";
     else if (i === index) stage = "current";
@@ -131,7 +138,9 @@ function stepBar() {
     if (stage === "current") item.setAttribute("aria-current", "step");
     return item;
   });
-  const now = finished ? "All steps done" : `Step ${index + 1} of ${STEPS.length}: ${STEPS[index]}`;
+  const now = finished
+    ? "All steps done"
+    : `Step ${index + 1} of ${copy.steps.length}: ${copy.steps[index]}`;
   return h(
     "nav",
     { className: `steps steps-at-${index}`, "aria-label": "Progress" },
@@ -175,12 +184,9 @@ const views = {
     return h(
       "section",
       {},
-      h("h1", {}, "Mock call"),
-      h(
-        "p",
-        { className: "lead" },
-        "You will practise a sales call with a scripted prospect, then make one recorded final call.",
-      ),
+      ...(cfg.clientName ? [h("p", { className: "eyebrow" }, cfg.clientName)] : []),
+      h("h1", {}, copy.heading),
+      h("p", { className: "lead" }, copy.lead),
       form,
     );
   },
@@ -205,22 +211,40 @@ const views = {
         next.disabled = !state.ticked;
       },
     });
+    const facts = [
+      h("li", {}, h("span", {}, "Time limit"), h("strong", {}, limitLabel())),
+      ...(cfg.questionCount
+        ? [h("li", {}, h("span", {}, "Questions"), h("strong", {}, String(cfg.questionCount)))]
+        : []),
+      h(
+        "li",
+        {},
+        h("span", {}, copy.kind === "interviewer" ? "Interviewer" : "Prospect"),
+        h("strong", {}, copy.person),
+      ),
+      h("li", {}, h("span", {}, "Practice"), h("strong", {}, "Unlimited, not recorded")),
+    ];
     return h(
       "section",
       {},
+      ...(cfg.clientName ? [h("p", { className: "eyebrow" }, cfg.clientName)] : []),
       h("h1", {}, "Before you start"),
-      h("h2", {}, "The client"),
-      h("p", { className: "text" }, cfg.clientDetails),
-      h("h2", {}, "Your task"),
-      h("p", { className: "text" }, cfg.taskInstructions),
-      h("p", {}, `Time limit: ${limitLabel()}.`),
+      h(
+        "div",
+        { className: "brief-card" },
+        h("h2", {}, copy.briefClientHeading),
+        h("p", { className: "text" }, cfg.clientDetails),
+        h("h2", {}, copy.briefTaskHeading),
+        h("p", { className: "text" }, cfg.taskInstructions),
+        h("ul", { className: "brief-facts" }, ...facts),
+      ),
       h("h2", {}, "Recording notice"),
       h("p", { className: "text notice" }, cfg.noticeText),
       h(
         "div",
         { className: "tick" },
         tick,
-        h("label", { htmlFor: "notice-tick" }, "I understand my final call is recorded"),
+        h("label", { htmlFor: "notice-tick" }, copy.recordedTick),
       ),
       next,
     );
@@ -271,11 +295,11 @@ const views = {
     const practice = h(
       "button",
       { type: "button", className: "practice", onclick: startPractice },
-      "Start practice call",
+      copy.startPractice,
     );
     ui.start = practice;
     const children = [
-      h("h1", {}, "Practice, then make your final call"),
+      h("h1", {}, copy.readyHeading),
       h(
         "p",
         {},
@@ -287,7 +311,7 @@ const views = {
       h(
         "div",
         { className: "voice-choice" },
-        h("p", {}, "Prospect voice: pick the one you are most comfortable with."),
+        h("p", {}, copy.voiceLabel),
         h(
           "button",
           {
@@ -319,7 +343,7 @@ const views = {
     }
     const finalCard = hasMic
       ? [
-          h("p", {}, "Recorded and graded. One attempt, with no redo."),
+          h("p", {}, copy.gradedLine),
           h(
             "button",
             {
@@ -327,11 +351,11 @@ const views = {
               className: "final",
               onclick: () => go({ type: "final", hasMic }),
             },
-            "Make my final call",
+            copy.startFinal,
           ),
         ]
       : [
-          h("p", {}, "Recorded and graded. The final call needs a microphone."),
+          h("p", {}, `${copy.gradedLine} It needs a microphone.`),
           h("button", { type: "button", onclick: () => go({ type: "mic" }) }, "Allow microphone"),
         ];
     children.push(
@@ -342,18 +366,18 @@ const views = {
         h(
           "div",
           { className: "choice practice-choice" },
-          h("h2", {}, h("span", { className: "dot", "aria-hidden": "true" }), "Practice call"),
+          h("h2", {}, h("span", { className: "dot", "aria-hidden": "true" }), copy.practiceLabel),
           h(
             "p",
             {},
-            "Practice as many times as you like. Practice calls are not recorded, not saved and not graded.",
+            "Practice as many times as you like. Practice is not recorded, not saved and not graded.",
           ),
           practice,
         ),
         h(
           "div",
           { className: "choice final-choice" },
-          h("h2", {}, h("span", { className: "dot", "aria-hidden": "true" }), "Final call"),
+          h("h2", {}, h("span", { className: "dot", "aria-hidden": "true" }), copy.finalLabel),
           ...finalCard,
         ),
       ),
@@ -365,7 +389,7 @@ const views = {
     const start = h(
       "button",
       { type: "button", className: "final", disabled: !state.confirmTicked, onclick: startCall },
-      "Start final call",
+      copy.confirmStart,
     );
     ui.start = start;
     const tick = h("input", {
@@ -386,24 +410,36 @@ const views = {
           go({ type: "back" });
         },
       },
-      "Back to practice",
+      copy.confirmBack,
     );
     return h(
       "section",
       {},
-      h("h1", {}, "Start your final call?"),
+      h("h1", {}, copy.confirmHeading),
       h(
         "ul",
         {},
-        h("li", {}, "This call is recorded and graded."),
+        h(
+          "li",
+          {},
+          copy.kind === "interviewer"
+            ? "This interview is recorded and reviewed by the hiring team."
+            : "This call is recorded and graded.",
+        ),
         h("li", {}, "You get one attempt. There is no redo."),
-        h("li", {}, "When it ends you get the link for your Paid Test document."),
+        h(
+          "li",
+          {},
+          copy.kind === "interviewer"
+            ? "When it ends you get a link to keep for your records."
+            : "When it ends you get the link for your Paid Test document.",
+        ),
       ),
       h(
         "div",
         { className: "tick" },
         tick,
-        h("label", { htmlFor: "final-tick" }, "I am ready to make my final call"),
+        h("label", { htmlFor: "final-tick" }, copy.confirmTick),
       ),
       errorLine(),
       h("div", { className: "actions" }, start, back),
@@ -468,8 +504,8 @@ const views = {
       "section",
       {},
       h("div", { className: "tick-mark", "aria-hidden": "true" }),
-      h("h1", {}, "Call complete"),
-      h("p", {}, "Paste this link into your Paid Test document."),
+      h("h1", {}, copy.doneHeading),
+      h("p", {}, copy.doneLine),
       h("div", { className: "link-row" }, link, copy),
     );
   },
@@ -482,12 +518,9 @@ function callView(screen) {
   const practice = screen === "practice";
   const typed = practice && state.stream === null;
   ui.clock = h("span", { className: "clock" }, formatRemaining(state.limitMs));
+  ui.elapsed = h("span", { className: "elapsed" }, "0:00");
   ui.lines = h("ol", { className: "prospect-lines", "aria-live": "polite" });
-  ui.empty = h(
-    "p",
-    { className: "opening" },
-    typed ? "Type your opening line and press Send." : "Press Speak and say your opening line.",
-  );
+  ui.empty = h("p", { className: "opening" }, typed ? copy.typedHint : copy.openingHint);
   ui.status = h("p", { className: "status", role: "status" }, state.status);
   ui.speak = h("button", { type: "button", className: "speak-btn", onclick: onSpeak }, "Speak");
   ui.done = h("button", { type: "button", className: "done-btn", onclick: onDone }, "Done");
@@ -495,7 +528,7 @@ function callView(screen) {
   ui.end = h(
     "button",
     { type: "button", className: "quiet danger", onclick: onEndCall },
-    practice ? "End practice" : "End Call",
+    practice ? copy.endPractice : copy.endFinal,
   );
   ui.say = h("input", {
     type: "text",
@@ -525,6 +558,44 @@ function callView(screen) {
       )
     : h("div", { className: "talk-row" }, ui.speak, ui.done);
 
+  // Presence: who is on the line, with a state word the turn machinery keeps current.
+  ui.presenceState = h("span", { className: "presence-state" }, PRESENCE_WORDS["your-turn"]);
+  const presence = h(
+    "div",
+    { className: "presence" },
+    h("span", { className: "avatar", "aria-hidden": "true" }, initials(copy.person)),
+    h(
+      "div",
+      { className: "presence-who" },
+      h("strong", {}, copy.person),
+      h("span", { className: "presence-role" }, copy.personRole),
+    ),
+    ui.presenceState,
+  );
+
+  // Question progress, interviews only. The server sends the position; the bar never
+  // guesses from turn counts, so follow-ups do not move it.
+  ui.progressLabel = h("span", { className: "qprogress-label" }, "");
+  ui.progressFill = h("div", { className: "qprogress-fill" });
+  const progress = h(
+    "div",
+    { className: "qprogress", hidden: copy.kind !== "interviewer" },
+    ui.progressLabel,
+    h(
+      "div",
+      {
+        className: "qprogress-track",
+        role: "progressbar",
+        "aria-label": "Interview progress",
+        "aria-valuemin": "0",
+        "aria-valuemax": "100",
+      },
+      ui.progressFill,
+    ),
+  );
+  ui.progressTrack = progress.querySelector(".qprogress-track");
+  queueMicrotask(updateProgress);
+
   const top = h(
     "header",
     { className: "call-top", role: "status" },
@@ -532,11 +603,11 @@ function callView(screen) {
       "div",
       { className: "call-state" },
       h("span", { className: practice ? "dot" : "dot rec-dot", "aria-hidden": "true" }),
-      h("strong", {}, practice ? "Practice call" : "Final call"),
+      h("strong", {}, practice ? copy.practiceLabel : copy.finalLabel),
       h(
         "span",
         { className: "call-sub" },
-        practice ? "Not recorded, not saved, does not count." : "Recording. Graded. One attempt.",
+        practice ? "Not recorded, not saved, does not count." : "Recording. One attempt.",
       ),
     ),
     h(
@@ -544,11 +615,14 @@ function callView(screen) {
       { className: "call-time" },
       ui.clock,
       h("span", {}, cfg.maxCallMinutesIsDemo ? "Time left (demo limit)" : "Time left"),
+      h("span", { className: "elapsed-wrap" }, ui.elapsed, " elapsed"),
     ),
   );
   const children = [
     top,
-    h("div", { className: "prospect" }, h("h2", {}, "Prospect"), ui.empty, ui.lines),
+    presence,
+    progress,
+    h("div", { className: "prospect" }, ui.empty, ui.lines),
     h(
       "div",
       { className: "controls" },
@@ -561,13 +635,7 @@ function callView(screen) {
     ),
   ];
   if (practice && !typed) {
-    children.push(
-      h(
-        "p",
-        { className: "footnote" },
-        "Your speech is still sent to the speech-to-text and AI services so the prospect can answer.",
-      ),
-    );
+    children.push(h("p", { className: "footnote" }, copy.practiceFootnote));
   }
   ui.section = h(
     "section",
@@ -575,6 +643,32 @@ function callView(screen) {
     ...children,
   );
   return ui.section;
+}
+
+function updateProgress() {
+  if (!ui.progressLabel || copy.kind !== "interviewer") return;
+  const p = state.progress;
+  if (!p || !p.total) {
+    ui.progressLabel.textContent = "";
+    ui.progressFill.style.width = "0%";
+    return;
+  }
+  ui.progressLabel.textContent = `Question ${p.question} of ${p.total}`;
+  const pct = Math.round((p.question / p.total) * 100);
+  ui.progressFill.style.width = `${pct}%`;
+  ui.progressTrack?.setAttribute("aria-valuenow", String(pct));
+}
+
+function updatePresence() {
+  if (!ui.presenceState) return;
+  const word = presenceState({
+    speaking: state.speaking,
+    listening: state.turn !== null,
+    busy: state.busy !== null,
+    finishing: state.finishing,
+  });
+  ui.presenceState.textContent = PRESENCE_WORDS[word];
+  if (ui.section) ui.section.dataset.presence = word;
 }
 
 async function copyLink(button, input) {
@@ -771,6 +865,7 @@ async function startCall() {
   state.id = session.id;
   state.limitMs = session.maxCallMinutes * 60000;
   resetCall();
+  state.progress = session.progress ?? null;
   state.full = record(state.mixStream ?? state.stream);
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
@@ -795,6 +890,8 @@ function resetCall() {
   state.busy = null;
   state.finishing = false;
   state.turnIndex = 0;
+  state.progress = null;
+  state.speaking = false;
   state.lines = [];
   state.status = "";
 }
@@ -820,6 +917,7 @@ async function startPractice() {
     return;
   }
   resetCall();
+  state.progress = body.progress ?? null;
   state.practiceState = body.state;
   state.practiceNote = "";
   state.limitMs = body.maxCallMinutes * 60000;
@@ -838,7 +936,7 @@ async function startPractice() {
 
 const REASON_WORDS = {
   booked: "the prospect booked the meeting",
-  prospect_ended: "the prospect ended the call",
+  prospect_ended: "the call was ended for you",
   limit_reached: "the time ran out",
   candidate_ended: "you ended it",
 };
@@ -854,13 +952,15 @@ async function finishPractice(reason, lingerMs) {
   if (gen !== state.callGen) return;
   resetCall();
   state.practiceState = null;
-  state.practiceNote = `Practice call over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or make your final call.`;
+  state.practiceNote = `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
   go({ type: "end" });
 }
 
 function tick() {
-  const left = state.limitMs - (performance.now() - state.startedAt);
+  const elapsed = performance.now() - state.startedAt;
+  const left = state.limitMs - elapsed;
   if (ui.clock) ui.clock.textContent = formatRemaining(left);
+  if (ui.elapsed) ui.elapsed.textContent = formatRemaining(elapsed);
   if (left > 0) return;
   if (state.screen === "practice") finishPractice("limit_reached", 0);
   else beginFinish("limit_reached", 0);
@@ -938,10 +1038,12 @@ function stopVoice() {
 }
 
 function setSpeaking(on) {
+  state.speaking = on;
   if (ui.section) ui.section.dataset.speaking = on ? "true" : "false";
+  updatePresence();
   if (!ui.status) return;
-  if (on) ui.status.textContent = "Prospect is speaking…";
-  else if (ui.status.textContent === "Prospect is speaking…") ui.status.textContent = "";
+  if (on) ui.status.textContent = copy.speakingLine;
+  else if (ui.status.textContent === copy.speakingLine) ui.status.textContent = "";
 }
 
 function updateControls() {
@@ -960,6 +1062,7 @@ function updateControls() {
   ui.done.disabled = locked || (state.turn === null && state.pending === null);
   ui.end.disabled = locked;
   ui.redo.disabled = state.finishing;
+  updatePresence();
 }
 
 function meterFill() {
@@ -1052,6 +1155,8 @@ async function submitPractice() {
     return;
   }
   state.pending = null;
+  if (body.progress) state.progress = body.progress;
+  updateProgress();
   state.practiceState = body.state;
   state.turnIndex = turn.index + 1;
   if (body.text !== "") {
@@ -1085,6 +1190,8 @@ async function submitPending() {
 
   if (status === 200 && typeof body?.text === "string") {
     state.pending = null;
+    if (body.progress) state.progress = body.progress;
+    updateProgress();
     state.turnIndex = turn.index + 1;
     state.lines.push(body.text);
     addLine(body.text);
