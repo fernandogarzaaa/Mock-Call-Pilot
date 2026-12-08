@@ -5,8 +5,21 @@ import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { definitionLines } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
 import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
+import type { DefinitionGenerator } from "../interviewer/generate.ts";
+import {
+  GenerationUnavailable,
+  generateDefinition,
+  slugify,
+  UnavailableGenerator,
+} from "../interviewer/generate.ts";
 import type { ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
+import type { ResolvedDefinition } from "../interviewer/store.ts";
+import {
+  accessCodeMatchesHash,
+  DefinitionRegistry,
+  DefinitionStore,
+} from "../interviewer/store.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
 import type {
   CallTurn,
@@ -20,7 +33,12 @@ import type {
   Transcript,
   TurnInput,
 } from "../types/index.ts";
-import { PreconditionFailed, SynthesizeError, TranscribeError } from "../types/index.ts";
+import {
+  ConfigError,
+  PreconditionFailed,
+  SynthesizeError,
+  TranscribeError,
+} from "../types/index.ts";
 import {
   asSession,
   freshPractice,
@@ -28,7 +46,16 @@ import {
   parsePracticeState,
   toPractice,
 } from "./practice.ts";
-import { callShell, messagePage, recordingPage } from "./views.ts";
+import type { DefinitionSummary, SessionSummary } from "./views.ts";
+import {
+  adminDashboardPage,
+  adminDefinitionPage,
+  adminIngestedPage,
+  adminNewPage,
+  callShell,
+  messagePage,
+  recordingPage,
+} from "./views.ts";
 
 export interface AppDeps {
   config: ResolvedConfig;
@@ -42,6 +69,9 @@ export interface AppDeps {
   definitions?: Map<string, InterviewDefinition>;
   interviewer?: Interviewer;
   scorer?: Scorer;
+  /** Gates ingestion, activation and the dashboard. Unset disables admin routes. */
+  adminCode?: string;
+  generator?: DefinitionGenerator;
 }
 
 /** The two extra methods FsStorage offers for serving its own signed URLs. */
@@ -63,6 +93,9 @@ const MEGABYTE = 1024 * 1024;
 const TURN_BODY_LIMIT = 2 * MEGABYTE;
 const END_BODY_LIMIT = 25 * MEGABYTE;
 const SPEECH_BODY_LIMIT = 4 * 1024;
+const ADMIN_BODY_LIMIT = 256 * 1024;
+const MAX_MATERIAL_LENGTH = 100_000;
+const SESSION_LIST_CAP = 200;
 const AUDIO_URL_TTL_SEC = 3600;
 const MAX_NAME_LENGTH = 80;
 const AUDIO_EXTENSIONS = new Map([
@@ -208,42 +241,65 @@ function speechTokenMatches(secret: string, text: string, token: unknown): boole
 
 export function registerRoutes(app: Hono, deps: AppDeps): void {
   const { config, storage, transcriber, synthesizer, picker, speechSecret, now } = deps;
-  const definitions = deps.definitions ?? new Map<string, InterviewDefinition>();
+  const repoDefinitions = deps.definitions ?? new Map<string, InterviewDefinition>();
+  const store = new DefinitionStore(storage, now);
+  const registry = new DefinitionRegistry(repoDefinitions, store);
   const interviewer = deps.interviewer ?? new FakeInterviewer();
   const scorer = deps.scorer ?? new UnavailableScorer();
+  const generator = deps.generator ?? new UnavailableGenerator();
+  const adminCode = deps.adminCode ?? "";
+
+  /** Repo definitions answer to the shared code; stored ones to their own code only. */
+  const codeOpens = (resolved: ResolvedDefinition, given: unknown): boolean =>
+    resolved.accessCodeHash
+      ? accessCodeMatchesHash(resolved.accessCodeHash, given)
+      : codeMatches(config.accessCode, given);
+  const adminOk = (given: unknown): boolean => adminCode !== "" && codeMatches(adminCode, given);
+  const activeDefs = async (): Promise<Map<string, InterviewDefinition>> =>
+    new Map(
+      [...(await registry.active()).values()].map((resolved) => [
+        resolved.definition.id,
+        resolved.definition,
+      ]),
+    );
   const demo = config.mode === "demo";
   const tooLarge = (c: Context) => c.json({ error: "too_large" }, 413);
   const turnLimit = bodyLimit({ maxSize: TURN_BODY_LIMIT, onError: tooLarge });
   const endLimit = bodyLimit({ maxSize: END_BODY_LIMIT, onError: tooLarge });
   const speechLimit = bodyLimit({ maxSize: SPEECH_BODY_LIMIT, onError: tooLarge });
+  const adminLimit = bodyLimit({ maxSize: ADMIN_BODY_LIMIT, onError: tooLarge });
 
   app.get("/healthz", (c) => c.text("ok"));
 
   app.get("/call", async (c) => {
-    if (!codeMatches(config.accessCode, c.req.query("code"))) {
-      return c.html(await messagePage("Access code needed", "Check the call link.", demo), 403);
-    }
     const definitionId = c.req.query("definition");
     if (definitionId !== undefined) {
-      const def = definitions.get(definitionId);
-      if (!def) {
+      const resolved = await registry.get(definitionId);
+      if (!resolved) {
         return c.html(
           await messagePage("Interview not found", "Check the interview link.", demo),
           404,
         );
       }
+      if (!codeOpens(resolved, c.req.query("code"))) {
+        return c.html(await messagePage("Access code needed", "Check the call link.", demo), 403);
+      }
+      const def = resolved.definition;
       return c.html(
         await callShell({
-          mode: def.demo ? "demo" : config.mode,
+          mode: config.mode,
           definitionId: def.id,
           title: def.candidate.title,
           clientDetails: def.candidate.clientDetails,
           taskInstructions: def.candidate.instructions,
           noticeText: def.candidate.recordingNotice,
           maxCallMinutes: def.maxCallMinutes,
-          maxCallMinutesIsDemo: def.demo,
+          maxCallMinutesIsDemo: false,
         }),
       );
+    }
+    if (!codeMatches(config.accessCode, c.req.query("code"))) {
+      return c.html(await messagePage("Access code needed", "Check the call link.", demo), 403);
     }
     return c.html(
       await callShell({
@@ -266,17 +322,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const fields: Record<string, unknown> = {};
     if (typeof body === "object" && body !== null) Object.assign(fields, body);
-    if (!codeMatches(config.accessCode, fields.code)) return c.json({ error: "bad_code" }, 403);
     const name = typeof fields.name === "string" ? fields.name.trim() : "";
-    if (name === "" || [...name].length > MAX_NAME_LENGTH) {
-      return c.json({ error: "bad_name" }, 422);
-    }
+    const badName = name === "" || [...name].length > MAX_NAME_LENGTH;
 
     const id = randomBytes(16).toString("base64url");
     if (fields.definitionId !== undefined) {
-      const def =
-        typeof fields.definitionId === "string" ? definitions.get(fields.definitionId) : undefined;
-      if (!def) return c.json({ error: "bad_definition" }, 422);
+      const resolved =
+        typeof fields.definitionId === "string" ? await registry.get(fields.definitionId) : null;
+      if (!resolved) return c.json({ error: "bad_definition" }, 422);
+      if (!codeOpens(resolved, fields.code)) return c.json({ error: "bad_code" }, 403);
+      if (badName) return c.json({ error: "bad_name" }, 422);
+      const def = resolved.definition;
       const state = freshInterviewState(def, id, name, now());
       await storage.putJson(stateKey(id), state, "0");
       return c.json(
@@ -288,6 +344,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         201,
       );
     }
+    if (!codeMatches(config.accessCode, fields.code)) return c.json({ error: "bad_code" }, 403);
+    if (badName) return c.json({ error: "bad_name" }, 422);
     const opening = openingTurn(config.script);
     const state: SessionState = {
       id,
@@ -312,7 +370,26 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     } catch {
       // Treated like a body with no fields.
     }
-    const given = typeof body === "object" && body !== null ? (body as { code?: unknown }) : {};
+    const given =
+      typeof body === "object" && body !== null
+        ? (body as { code?: unknown; definitionId?: unknown })
+        : {};
+    if (given.definitionId !== undefined) {
+      const resolved =
+        typeof given.definitionId === "string" ? await registry.get(given.definitionId) : null;
+      if (!resolved) return c.json({ error: "bad_definition" }, 422);
+      if (!codeOpens(resolved, given.code)) return c.json({ error: "bad_code" }, 403);
+      const def = resolved.definition;
+      const state = toPractice(freshInterviewState(def, "practice", "practice", now()));
+      return c.json(
+        {
+          state,
+          maxCallMinutes: def.maxCallMinutes,
+          openingText: state.turns[0]?.prospect.text ?? null,
+        },
+        201,
+      );
+    }
     if (!codeMatches(config.accessCode, given.code)) return c.json({ error: "bad_code" }, 403);
     const state = freshPractice(config.script, now());
     return c.json(
@@ -327,7 +404,6 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
 
   app.post("/api/practice/turn", turnLimit, async (c) => {
     const form = await readForm(c);
-    if (!codeMatches(config.accessCode, form.code)) return c.json({ error: "bad_code" }, 403);
     const audio = await audioBytes(form);
     const clientMs = nonNegativeNumber(form.clientMs);
     const practice = parsePracticeState(form.state, config.script);
@@ -339,25 +415,34 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
 
     const state = asSession(practice);
     const at = now();
-    const input: TurnInput = limitPassed(state, config.maxCallMinutes, at)
+    const resolved = practice.interview
+      ? await registry.get(practice.interview.definitionId)
+      : null;
+    if (practice.interview && !resolved) return c.json({ error: "bad_definition" }, 422);
+    const codeOk = resolved
+      ? codeOpens(resolved, form.code)
+      : codeMatches(config.accessCode, form.code);
+    if (!codeOk) return c.json({ error: "bad_code" }, 403);
+    const maxMinutes = resolved ? resolved.definition.maxCallMinutes : config.maxCallMinutes;
+    const input: TurnInput = limitPassed(state, maxMinutes, at)
       ? { text: "" }
       : await transcribe(transcriber, audio, mime);
-    const step = await turnStep(
-      config.script,
-      config.maxCallMinutes,
-      state,
-      input,
-      clientMs,
-      picker,
-      at,
-    );
+    const step = resolved
+      ? limitPassed(state, maxMinutes, at)
+        ? {
+            state: { ...state, endReason: "limit_reached" as EndReason },
+            displayText: "",
+            ended: true,
+          }
+        : await interviewTurnStep(resolved.definition, state, input, clientMs, interviewer)
+      : await turnStep(config.script, config.maxCallMinutes, state, input, clientMs, picker, at);
     const result: TurnResult & { state: ReturnType<typeof toPractice> } = {
       text: step.displayText,
       ended: step.ended,
       state: toPractice(step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.displayText !== "" && !isScriptText(config, step.displayText, definitions)) {
+    if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
     return c.json(result);
@@ -368,10 +453,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   // just shows the text.
   app.post("/api/speech", speechLimit, async (c) => {
     const form = await readForm(c);
-    if (!codeMatches(config.accessCode, form.code)) return c.json({ error: "bad_code" }, 403);
+    const codeOk =
+      codeMatches(config.accessCode, form.code) || (await registry.codeOpensAny(form.code));
+    if (!codeOk) return c.json({ error: "bad_code" }, 403);
     const text = typeof form.text === "string" ? form.text : "";
     const tokenOk =
-      isScriptText(config, text, definitions) || speechTokenMatches(speechSecret, text, form.token);
+      isScriptText(config, text, await activeDefs()) ||
+      speechTokenMatches(speechSecret, text, form.token);
     if (!tokenOk) return c.json({ error: "bad_text" }, 422);
     const voice = form.voice === undefined ? "male" : form.voice;
     if (voice !== "male" && voice !== "female") return c.json({ error: "bad_voice" }, 422);
@@ -409,7 +497,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (turnIndex > state.turns.length) return c.json({ error: "gap" }, 409);
 
     const at = now();
-    const def = state.interview ? definitions.get(state.interview.definitionId) : undefined;
+    const def = state.interview
+      ? (await registry.get(state.interview.definitionId))?.definition
+      : undefined;
     if (state.interview && !def) return c.json({ error: "bad_definition" }, 422);
     const maxMinutes = def ? def.maxCallMinutes : config.maxCallMinutes;
     // Past the limit the step ends the call before using the input, so skip the vendor call.
@@ -444,7 +534,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const result: TurnResult = { text: step.displayText, ended: step.ended };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.displayText !== "" && !isScriptText(config, step.displayText, definitions)) {
+    if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
     return c.json(result);
@@ -494,7 +584,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         };
         await storage.putJson(stateKey(id), ended, generation);
         if (state.interview) {
-          const def = definitions.get(state.interview.definitionId);
+          const def = (await registry.get(state.interview.definitionId))?.definition;
           if (def) {
             // Scoring never blocks the recording link: failures land in the scorecard.
             const card = await scorer.score(def, state.turns);
@@ -550,6 +640,191 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!loaded) return c.notFound();
     return c.json(loaded.value);
   });
+
+  // Admin: ingestion, activation and the reviewer dashboard. ADMIN_CODE gates all of
+  // it; unset means the routes answer 503 and the candidate surface runs alone.
+  const adminGate = async (c: Context, given: unknown) => {
+    if (adminCode === "") {
+      return c.html(
+        await messagePage(
+          "Admin unavailable",
+          "Set ADMIN_CODE on the server to enable admin.",
+          demo,
+        ),
+        503,
+      );
+    }
+    if (!adminOk(given)) {
+      return c.html(await messagePage("Admin code needed", "Check the admin link.", demo), 403);
+    }
+    return null;
+  };
+
+  const sessionSummaries = async (definitionId?: string): Promise<SessionSummary[]> => {
+    const keys = (await storage.list("sessions/"))
+      .filter((key) => key.endsWith("/state.json"))
+      .slice(-SESSION_LIST_CAP);
+    const summaries: SessionSummary[] = [];
+    for (const key of keys) {
+      const loaded = await storage.getJson<SessionState>(key);
+      if (!loaded) continue;
+      const state = loaded.value;
+      if (definitionId !== undefined && state.interview?.definitionId !== definitionId) continue;
+      const card = state.interview
+        ? await storage.getJson<ScoreCard>(scoreCardKey(state.id))
+        : null;
+      summaries.push({
+        id: state.id,
+        name: state.name,
+        startedAt: state.startedAt,
+        endedAt: state.endedAt,
+        definitionId: state.interview?.definitionId,
+        mode: state.interview ? (state.interview.mode ?? "interviewer") : "mock-call",
+        overallScore: card?.value.overallScore ?? null,
+        recommendation: card?.value.recommendation ?? null,
+        hasAudio: state.audio !== undefined,
+      });
+    }
+    return summaries.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+  };
+
+  const definitionSummaries = async (): Promise<{
+    summaries: DefinitionSummary[];
+    broken: { id: string; problems: string[] }[];
+  }> => {
+    const summaries: DefinitionSummary[] = [...repoDefinitions.values()].map((def) => ({
+      id: def.id,
+      clientName: def.client.name,
+      role: def.role,
+      mode: def.mode,
+      status: "active",
+      source: "repo" as const,
+    }));
+    const { records, broken } = await store.list();
+    for (const record of records) {
+      const summary: DefinitionSummary = {
+        id: record.definition.id,
+        clientName: record.definition.client.name,
+        role: record.definition.role,
+        mode: record.definition.mode,
+        status: record.status,
+        source: "storage",
+      };
+      const at = summaries.findIndex((entry) => entry.id === summary.id);
+      if (at >= 0) summaries[at] = summary;
+      else summaries.push(summary);
+    }
+    return { summaries: summaries.sort((a, b) => a.id.localeCompare(b.id)), broken };
+  };
+
+  app.get("/admin", async (c) => {
+    const gate = await adminGate(c, c.req.query("code"));
+    if (gate) return gate;
+    const { summaries, broken } = await definitionSummaries();
+    return c.html(
+      await adminDashboardPage(demo, adminCode, summaries, broken, await sessionSummaries()),
+    );
+  });
+
+  app.get("/admin/new", async (c) => {
+    const gate = await adminGate(c, c.req.query("code"));
+    if (gate) return gate;
+    return c.html(await adminNewPage(demo, adminCode));
+  });
+
+  app.post("/admin/definitions", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const field = (name: string) => (typeof form[name] === "string" ? form[name].trim() : "");
+    const clientSlug = slugify(field("clientSlug"));
+    const clientName = field("clientName");
+    const role = field("role");
+    const mode = field("mode");
+    const material = typeof form.material === "string" ? form.material : "";
+    const problems: string[] = [];
+    if (clientSlug === "") problems.push("client slug is empty after slugifying");
+    if (clientName === "") problems.push("client name is required");
+    if (role === "") problems.push("role is required");
+    if (mode !== "interviewer" && mode !== "mock-call") problems.push("mode is not recognised");
+    if (material.trim() === "") problems.push("client material is required");
+    if (material.length > MAX_MATERIAL_LENGTH) {
+      problems.push(`client material is over ${MAX_MATERIAL_LENGTH} characters`);
+    }
+    if (problems.length > 0) return c.html(await adminNewPage(demo, adminCode, problems), 422);
+
+    const id = `${clientSlug}-${slugify(role)}`;
+    let definition: InterviewDefinition;
+    try {
+      definition = await generateDefinition(generator, {
+        id,
+        clientSlug,
+        clientName,
+        role,
+        mode: mode as "interviewer" | "mock-call",
+        material,
+      });
+    } catch (error) {
+      if (error instanceof GenerationUnavailable) {
+        return c.html(await adminNewPage(demo, adminCode, [error.message]), 503);
+      }
+      if (error instanceof ConfigError) {
+        return c.html(await adminNewPage(demo, adminCode, error.problems), 422);
+      }
+      throw error;
+    }
+    const candidateCode = field("candidateCode") || randomBytes(9).toString("base64url");
+    try {
+      await store.saveDraft(definition, candidateCode, material);
+    } catch (error) {
+      if (error instanceof ConfigError) {
+        return c.html(await adminNewPage(demo, adminCode, error.problems), 409);
+      }
+      throw error;
+    }
+    registry.invalidate();
+    return c.html(await adminIngestedPage(demo, adminCode, id, candidateCode), 201);
+  });
+
+  app.get("/admin/definitions/:id", async (c) => {
+    const gate = await adminGate(c, c.req.query("code"));
+    if (gate) return gate;
+    const id = c.req.param("id");
+    const { summaries } = await definitionSummaries();
+    const summary = summaries.find((entry) => entry.id === id);
+    if (!summary) return c.notFound();
+    const stored = summary.source === "storage" ? await store.get(id) : null;
+    const definition = stored?.definition ?? repoDefinitions.get(id);
+    if (!definition) return c.notFound();
+    const url = new URL(c.req.url);
+    const candidateLink =
+      summary.status === "active"
+        ? `${url.origin}/call?code=<candidate code>&definition=${id}`
+        : null;
+    return c.html(
+      await adminDefinitionPage(
+        demo,
+        adminCode,
+        summary,
+        JSON.stringify(definition, null, 2),
+        candidateLink,
+        await sessionSummaries(id),
+      ),
+    );
+  });
+
+  const setStatus = (status: "draft" | "active") => async (c: Context) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const id = c.req.param("id");
+    const record = id ? await store.setStatus(id, status) : null;
+    if (!record) return c.notFound();
+    registry.invalidate();
+    return c.redirect(`/admin/definitions/${id}?code=${adminCode}`, 303);
+  };
+  app.post("/admin/definitions/:id/activate", adminLimit, setStatus("active"));
+  app.post("/admin/definitions/:id/deactivate", adminLimit, setStatus("draft"));
 
   app.get("/files/*", async (c) => {
     if (!isFileStore(storage)) return c.notFound();
