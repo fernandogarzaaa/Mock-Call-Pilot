@@ -402,6 +402,8 @@ describe("the call page", () => {
     const match = /<script type="application\/json" id="cfg">(.*?)<\/script>/s.exec(html);
     expect(JSON.parse(match?.[1] ?? "null")).toEqual({
       mode: "demo",
+      kind: "mock-call",
+      interviewerName: "FixtureFirst",
       clientDetails: "CLIENT details",
       taskInstructions: "TASK instructions",
       noticeText: "NOTICE text",

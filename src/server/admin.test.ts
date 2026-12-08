@@ -189,4 +189,40 @@ describe("admin ingestion and activation", () => {
     expect(html).toContain("demo-va");
     expect(html).toContain("in progress");
   });
+
+  it("dashboard renders pills, chips and human dates; call page carries definition identity", async () => {
+    const { app } = await harness();
+    const dashboard = await app.request(`/admin?code=${ADMIN}`);
+    const html = await dashboard.text();
+    expect(html).toContain('class="pill pill-active"');
+    expect(html).toContain("AI interviewer");
+    expect(html).toContain("Demo Client (placeholder)");
+
+    const call = await app.request(`/call?code=${CODE}&definition=demo-va`);
+    const page = await call.text();
+    expect(page).toContain('"kind":"interviewer"');
+    expect(page).toContain('"clientName":"Demo Client (placeholder)"');
+    expect(page).toContain('"interviewerName":"Alex"');
+    expect(page).toContain('"questionCount":');
+  });
+
+  it("session and practice responses carry interview question progress", async () => {
+    const { app } = await harness();
+    const created = await app.request("/api/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: CODE, name: "Ada Candidate", definitionId: "demo-va" }),
+    });
+    const session = (await created.json()) as { progress?: { question: number; total: number } };
+    expect(session.progress?.question).toBe(1);
+    expect(session.progress?.total).toBeGreaterThan(1);
+
+    const practice = await app.request("/api/practice", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: CODE, definitionId: "demo-va" }),
+    });
+    const body = (await practice.json()) as { progress?: { question: number; total: number } };
+    expect(body.progress).toEqual(session.progress);
+  });
 });

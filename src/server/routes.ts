@@ -83,6 +83,8 @@ interface FileStore {
 interface TurnResult {
   text: string;
   ended: boolean;
+  /** Interview question position after this turn, for the progress bar. Interviewer only. */
+  progress?: { question: number; total: number };
   endReason?: EndReason;
   /** Authorizes /api/speech to speak this text when it is generated, not a script line. */
   speechToken?: string;
@@ -103,6 +105,16 @@ const AUDIO_EXTENSIONS = new Map([
   ["audio/webm", "webm"],
   ["audio/ogg", "ogg"],
 ]);
+
+/** Question position for the candidate progress bar. Undefined outside interviewer mode. */
+function interviewProgress(
+  def: InterviewDefinition | undefined,
+  state: SessionState,
+): { question: number; total: number } | undefined {
+  if (!def || def.mode !== "interviewer" || !state.interview) return undefined;
+  const total = def.questions.length;
+  return { question: Math.min(state.interview.questionIndex + 1, total), total };
+}
 
 const stateKey = (id: string) => `sessions/${id}/state.json`;
 const transcriptKey = (id: string) => `sessions/${id}/transcript.json`;
@@ -288,8 +300,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.html(
         await callShell({
           mode: config.mode,
+          kind: def.mode,
           definitionId: def.id,
           title: def.candidate.title,
+          clientName: def.client.name,
+          role: def.role,
+          interviewerName: def.interviewer.name,
+          interviewerTone: def.interviewer.tone,
+          questionCount: def.mode === "interviewer" ? def.questions.length : undefined,
           clientDetails: def.candidate.clientDetails,
           taskInstructions: def.candidate.instructions,
           noticeText: def.candidate.recordingNotice,
@@ -304,6 +322,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.html(
       await callShell({
         mode: config.mode,
+        kind: "mock-call",
+        interviewerName: config.script.persona.firstName ?? "John",
         clientDetails: config.clientDetails,
         taskInstructions: config.taskInstructions,
         noticeText: config.noticeText,
@@ -340,6 +360,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           id,
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
+          progress: interviewProgress(def, state),
         },
         201,
       );
@@ -386,6 +407,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           state,
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
+          progress: interviewProgress(def, asSession(state)),
         },
         201,
       );
@@ -440,6 +462,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       text: step.displayText,
       ended: step.ended,
       state: toPractice(step.state),
+      progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
@@ -532,7 +555,11 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const entry = { event: "fallback", session: id, cause: last.fallbackCause };
       console.warn(JSON.stringify(entry));
     }
-    const result: TurnResult = { text: step.displayText, ended: step.ended };
+    const result: TurnResult = {
+      text: step.displayText,
+      ended: step.ended,
+      progress: interviewProgress(def, step.state),
+    };
     if (step.ended) result.endReason = step.state.endReason;
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);

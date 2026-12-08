@@ -204,3 +204,117 @@ export function callPhase({ finishing, busy, listening, pending }) {
   if (pending) return "resend";
   return "idle";
 }
+
+/**
+ * Every candidate-facing word that depends on what kind of call this is. The page config
+ * carries kind ("interviewer" or "mock-call"), clientName, role and interviewerName; the
+ * pilot mock call has none of the definition fields and keeps its original copy. Pure, so
+ * the copy for each mode is pinned by tests and the page never hardcodes mock-call text on
+ * an interview.
+ */
+export function callCopy(cfg = {}) {
+  const interview = cfg.kind === "interviewer";
+  const person = cfg.interviewerName || (interview ? "Your interviewer" : "John");
+  const client = cfg.clientName || "";
+  const role = cfg.role || "";
+  if (!interview) {
+    return {
+      kind: "mock-call",
+      person,
+      personRole: "Prospect",
+      heading: "Mock call",
+      lead: "You will practise a sales call with a prospect, then make one recorded final call.",
+      steps: STEPS,
+      briefClientHeading: "The client",
+      briefTaskHeading: "Your task",
+      readyHeading: "Practice, then make your final call",
+      practiceLabel: "Practice call",
+      finalLabel: "Final call",
+      startPractice: "Start practice call",
+      startFinal: "Make my final call",
+      voiceLabel: "Prospect voice: pick the one you are most comfortable with.",
+      confirmHeading: "Start your final call?",
+      confirmTick: "I am ready to make my final call",
+      confirmStart: "Start final call",
+      confirmBack: "Back to practice",
+      gradedLine: "Recorded and graded. One attempt, with no redo.",
+      recordedTick: "I understand my final call is recorded",
+      openingHint: "Press Speak and say your opening line.",
+      typedHint: "Type your opening line and press Send.",
+      speakingLine: `${person} is speaking…`,
+      doneHeading: "Call complete",
+      doneLine: "Paste this link into your Paid Test document.",
+      endPractice: "End practice",
+      endFinal: "End Call",
+      practiceFootnote:
+        "Your speech is still sent to the speech-to-text and AI services so the prospect can answer.",
+    };
+  }
+  const forRole = role ? ` for the ${role} role` : "";
+  const atClient = client ? ` with ${client}` : "";
+  return {
+    kind: "interviewer",
+    person,
+    personRole: "AI interviewer",
+    heading: role ? `${role} interview` : "Interview",
+    lead: `A short voice interview${forRole}${atClient}. ${person} will ask the questions; answer out loud, in your own words.`,
+    steps: ["Your name", "Briefing", "Microphone", "Practice", "Interview"],
+    briefClientHeading: client ? `About ${client}` : "About the client",
+    briefTaskHeading: "How it works",
+    readyHeading: "Practice first, then your interview",
+    practiceLabel: "Practice interview",
+    finalLabel: "Your interview",
+    startPractice: "Start practice interview",
+    startFinal: "Start my interview",
+    voiceLabel: `${person}'s voice: pick the one you are most comfortable with.`,
+    confirmHeading: "Start your interview?",
+    confirmTick: "I am ready to start my interview",
+    confirmStart: "Start interview",
+    confirmBack: "Back to practice",
+    gradedLine: "Recorded and reviewed by the hiring team. One attempt, with no redo.",
+    recordedTick: "I understand my interview is recorded",
+    openingHint: `${person} will open the interview. Press Speak when it is your turn.`,
+    typedHint: "Type your answer and press Send.",
+    speakingLine: `${person} is speaking…`,
+    doneHeading: "Interview complete",
+    doneLine:
+      "Thank you. The hiring team will review your interview and be in touch about next steps. Keep this link for your records.",
+    endPractice: "End practice",
+    endFinal: "End interview",
+    practiceFootnote:
+      "Your speech is still sent to the speech-to-text and AI services so the interviewer can respond.",
+  };
+}
+
+/** Up to two initials for the presence avatar, from a display name. */
+export function initials(name) {
+  const words = String(name ?? "")
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  if (words.length === 0) return "?";
+  return words
+    .slice(0, 2)
+    .map((word) => [...word][0].toUpperCase())
+    .join("");
+}
+
+/**
+ * What the person on the line is doing, for the presence header. Speaking wins, then the
+ * candidate talking, then the wait for the reply, then the candidate's turn.
+ */
+export function presenceState({ speaking, listening, busy, finishing }) {
+  if (finishing) return "ending";
+  if (speaking) return "speaking";
+  if (listening) return "listening";
+  if (busy) return "thinking";
+  return "your-turn";
+}
+
+export const PRESENCE_WORDS = {
+  speaking: "Speaking",
+  listening: "Listening to you",
+  thinking: "Thinking",
+  "your-turn": "Your turn",
+  ending: "Wrapping up",
+};
