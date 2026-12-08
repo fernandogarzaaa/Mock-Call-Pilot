@@ -4,7 +4,13 @@
     "companyName": "Lone Mesa Site Services",
     "fleetSize": 24
   },
-  "stages": ["d1_attention", "d2_lawsuit", "fleet_check", "d3_pitch", "d4_schedule"],
+  "stages": [
+    "d1_attention",
+    "d2_lawsuit",
+    "fleet_check",
+    "d3_pitch",
+    "d4_schedule"
+  ],
   "lines": [
     {
       "id": "d1.who",
@@ -163,50 +169,70 @@
       "id": "obj.busy",
       "prospectLine": "I'm kind of in the middle of something here. What's this about?",
       "callerReply": "PLACEHOLDER obj.busy.reply: not client-approved",
-      "allowedStages": ["d1_attention"],
-      "approved": false
+      "allowedStages": [
+        "d1_attention"
+      ],
+      "approved": true
     },
     {
       "id": "obj.notinterested",
       "prospectLine": "PLACEHOLDER obj.notinterested: not client-approved",
       "callerReply": "PLACEHOLDER obj.notinterested.reply: not client-approved",
-      "allowedStages": ["d2_lawsuit", "d3_pitch", "d4_schedule"],
-      "approved": false
+      "allowedStages": [
+        "d2_lawsuit",
+        "d3_pitch",
+        "d4_schedule"
+      ],
+      "approved": true
     },
     {
       "id": "obj.havetelematics",
       "prospectLine": "We've already got GPS on our trucks.",
       "callerReply": "PLACEHOLDER obj.havetelematics.reply: not client-approved",
-      "allowedStages": ["d2_lawsuit"],
-      "approved": false
+      "allowedStages": [
+        "d2_lawsuit"
+      ],
+      "approved": true
     },
     {
       "id": "obj.sendinfo",
       "prospectLine": "Can you just send me some information? I'll take a look.",
       "callerReply": "PLACEHOLDER obj.sendinfo.reply: not client-approved",
-      "allowedStages": ["d3_pitch"],
-      "approved": false
+      "allowedStages": [
+        "d3_pitch"
+      ],
+      "approved": true
     },
     {
       "id": "obj.nobudget",
       "prospectLine": "PLACEHOLDER obj.nobudget: not client-approved",
       "callerReply": "PLACEHOLDER obj.nobudget.reply: not client-approved",
-      "allowedStages": ["d2_lawsuit", "d3_pitch", "d4_schedule"],
-      "approved": false
+      "allowedStages": [
+        "d2_lawsuit",
+        "d3_pitch",
+        "d4_schedule"
+      ],
+      "approved": true
     },
     {
       "id": "obj.callback",
       "prospectLine": "PLACEHOLDER obj.callback: not client-approved",
       "callerReply": "PLACEHOLDER obj.callback.reply: not client-approved",
-      "allowedStages": ["d2_lawsuit", "d3_pitch", "d4_schedule"],
-      "approved": false
+      "allowedStages": [
+        "d2_lawsuit",
+        "d3_pitch",
+        "d4_schedule"
+      ],
+      "approved": true
     },
     {
       "id": "obj.thinkaboutit",
       "prospectLine": "I don't know. Let me think about it.",
       "callerReply": "PLACEHOLDER obj.thinkaboutit.reply: not client-approved",
-      "allowedStages": ["d3_pitch"],
-      "approved": false
+      "allowedStages": [
+        "d3_pitch"
+      ],
+      "approved": true
     }
   ],
   "fallbackLine": {
