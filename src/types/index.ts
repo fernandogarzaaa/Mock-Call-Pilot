@@ -1,5 +1,10 @@
 export type Stage = "d1_attention" | "d2_lawsuit" | "fleet_check" | "d3_pitch" | "d4_schedule";
-export type EndReason = "booked" | "prospect_ended" | "limit_reached" | "candidate_ended";
+export type EndReason =
+  | "booked"
+  | "prospect_ended"
+  | "limit_reached"
+  | "candidate_ended"
+  | "interview_complete";
 export type FallbackCause =
   | "stt_error"
   | "stt_timeout"
@@ -89,10 +94,20 @@ export interface CallTurn {
   fallbackCause?: FallbackCause;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
+/** Where an interview session sits in its definition. Absent for mock-call sessions. */
+export interface InterviewProgress {
+  definitionId: string;
+  /** Index of the question being asked. Equals questions.length once the closing was said. */
+  questionIndex: number;
+  /** Follow-ups already spent on the current question. Never exceeds its budget. */
+  followUpsUsed: number;
+}
+
 export interface SessionState {
   id: string;
   name: string;
   stage: Stage;
+  interview?: InterviewProgress;
   usedObjections: string[];
   turns: CallTurn[];
   startedAt: string;
@@ -105,6 +120,8 @@ export interface SessionState {
 export interface Transcript {
   id: string;
   name: string;
+  /** Set for interview sessions: which client definition ran. */
+  definitionId?: string;
   startedAt: string;
   endedAt: string;
   endReason: EndReason;

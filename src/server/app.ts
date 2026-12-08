@@ -1,5 +1,8 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import type { InterviewDefinition } from "../interviewer/definition.ts";
+import type { Interviewer } from "../interviewer/engine.ts";
+import type { Scorer } from "../interviewer/score.ts";
 import type {
   LinePicker,
   ResolvedConfig,
@@ -18,6 +21,9 @@ export interface BuildAppOptions {
   picker: LinePicker;
   speechSecret: string;
   now?: () => Date;
+  definitions?: Map<string, InterviewDefinition>;
+  interviewer?: Interviewer;
+  scorer?: Scorer;
 }
 
 export function buildApp(options: BuildAppOptions): Hono {

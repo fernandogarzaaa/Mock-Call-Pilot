@@ -1,0 +1,113 @@
+{
+  "candidate": {
+    "clientDetails": "Demo Client is a placeholder. In a live definition this space carries the real client summary the candidate should read before the interview.",
+    "instructions": "This is a demo interview with placeholder content. You will be asked a short set of questions by an AI interviewer. Answer out loud, in your own words, the way you would in a real interview. There are no trick questions. If a question is unclear, say so and it will be repeated.",
+    "recordingNotice": "This demo interview is recorded and transcribed. Your answers are processed by our speech-to-text and AI providers during the call, and the recording, transcript and scorecard are shared with the hiring team for review.",
+    "title": "Virtual Assistant interview (demo)"
+  },
+  "client": { "name": "Demo Client (placeholder)", "slug": "demo-client" },
+  "closing": "That covers my questions. Thanks for your time today. The hiring team will review this interview and be in touch about next steps.",
+  "competencies": [
+    {
+      "anchors": {
+        "excellent": "Answers are crisp and specific, structured without prompting, and anticipate the follow-up.",
+        "good": "Answers are clear and structured, with concrete examples the reviewer can picture.",
+        "mixed": "Answers are understandable but vague, with little structure and few concrete details.",
+        "poor": "Answers are hard to follow, mostly fragments or off-topic, and follow-ups do not clarify."
+      },
+      "id": "communication",
+      "label": "Communication",
+      "weight": 0.3
+    },
+    {
+      "anchors": {
+        "excellent": "Shows a repeatable system for deadlines, early warnings, and tested backup for power and connection.",
+        "good": "Gives a real example of warning early, renegotiating, and changing the system afterwards.",
+        "mixed": "Describes finishing work but with no system for tracking, warning early, or backup plans.",
+        "poor": "No evidence of owning deadlines or problems; blames others or goes silent when things slip."
+      },
+      "id": "reliability",
+      "label": "Reliability",
+      "weight": 0.3
+    },
+    {
+      "anchors": {
+        "excellent": "Balances autonomy and caution by stakes, documents decisions, and leaves the client a clear audit trail.",
+        "good": "Makes reasonable assumptions explicit, keeps the client updated in writing, and knows when to stop.",
+        "mixed": "Asks clarifying questions but has no plan for when the client is unreachable.",
+        "poor": "Would wait passively on unclear work or guess on high-stakes tasks without telling the client."
+      },
+      "id": "client-handling",
+      "label": "Client handling",
+      "weight": 0.25
+    },
+    {
+      "anchors": {
+        "excellent": "Teaches themselves new tools quickly and can show how their system prevents lost work.",
+        "good": "Fluent in email, calendar, docs and a task tracker, with a naming and filing system of their own.",
+        "mixed": "Uses the standard tools but organisation depends on memory or the client's system.",
+        "poor": "Names few tools and cannot describe how files or tasks are organised."
+      },
+      "id": "tools",
+      "label": "Tools",
+      "weight": 0.15
+    }
+  ],
+  "demo": true,
+  "interviewer": {
+    "name": "Alex",
+    "objective": "Screen virtual assistant candidates for communication, reliability, client handling and tools, with the same questions for every candidate.",
+    "tone": "warm and professional"
+  },
+  "maxCallMinutes": 15,
+  "mode": "interviewer",
+  "opening": "Hi, I'm Alex. Thanks for making time for this. I'll ask you a few questions about your experience as a virtual assistant, and there are no trick questions. Ready to start?",
+  "questions": [
+    {
+      "competencies": ["communication", "reliability"],
+      "followUpBudget": 2,
+      "id": "background",
+      "probes": [
+        "What was the hardest part of that work, and how did you handle it?",
+        "How many clients were you supporting at the same time?"
+      ],
+      "text": "To start, tell me about your experience as a virtual assistant. What kind of clients have you supported, and what did a typical week look like?"
+    },
+    {
+      "competencies": ["reliability", "client-handling"],
+      "followUpBudget": 2,
+      "id": "missed-deadline",
+      "probes": [
+        "When did you tell the client, and what exactly did you say?",
+        "What did you change afterwards so it would not happen again?"
+      ],
+      "text": "Tell me about a time you realised you were going to miss a deadline for a client. What did you do?"
+    },
+    {
+      "competencies": ["client-handling", "communication"],
+      "followUpBudget": 2,
+      "id": "unclear-instructions",
+      "probes": [
+        "What would you write in your update to the client at the end of the day?",
+        "When would you stop and wait instead of pushing ahead?"
+      ],
+      "text": "A client sends you a task with unclear instructions and then goes offline for the day. Walk me through what you do."
+    },
+    {
+      "competencies": ["tools"],
+      "followUpBudget": 1,
+      "id": "tools",
+      "probes": ["Tell me about a tool you taught yourself recently. How did you learn it?"],
+      "text": "Which tools do you use day to day for email, calendar, documents and task tracking, and how do you keep a client's files organised?"
+    },
+    {
+      "competencies": ["reliability"],
+      "followUpBudget": 1,
+      "id": "availability",
+      "probes": ["What is your backup plan if your power or internet goes down during a shift?"],
+      "text": "Last one. This role needs overlap with US business hours and a reliable connection. What does your current setup and availability look like?"
+    }
+  ],
+  "role": "Virtual Assistant",
+  "version": 1
+}
