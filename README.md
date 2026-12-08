@@ -8,6 +8,11 @@ This is a pilot, not a production system. The design and its review are in
 [docs/designs/mock-call-pilot.md](docs/designs/mock-call-pilot.md). What still blocks real
 candidates is in [PILOT_NOTES.md](PILOT_NOTES.md).
 
+It is also growing into an agency platform: each client gets its own AI interviewer or
+mock call, defined as data. See [docs/designs/agency-interviewer.md](docs/designs/agency-interviewer.md)
+and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for the open-source projects it
+adapts.
+
 ## Requirements
 
 - Node 26 (type stripping runs the `.ts` files directly; there is no build step).
@@ -31,6 +36,19 @@ content, set `ANTHROPIC_API_KEY` and `ELEVENLABS_API_KEY` in `.env` and run `pnp
 - `MODE=live` is for real candidates. The server refuses to start, and lists every reason, while
   any value in `config/pilot.json` `gaps` or the script persona is unset, any line is not
   approved, or a fake adapter is selected.
+
+## Agency interviewer
+
+A client workspace is one definition file under `config/definitions/`: candidate texts,
+scripted questions with seeded probes and a follow-up budget, and an anchored rubric.
+Candidates open `/call?code=<access code>&definition=<id>`. The AI asks the questions in
+order, probes within budget, and after the call scores the transcript per competency
+with evidence quotes; the review link shows the ScoreCard beside the recording. The
+shipped `demo-va` definition is placeholder content. Without `ANTHROPIC_API_KEY` the
+interview runs on seeded probes and the scorecard reports itself unavailable. To add a
+client, copy the demo definition, replace every field, and restart; an invalid
+definition stops startup with every problem listed. Real client definitions are data,
+not code, and move to storage in phase 2; never commit client data to this public repo.
 
 ## Checks
 
