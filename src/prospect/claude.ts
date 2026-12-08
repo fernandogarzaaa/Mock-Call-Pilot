@@ -33,6 +33,26 @@ export interface GeneratorClient {
 
 const GENERATE_TIMEOUT_MS = 12000;
 
+/** Structured-output schema. Every object node must set additionalProperties to
+ *  false or the Anthropic API rejects the request, and string length bounds are
+ *  not supported, so the length rule lives in the description and in code checks.
+ *  Exported for the schema test. */
+export function prospectSchema(allowedNextStages: string[]): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: {
+      text: {
+        type: "string",
+        description: "Non-empty spoken reply, at most 200 characters.",
+      },
+      nextStage: { type: "string", enum: allowedNextStages },
+      endReason: { type: "string", enum: ["booked", "prospect_ended"] },
+    },
+    required: ["text", "nextStage"],
+    additionalProperties: false,
+  };
+}
+
 function isTimeout(err: unknown): boolean {
   let cur: unknown = err;
   for (let depth = 0; depth < 4 && cur instanceof Error; depth++) {
@@ -87,16 +107,7 @@ export class ClaudeGenerator implements LinePicker {
             effort: this.#effort as Effort,
             format: {
               type: "json_schema",
-              schema: {
-                type: "object",
-                properties: {
-                  text: { type: "string", minLength: 1, maxLength: 200 },
-                  nextStage: { type: "string", enum: input.allowedNextStages },
-                  endReason: { type: "string", enum: ["booked", "prospect_ended"] },
-                },
-                required: ["text", "nextStage"],
-                additionalProperties: false,
-              },
+              schema: prospectSchema(input.allowedNextStages),
             },
           },
           betas: ["server-side-fallback-2026-07-01"],
