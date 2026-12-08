@@ -46,3 +46,7 @@ services:
         sync: false
       - key: ACCESS_CODE
         sync: false
+      # Gates client ingestion, activation and the reviewer dashboard (/admin).
+      # Unset disables the admin routes. Entered in the dashboard, never in the repo.
+      - key: ADMIN_CODE
+        sync: false
