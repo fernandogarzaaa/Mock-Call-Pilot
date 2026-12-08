@@ -33,6 +33,17 @@ export interface PickerClient {
 
 const PICK_TIMEOUT_MS = 8000;
 
+/** Structured-output schema. Every object node must set additionalProperties to
+ *  false or the Anthropic API rejects the request. Exported for the schema test. */
+export function pickerSchema(allowedIds: string[]): Record<string, unknown> {
+  return {
+    type: "object",
+    properties: { lineId: { type: "string", enum: allowedIds } },
+    required: ["lineId"],
+    additionalProperties: false,
+  };
+}
+
 function isTimeout(err: unknown): boolean {
   let cur: unknown = err;
   // The SDK names its timeout class APIConnectionTimeoutError; a bare abort is a timeout too.
@@ -77,12 +88,7 @@ export class ClaudePicker implements LinePicker {
             effort: this.#effort as Effort,
             format: {
               type: "json_schema",
-              schema: {
-                type: "object",
-                properties: { lineId: { type: "string", enum: input.allowed.map((a) => a.id) } },
-                required: ["lineId"],
-                additionalProperties: false,
-              },
+              schema: pickerSchema(input.allowed.map((a) => a.id)),
             },
           },
           betas: ["server-side-fallback-2026-07-01"],
