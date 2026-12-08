@@ -3,6 +3,8 @@ import type { CallTurn } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
 import type { Interviewer, InterviewerInput, InterviewerReply } from "./engine.ts";
 import { InterviewerError } from "./engine.ts";
+import type { DefinitionGenerator, IngestInput } from "./generate.ts";
+import { GenerationUnavailable, generatorSystemPrompt, generatorUserMessage } from "./generate.ts";
 import { interviewerSystemPrompt, interviewerUserMessage } from "./prompt.ts";
 import type { ScoreCard, Scorer } from "./score.ts";
 import {
@@ -179,5 +181,39 @@ export class ClaudeScorer implements Scorer {
       parseScoreCard(def, turns, raw) ??
       unavailableScoreCard(def, turns, "Scoring returned an invalid scorecard.")
     );
+  }
+}
+
+const GENERATE_TIMEOUT_MS = 120000;
+
+/** Definition generation from client material. Failures surface as
+ *  GenerationUnavailable with the reason; invalid output is the caller's to reject. */
+export class ClaudeDefinitionGenerator implements DefinitionGenerator {
+  readonly #client: GeneratorClient;
+  readonly #model: string;
+  readonly #effort: string;
+
+  constructor(client: GeneratorClient, model: string, effort: string) {
+    this.#client = client;
+    this.#model = model;
+    this.#effort = effort;
+  }
+
+  async generate(input: IngestInput): Promise<unknown> {
+    try {
+      return await askJson(
+        this.#client,
+        this.#model,
+        this.#effort,
+        generatorSystemPrompt(),
+        generatorUserMessage(input),
+        { type: "object" },
+        GENERATE_TIMEOUT_MS,
+        8192,
+      );
+    } catch (error) {
+      const kind = error instanceof InterviewerError ? error.kind : "interviewer_error";
+      throw new GenerationUnavailable(`Definition generation failed (${kind}). Try again.`);
+    }
   }
 }
