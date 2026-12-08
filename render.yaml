@@ -24,8 +24,6 @@ services:
       # Free Orpheus text-to-speech on Groq (decision D9). Same key as STT.
       - key: TTS
         value: groq
-      - key: PICKER
-        value: fake
       # Generative prospect (decision D10): John answers in his own words instead of picking
       # a script line. Switched on 2026-12-09 after Harold asked for direct answers;
       # ANTHROPIC_API_KEY is entered in the dashboard.
