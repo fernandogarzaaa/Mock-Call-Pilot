@@ -154,3 +154,36 @@ describe("R2Storage.readUrl", () => {
     expect(url).toContain("/pilot/sessions/a%20b/audio.webm?");
   });
 });
+
+describe("R2Storage.list", () => {
+  it("parses list-type=2 XML, decodes entities, and follows pagination", async () => {
+    const page1 = new Response(
+      "<ListBucketResult><IsTruncated>true</IsTruncated>" +
+        "<Contents><Key>definitions/a&amp;b.json</Key></Contents>" +
+        "<NextContinuationToken>tok+1</NextContinuationToken></ListBucketResult>",
+      { status: 200 },
+    );
+    const page2 = new Response(
+      "<ListBucketResult><IsTruncated>false</IsTruncated>" +
+        "<Contents><Key>definitions/c.json</Key></Contents></ListBucketResult>",
+      { status: 200 },
+    );
+    const { storage, calls } = stub([page1, page2]);
+    expect(await storage.list("definitions/")).toEqual([
+      "definitions/a&b.json",
+      "definitions/c.json",
+    ]);
+    expect(calls[0]?.url).toContain("list-type=2");
+    expect(calls[0]?.url).toContain("prefix=definitions%2F");
+    expect(calls[1]?.url).toContain("continuation-token=tok%2B1");
+  });
+
+  it("returns empty on an empty listing", async () => {
+    const { storage } = stub([
+      new Response("<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>", {
+        status: 200,
+      }),
+    ]);
+    expect(await storage.list("definitions/")).toEqual([]);
+  });
+});
