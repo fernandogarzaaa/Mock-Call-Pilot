@@ -294,3 +294,18 @@ describe("FsStorage keys", () => {
     await expect(makeStorage().putJson(key, { ok: true }, "0")).resolves.toBeTypeOf("string");
   });
 });
+
+describe("FsStorage.list", () => {
+  it("lists keys under a prefix, sorted, without sidecars", async () => {
+    const storage = makeStorage();
+    await storage.putJson("definitions/b.json", { b: 1 }, "0");
+    await storage.putJson("definitions/a.json", { a: 1 }, "0");
+    await storage.putJson("sessions/s1/state.json", { s: 1 }, "0");
+    expect(await storage.list("definitions/")).toEqual([
+      "definitions/a.json",
+      "definitions/b.json",
+    ]);
+    expect(await storage.list("sessions/")).toEqual(["sessions/s1/state.json"]);
+    expect(await storage.list("missing/")).toEqual([]);
+  });
+});
