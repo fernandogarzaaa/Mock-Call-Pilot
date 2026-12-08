@@ -15,7 +15,7 @@ services:
       # Demo mode: placeholder content, banner on every page, fake line picker.
       # For live mode see "Render environment variables" in README.md.
       - key: MODE
-        value: demo
+        value: live
       # Free Whisper speech-to-text on Groq (decision D8). The key is entered in the dashboard.
       - key: STT
         value: groq
