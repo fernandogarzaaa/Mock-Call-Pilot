@@ -39,16 +39,50 @@ content, set `ANTHROPIC_API_KEY` and `ELEVENLABS_API_KEY` in `.env` and run `pnp
 
 ## Agency interviewer
 
-A client workspace is one definition file under `config/definitions/`: candidate texts,
-scripted questions with seeded probes and a follow-up budget, and an anchored rubric.
-Candidates open `/call?code=<access code>&definition=<id>`. The AI asks the questions in
-order, probes within budget, and after the call scores the transcript per competency
-with evidence quotes; the review link shows the ScoreCard beside the recording. The
-shipped `demo-va` definition is placeholder content. Without `ANTHROPIC_API_KEY` the
-interview runs on seeded probes and the scorecard reports itself unavailable. To add a
-client, copy the demo definition, replace every field, and restart; an invalid
-definition stops startup with every problem listed. Real client definitions are data,
-not code, and move to storage in phase 2; never commit client data to this public repo.
+Each client gets its own definition: candidate texts, scripted questions with seeded
+probes and a follow-up budget, and an anchored rubric. Two modes share the surface.
+Interviewer mode asks the questions in order and probes within budget. Mock-call mode
+plays the prospect; the questions are the beats and objections the candidate must handle.
+After the call the transcript is scored per competency with evidence quotes; the review
+link shows the ScoreCard beside the recording. The shipped `demo-va` definition under
+`config/definitions/` is placeholder content. Without `ANTHROPIC_API_KEY` the interview
+runs on seeded probes, the scorecard reports itself unavailable, and generation is
+unavailable with the reason shown. Everything else works.
+
+### Add a client end to end
+
+1. Set `ADMIN_CODE` (and `ANTHROPIC_API_KEY`) on the server. Open
+   `/admin?code=<ADMIN_CODE>` and choose "Ingest a new client".
+2. Paste the client material: job description, brief, existing questions, candidate
+   texts. Give the client slug, name, role, mode, and optionally a candidate access
+   code; blank generates one and shows it once. Only its hash is stored.
+3. The platform generates a draft definition and stores it in storage under
+   `definitions/` (R2 in production). Client data never enters this public repo.
+   Invalid generation output is rejected with every validation problem listed and
+   nothing stored. A draft has no working candidate link.
+4. Review the draft on its dashboard page: questions, probes, rubric anchors,
+   candidate texts. Activate it explicitly when it is right.
+5. Send candidates `/call?code=<candidate code>&definition=<id>`. The code is checked
+   against that definition only; the shared `ACCESS_CODE` opens repo definitions and
+   the original mock-call link, never a stored client definition.
+6. Read results on the dashboard: sessions per definition with candidate, date, mode,
+   ScoreCard summary, and a link to the recording and full ScoreCard. Deactivating a
+   definition kills its candidate link at once; sessions and scorecards stay readable.
+
+### Synthetic separation gate
+
+Before a definition scores real candidates, run the synthetic harness:
+
+```sh
+npm run eval:synthetic -- demo-va
+```
+
+It runs the scripted strong, mid and weak transcripts in `config/synthetic/<id>.json`
+through the scoring pipeline. Pass means the bands separate in order (advance, hold,
+pass) with at least 1.5 points between neighbouring personas. With
+`ANTHROPIC_API_KEY` set it calls the real scorer; without one it runs a deterministic
+stub and says so in the report. A stubbed pass proves the pipeline and transcript
+spread, never model judgement. The real run is the go-live gate.
 
 ## Checks
 
@@ -68,23 +102,24 @@ The pilot deploys to **Render (free plan) plus a Cloudflare R2 bucket (free tier
 
 Names only. Values go in the Render dashboard, never in the repo.
 
-| Variable                | Needed for                      | Notes                                                                                               |
-| ----------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `R2_ACCOUNT_ID`         | demo and live                   | Cloudflare account id; the endpoint is `https://<id>.r2.cloudflarestorage.com`                      |
-| `R2_BUCKET`             | demo and live                   | private bucket name                                                                                 |
-| `R2_ACCESS_KEY_ID`      | demo and live                   | R2 API token with Object Read & Write on that bucket                                                |
-| `R2_SECRET_ACCESS_KEY`  | demo and live                   | from the same R2 API token                                                                          |
-| `ACCESS_CODE`           | demo and live                   | shared code in the call link (`/call?code=...`)                                                     |
-| `GROQ_API_KEY`          | when `STT=groq` or `TTS=groq`   | Whisper transcription and Orpheus text-to-speech on Groq's free tier (about 8 hours of audio a day) |
-| `ELEVENLABS_API_KEY`    | when `STT` is unset or `scribe` | Scribe transcription (paid)                                                                         |
-| `ANTHROPIC_API_KEY`     | live only                       | line picker (`claude-opus-5-5`, effort `low`)                                                       |
-| `MODE`                  | set in render.yaml              | `demo` now; `live` once every gap is filled                                                         |
-| `STT`                   | set in render.yaml              | `fake`, `groq` (free) or `scribe`; `fake` is refused in live mode                                   |
-| `TTS`                   | set in render.yaml              | `fake` or `groq` (free); `fake` is the default and answers silence, so the page stays text only     |
-| `GROQ_TTS_MODEL`        | when `TTS=groq`                 | Orpheus model, default `canopylabs/orpheus-v1-english`                                              |
-| `GROQ_TTS_VOICE`        | when `TTS=groq`                 | Orpheus male voice, default `troy`                                                                |
-| `GROQ_TTS_VOICE_FEMALE` | when `TTS=groq`                 | Orpheus female voice, default `autumn` (chosen by Inan 2026-11-26)                                  |
-| `PICKER`                | set in render.yaml              | `fake` in demo; delete it for live                                                                  |
+| Variable                | Needed for                      | Notes                                                                                                 |
+| ----------------------- | ------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `R2_ACCOUNT_ID`         | demo and live                   | Cloudflare account id; the endpoint is `https://<id>.r2.cloudflarestorage.com`                        |
+| `R2_BUCKET`             | demo and live                   | private bucket name                                                                                   |
+| `R2_ACCESS_KEY_ID`      | demo and live                   | R2 API token with Object Read & Write on that bucket                                                  |
+| `R2_SECRET_ACCESS_KEY`  | demo and live                   | from the same R2 API token                                                                            |
+| `ACCESS_CODE`           | demo and live                   | shared code for the mock-call link and repo definitions; stored client definitions use their own code |
+| `ADMIN_CODE`            | admin dashboard                 | gates ingestion, activation and the dashboard (`/admin?code=...`); unset disables admin routes        |
+| `GROQ_API_KEY`          | when `STT=groq` or `TTS=groq`   | Whisper transcription and Orpheus text-to-speech on Groq's free tier (about 8 hours of audio a day)   |
+| `ELEVENLABS_API_KEY`    | when `STT` is unset or `scribe` | Scribe transcription (paid)                                                                           |
+| `ANTHROPIC_API_KEY`     | live only                       | picker, interviewer, scorer and definition generator (`claude-opus-5-5`, effort `low`)                |
+| `MODE`                  | set in render.yaml              | `demo` now; `live` once every gap is filled                                                           |
+| `STT`                   | set in render.yaml              | `fake`, `groq` (free) or `scribe`; `fake` is refused in live mode                                     |
+| `TTS`                   | set in render.yaml              | `fake` or `groq` (free); `fake` is the default and answers silence, so the page stays text only       |
+| `GROQ_TTS_MODEL`        | when `TTS=groq`                 | Orpheus model, default `canopylabs/orpheus-v1-english`                                                |
+| `GROQ_TTS_VOICE`        | when `TTS=groq`                 | Orpheus male voice, default `troy`                                                                    |
+| `GROQ_TTS_VOICE_FEMALE` | when `TTS=groq`                 | Orpheus female voice, default `autumn` (chosen by Inan 2026-11-26)                                    |
+| `PICKER`                | set in render.yaml              | `fake` in demo; delete it for live                                                                    |
 
 No public R2 URL is needed: audio is served through presigned links that need no login.
 Demo mode needs only the R2 variables and `ACCESS_CODE`. Recordings need R2 even in demo
