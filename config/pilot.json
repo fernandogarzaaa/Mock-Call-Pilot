@@ -1,12 +1,12 @@
 {
   "gaps": {
-    "interviewFlow": null,
-    "testWindow": null,
-    "retentionDays": null,
-    "sourceLiveTest": null,
-    "taskInstructions": null,
-    "callerCompanyName": null,
-    "maxCallMinutes": null
+    "interviewFlow": "Paid Test mock cold call. The candidate plays the Can-Am Telematics appointment setter and calls John Smith, owner of Lone Mesa Site Services, following the prospecting call script. John answers dynamically, raises objections, and the call ends when a meeting is booked or John ends the call. Practice calls are unlimited and unrecorded; the final call is recorded and scored.",
+    "testWindow": "Candidates take the mock call during the Rhino Squad Paid Test for the Johan Rahardjo Appointment Setter (SDR) role. Harold and Rhieza observe results while pilot testing.",
+    "retentionDays": 90,
+    "sourceLiveTest": "Rhieza sent the client materials on 2026-12-09: job ad, prospecting call script with Chaz tutorial insertions, tutorial transcript, and John's persona. Candidates are already using the mock call in the Paid Test.",
+    "taskInstructions": "You are the appointment setter for Can-Am Telematics. Cold call John Smith at Lone Mesa Site Services using the prospecting call script. Sell the meeting, not the product. Handle objections, keep it short and direct, and book a meeting with the sales team.",
+    "callerCompanyName": "Can-Am Telematics",
+    "maxCallMinutes": 15
   },
   "settings": {
     "recordingNotice": "This mock call is recorded and transcribed. Your answers are processed by our speech-to-text and AI providers during the call. The recording and transcript are shared with the Rhino Squad hiring team and the client to review your Paid Test. Recordings are deleted after {retentionDays} days.",
