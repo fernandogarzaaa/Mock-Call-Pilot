@@ -33,6 +33,7 @@ describe("interview engine", () => {
     expect(state.turns[0]?.prospect.text).toContain(def.questions[0]?.text);
     expect(state.interview).toEqual({
       definitionId: "demo-va",
+      mode: "interviewer",
       questionIndex: 0,
       followUpsUsed: 0,
     });
@@ -54,6 +55,7 @@ describe("interview engine", () => {
     expect(step.displayText).toBe(def.questions[1]?.text);
     expect(step.state.interview).toEqual({
       definitionId: "demo-va",
+      mode: "interviewer",
       questionIndex: 1,
       followUpsUsed: 0,
     });
