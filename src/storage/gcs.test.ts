@@ -25,6 +25,10 @@ function stub(script: Script) {
   const downloads = [...(script.downloads ?? [])];
 
   const bucket: GcsBucket = {
+    async getFiles({ prefix }) {
+      calls.push(`getFiles:${prefix}`);
+      return [[{ name: `${prefix}b.json` }, { name: `${prefix}a.json` }]];
+    },
     file(key, options) {
       calls.push(`file:${key}:${options?.generation ?? "latest"}`);
       const file: GcsFile = {
@@ -264,5 +268,17 @@ describe("GcsStorage and the real client", () => {
   it("accepts a real @google-cloud/storage Bucket (compile-time check)", () => {
     const adapt = (bucket: Bucket): GcsStorage => new GcsStorage(bucket);
     expect(adapt).toBeTypeOf("function");
+  });
+});
+
+describe("GcsStorage.list", () => {
+  it("returns sorted names under the prefix", async () => {
+    const { bucket, calls } = stub({});
+    const storage = new GcsStorage(bucket);
+    expect(await storage.list("definitions/")).toEqual([
+      "definitions/a.json",
+      "definitions/b.json",
+    ]);
+    expect(calls).toContain("getFiles:definitions/");
   });
 });
