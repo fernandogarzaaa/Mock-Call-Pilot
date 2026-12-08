@@ -60,6 +60,10 @@ async function askJson(
       { timeout: timeoutMs, maxRetries: 0 },
     );
   } catch (err) {
+    const e = err as { name?: string; status?: number; message?: string };
+    console.error(
+      `anthropic call failed model=${model} name=${e.name ?? "?"} status=${e.status ?? "?"} message=${(e.message ?? "").slice(0, 300)}`,
+    );
     throw new InterviewerError(isTimeout(err) ? "interviewer_timeout" : "interviewer_error");
   }
   if (response.stop_reason === "refusal") throw new InterviewerError("interviewer_refusal");
