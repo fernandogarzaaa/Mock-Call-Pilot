@@ -30,6 +30,7 @@ export interface GcsFile {
 /** The slice of `Bucket` this adapter uses. A real `Bucket` satisfies it. */
 export interface GcsBucket {
   file(name: string, options?: { generation?: Generation }): GcsFile;
+  getFiles(options: { prefix: string }): Promise<[{ name: string }[], ...unknown[]]>;
 }
 
 const MAX_READ_ATTEMPTS = 3;
@@ -99,6 +100,11 @@ export class GcsStorage implements Storage {
       throw error;
     }
     return generationOf(file.metadata, key);
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    const [files] = await this.bucket.getFiles({ prefix });
+    return files.map((file) => file.name).sort();
   }
 
   async readUrl(key: string, ttlSec: number): Promise<string> {
