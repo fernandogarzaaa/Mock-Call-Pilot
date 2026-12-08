@@ -1,0 +1,35 @@
+{
+  "definitionId": "demo-va",
+  "personas": [
+    {
+      "answers": [
+        "I supported three US clients for two years as a virtual assistant. For example, one was a real estate coach whose inbox I ran every morning: I triaged about 80 emails a day into reply, schedule, and archive, managed her calendar across two time zones, and sent invoices every Friday. A typical week was inbox and calendar daily, a Monday pipeline update in a shared sheet, and research tasks with a written summary at the end of each day, so the client always knew what was done and what was waiting on her.",
+        "Last year a client needed a 40 page research brief and my internet provider had an outage the day before the deadline. I warned the client as soon as I saw the risk, early in the morning, with exactly what was finished, what was left, and a new time I could commit to. I finished the core brief on backup mobile data and sent the appendix two hours later. Afterwards I changed my system: I keep a local copy of in-progress work, a prepaid backup SIM, and I flag any deadline inside 48 hours in my tracker so nothing depends on one connection.",
+        "First I re-read the task and the client's past instructions, because the answer is often in an earlier email. Then I write down my assumptions and split the task into safe parts I can finish and risky parts that need the client. I do the safe parts, draft the risky parts without sending anything, and leave one clear update in email and the task tracker: what I did, what I assumed, and the exact decision I need. That way the client wakes up to progress and one question, not a stalled task.",
+        "Email in Gmail with labels and filters, calendar in Google Calendar, documents in Google Docs and Drive with a naming system of date, client, then topic, and tasks in a tracker with due dates and status. I taught myself Notion last year for a client wiki: I built a small test workspace first, documented the structure, and only moved real pages once the client approved the layout. My checklist for closing a task is file saved, link shared, tracker updated, client notified.",
+        "I overlap US business hours five days a week and keep a fixed shift with a written handover note at the end. My setup is a laptop on a UPS, fiber internet, and a backup mobile connection I test every month. If power or internet goes down during a shift, I switch to backup, warn the client in the first 15 minutes with what is affected, and log the outage so we can see if it becomes a pattern."
+      ],
+      "name": "strong"
+    },
+    {
+      "answers": [
+        "I worked as a virtual assistant for one client for about a year, mostly email, calendar and some research. A typical week was checking the inbox, booking meetings, and updating spreadsheets when the client asked.",
+        "Once I was late with a report because I underestimated how long it would take. I told the client on the day and finished it that evening. Since then I try to start earlier.",
+        "I would read the instructions again and do the parts I understand. Then I would send the client a message asking about the unclear parts and wait for the reply the next day.",
+        "I use Gmail, Google Calendar, Docs and Sheets, and Trello for tasks. I keep files in folders by client so I can find them again.",
+        "I can work US hours and my internet is usually stable. If it goes down I would use my phone data and tell the client."
+      ],
+      "name": "mid"
+    },
+    {
+      "answers": [
+        "I did some online work before. Emails and stuff. It was okay.",
+        "I do not really miss deadlines. If something is late it is usually not my fault.",
+        "I would wait for the client to come back online and explain it better.",
+        "I use email and Word sometimes. I keep files on my computer.",
+        "My schedule is flexible. Internet is fine most of the time."
+      ],
+      "name": "weak"
+    }
+  ]
+}
