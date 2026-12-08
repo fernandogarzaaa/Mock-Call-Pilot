@@ -52,6 +52,7 @@ function delegate(fs: FsStorage, overrides: Partial<Storage> = {}): Storage {
     getJson: <T>(key: string) => fs.getJson<T>(key),
     putJson: (key, value, generation) => fs.putJson(key, value, generation),
     readUrl: (key, ttl) => fs.readUrl(key, ttl),
+    list: (prefix) => fs.list(prefix),
     ...overrides,
   };
 }

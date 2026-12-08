@@ -2,6 +2,15 @@ import { PreconditionFailed, type Storage } from "../types/index.ts";
 
 type SignInit = RequestInit & { aws?: { signQuery?: boolean } };
 
+function decodeXml(text: string): string {
+  return text
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
 /** The slice of aws4fetch's `AwsClient` this adapter uses, so tests can stub it. */
 export interface S3Signer {
   fetch(input: string, init?: SignInit): Promise<Response>;
@@ -69,6 +78,27 @@ export class R2Storage implements Storage {
     const generation = res.headers.get("etag");
     if (!generation) throw new Error(`${key}: R2 returned no ETag`);
     return generation;
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    let token: string | undefined;
+    do {
+      const url = new URL(this.base);
+      url.searchParams.set("list-type", "2");
+      url.searchParams.set("prefix", prefix);
+      if (token !== undefined) url.searchParams.set("continuation-token", token);
+      const res = await this.signer.fetch(url.toString(), { method: "GET" });
+      if (!res.ok) throw new Error(`${prefix}: R2 LIST failed with ${res.status}`);
+      const xml = await res.text();
+      for (const match of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
+        keys.push(decodeXml(match[1] as string));
+      }
+      const truncated = /<IsTruncated>true<\/IsTruncated>/.test(xml);
+      const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
+      token = truncated && next ? decodeXml(next[1] as string) : undefined;
+    } while (token !== undefined);
+    return keys.sort();
   }
 
   async readUrl(key: string, ttlSec: number): Promise<string> {

@@ -1,5 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import type { Dirent } from "node:fs";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PreconditionFailed, type Storage } from "../types/index.ts";
 
@@ -74,6 +75,26 @@ export class FsStorage implements Storage {
       }
       return this.write(path, Buffer.from(JSON.stringify(value)), "application/json");
     });
+  }
+
+  async list(prefix: string): Promise<string[]> {
+    const keys: string[] = [];
+    const walk = async (dir: string, rel: string): Promise<void> => {
+      let entries: Dirent[];
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (isEnoent(error)) return;
+        throw error;
+      }
+      for (const entry of entries) {
+        const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
+        if (entry.isDirectory()) await walk(join(dir, entry.name), childRel);
+        else if (!SIDECAR_SUFFIX.test(entry.name)) keys.push(childRel);
+      }
+    };
+    await walk(this.dir, "");
+    return keys.filter((key) => key.startsWith(prefix)).sort();
   }
 
   async readUrl(key: string, ttlSec: number): Promise<string> {

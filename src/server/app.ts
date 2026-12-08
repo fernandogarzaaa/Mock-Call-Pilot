@@ -2,6 +2,7 @@ import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
+import type { DefinitionGenerator } from "../interviewer/generate.ts";
 import type { Scorer } from "../interviewer/score.ts";
 import type {
   LinePicker,
@@ -24,6 +25,8 @@ export interface BuildAppOptions {
   definitions?: Map<string, InterviewDefinition>;
   interviewer?: Interviewer;
   scorer?: Scorer;
+  adminCode?: string;
+  generator?: DefinitionGenerator;
 }
 
 export function buildApp(options: BuildAppOptions): Hono {

@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": ["node"]
   },
-  "include": ["src/**/*.ts", "deploy/**/*.ts", "vitest.config.ts"]
+  "include": ["src/**/*.ts", "deploy/**/*.ts", "vitest.config.ts", "scripts/**/*.ts"]
 }

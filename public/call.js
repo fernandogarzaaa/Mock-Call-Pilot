@@ -807,7 +807,7 @@ async function startPractice() {
     const response = await fetch("/api/practice", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code }),
+      body: JSON.stringify({ code, definitionId: cfg.definitionId }),
     });
     if (response.status === 403) state.error = "The access code in this link was not accepted.";
     body = response.ok ? await response.json().catch(() => null) : null;

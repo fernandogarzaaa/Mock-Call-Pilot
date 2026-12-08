@@ -10,6 +10,8 @@ export interface PracticeState {
   turns: CallTurn[];
   startedAt: string;
   endReason?: SessionState["endReason"];
+  /** Set on definition practice calls; the server resolves the definition by id. */
+  interview?: SessionState["interview"];
 }
 
 const MAX_TURNS = 500;
@@ -108,8 +110,29 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
     turns: parsed,
     startedAt,
   };
+  if (value.interview !== undefined) {
+    const interview = value.interview;
+    if (!isRecord(interview)) return null;
+    const { definitionId, mode, questionIndex, followUpsUsed } = interview;
+    if (typeof definitionId !== "string" || definitionId === "") return null;
+    if (mode !== undefined && mode !== "interviewer" && mode !== "mock-call") return null;
+    if (!Number.isInteger(questionIndex) || (questionIndex as number) < 0) return null;
+    if (!Number.isInteger(followUpsUsed) || (followUpsUsed as number) < 0) return null;
+    state.interview = {
+      definitionId,
+      mode: mode as "interviewer" | "mock-call" | undefined,
+      questionIndex: questionIndex as number,
+      followUpsUsed: followUpsUsed as number,
+    };
+  }
   if (endReason !== undefined) {
-    const reasons = ["booked", "prospect_ended", "limit_reached", "candidate_ended"];
+    const reasons = [
+      "booked",
+      "prospect_ended",
+      "limit_reached",
+      "candidate_ended",
+      "interview_complete",
+    ];
     if (!reasons.includes(endReason as string)) return null;
     state.endReason = endReason as SessionState["endReason"];
   }
@@ -132,5 +155,6 @@ export function toPractice(session: SessionState): PracticeState {
     startedAt: session.startedAt,
   };
   if (session.endReason !== undefined) state.endReason = session.endReason;
+  if (session.interview !== undefined) state.interview = session.interview;
   return state;
 }

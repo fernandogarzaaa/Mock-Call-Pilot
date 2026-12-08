@@ -3,6 +3,7 @@ import { serve } from "@hono/node-server";
 import { loadConfig } from "../config/load.ts";
 import { loadDefinitions } from "../interviewer/definition.ts";
 import { FakeInterviewer, type Interviewer } from "../interviewer/engine.ts";
+import { type DefinitionGenerator, UnavailableGenerator } from "../interviewer/generate.ts";
 import { type Scorer, UnavailableScorer } from "../interviewer/score.ts";
 import { ClaudePicker } from "../picker/claude.ts";
 import { FakePicker } from "../picker/fake.ts";
@@ -110,18 +111,29 @@ async function buildPicker(env: Env, config: ResolvedConfig): Promise<LinePicker
  * interview still runs on seeded probes and the scorecard reports itself unavailable,
  * so demo mode never needs a key and a missing key never breaks a call.
  */
-async function buildInterviewer(env: Env): Promise<{ interviewer: Interviewer; scorer: Scorer }> {
+async function buildInterviewer(env: Env): Promise<{
+  interviewer: Interviewer;
+  scorer: Scorer;
+  generator: DefinitionGenerator;
+}> {
   if (!env.ANTHROPIC_API_KEY) {
-    return { interviewer: new FakeInterviewer(), scorer: new UnavailableScorer() };
+    return {
+      interviewer: new FakeInterviewer(),
+      scorer: new UnavailableScorer(),
+      generator: new UnavailableGenerator(),
+    };
   }
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
-  const { ClaudeInterviewer, ClaudeScorer } = await import("../interviewer/claude.ts");
+  const { ClaudeDefinitionGenerator, ClaudeInterviewer, ClaudeScorer } = await import(
+    "../interviewer/claude.ts"
+  );
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
   const model = env.PICKER_MODEL || "claude-opus-5-5";
   const effort = env.PICKER_EFFORT || "low";
   return {
     interviewer: new ClaudeInterviewer(client, model, effort),
     scorer: new ClaudeScorer(client, model, effort),
+    generator: new ClaudeDefinitionGenerator(client, model, effort),
   };
 }
 
@@ -129,7 +141,7 @@ async function main(): Promise<void> {
   const env: Env = process.env;
   const config = loadConfig("./config", env);
   const definitions = loadDefinitions(env.DEFINITIONS_DIR || "./config/definitions");
-  const { interviewer, scorer } = await buildInterviewer(env);
+  const { interviewer, scorer, generator } = await buildInterviewer(env);
   const speechSecret = env.SPEECH_SECRET || randomBytes(32).toString("hex");
   const app = buildApp({
     config,
@@ -141,6 +153,8 @@ async function main(): Promise<void> {
     definitions,
     interviewer,
     scorer,
+    adminCode: env.ADMIN_CODE,
+    generator,
   });
   // Bind IPv4 explicitly: with the default dual-stack "::" bind, a port 0 the kernel picks can
   // already be held on 127.0.0.1 by another process, and IPv4 clients then reach that process.

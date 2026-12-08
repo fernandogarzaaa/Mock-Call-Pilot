@@ -77,7 +77,7 @@ export function freshInterviewState(
     usedObjections: [],
     turns: [interviewOpening(def)],
     startedAt: now.toISOString(),
-    interview: { definitionId: def.id, questionIndex: 0, followUpsUsed: 0 },
+    interview: { definitionId: def.id, mode: def.mode, questionIndex: 0, followUpsUsed: 0 },
   };
 }
 

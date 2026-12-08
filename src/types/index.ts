@@ -97,6 +97,8 @@ export interface CallTurn {
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
 export interface InterviewProgress {
   definitionId: string;
+  /** Definition mode at session start, so the dashboard reads right even after deactivation. */
+  mode?: "interviewer" | "mock-call";
   /** Index of the question being asked. Equals questions.length once the closing was said. */
   questionIndex: number;
   /** Follow-ups already spent on the current question. Never exceeds its budget. */
@@ -135,6 +137,8 @@ export interface Storage {
   /** ifGeneration "0" means create only if absent. Returns the new generation. Throws PreconditionFailed. */
   putJson(key: string, value: unknown, ifGeneration: string): Promise<string>;
   readUrl(key: string, ttlSec: number): Promise<string>;
+  /** Every key under a prefix, sorted. Dashboard and definition listing read through this. */
+  list(prefix: string): Promise<string[]>;
 }
 
 export type TurnInput = { text: string } | { sttError: "stt_error" | "stt_timeout" };
