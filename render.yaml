@@ -26,11 +26,11 @@ services:
         value: groq
       - key: PICKER
         value: fake
-      # Generative prospect (decision D10): set PROSPECT=generative and add ANTHROPIC_API_KEY
-      # in the dashboard to make John answer in his own words instead of picking a script
-      # line. Default is unset, which keeps the scripted picker.
+      # Generative prospect (decision D10): John answers in his own words instead of picking
+      # a script line. Switched on 2026-12-09 after Harold asked for direct answers;
+      # ANTHROPIC_API_KEY is entered in the dashboard.
       - key: PROSPECT
-        value: scripted
+        value: generative
       - key: ANTHROPIC_API_KEY
         sync: false
       # Render's free disk is wiped on every restart and sleep, so recordings live in R2.
