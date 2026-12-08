@@ -752,7 +752,7 @@ async function startCall() {
     response = await fetch("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, name: state.name.trim() }),
+      body: JSON.stringify({ code, name: state.name.trim(), definitionId: cfg.definitionId }),
     });
   } catch {
     state.error = "Could not reach the server. Try again.";
