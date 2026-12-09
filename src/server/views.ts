@@ -202,7 +202,9 @@ function modeChip(mode: string) {
   return html`<span class="chip chip-${mode}">${label}</span>`;
 }
 
-/** Score with its recommendation, coloured by the call the scorecard made. */
+/** Score with its recommendation, coloured by the call the scorecard made.
+ * The stored band "pass" means pass on the candidate, so the chip spells it
+ * out. A bare "2/10 · pass" reads as a passing grade. */
 function scoreChip(score: number | null, recommendation: string | null) {
   if (score === null) return html`<span class="score score-none">unscored</span>`;
   const tone =
@@ -211,7 +213,15 @@ function scoreChip(score: number | null, recommendation: string | null) {
       : recommendation === "pass"
         ? "score-pass"
         : "score-hold";
-  return html`<span class="score ${tone}">${String(score)}/10${recommendation ? ` · ${recommendation}` : ""}</span>`;
+  const label =
+    recommendation === "pass"
+      ? "not recommended"
+      : recommendation === "advance"
+        ? "advance"
+        : recommendation === "hold"
+          ? "hold"
+          : recommendation;
+  return html`<span class="score ${tone}">${String(score)}/10${label ? ` · ${label}` : ""}</span>`;
 }
 
 function sessionRows(sessions: SessionSummary[]) {
