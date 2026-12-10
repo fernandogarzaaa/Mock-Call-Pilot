@@ -225,40 +225,23 @@ describe("loadConfig in live mode", () => {
     }
   });
 
-  it("fails the real config folder, naming every open gap (CUJ 5)", () => {
-    const problems = problemsOf(() => loadConfig(REAL_DIR, LIVE_ENV));
-    for (const key of GAP_KEYS) expect(names(problems, `gaps.${key}`)).toBe(true);
-    // The script is integrated: the persona is set and every line and the fallback are
-    // approved, so no line, persona or fallback problem is named. The only script-side
-    // blockers left are the objections, whose caller replies are still pending.
-    for (const key of ["firstName", "companyName", "fleetSize"]) {
-      expect(names(problems, `persona.${key}`)).toBe(false);
-    }
-    expect(problems.some((problem) => problem.startsWith("lines."))).toBe(false);
-    expect(names(problems, "fallbackLine.approved")).toBe(false);
-    for (const id of [
-      "obj.busy",
-      "obj.notinterested",
-      "obj.havetelematics",
-      "obj.sendinfo",
-      "obj.nobudget",
-      "obj.callback",
-      "obj.thinkaboutit",
-    ]) {
-      expect(names(problems, `objections.${id}.approved`)).toBe(true);
-    }
+  it("loads the real config folder now that gaps are filled and objections approved", () => {
+    const config = loadConfig(REAL_DIR, LIVE_ENV);
+    expect(config.mode).toBe("live");
+    expect(config.maxCallMinutes).toBe(15);
+    expect(config.noticeText).toContain("deleted after 90 days");
   });
 });
 
 describe("loadConfig in demo mode", () => {
-  it("loads the real config folder with placeholders and demo defaults", () => {
+  it("loads the real config folder with filled gaps in demo mode", () => {
     const config = loadConfig(REAL_DIR, DEMO_ENV);
     expect(config.mode).toBe("demo");
     expect(config.accessCode).toBe("demo");
     expect(config.maxCallMinutes).toBe(15);
-    expect(config.maxCallMinutesIsDemo).toBe(true);
-    expect(config.taskInstructions).toBe("PLACEHOLDER: not client-approved");
-    expect(config.noticeText).toContain("deleted after [not yet set] days");
+    expect(config.maxCallMinutesIsDemo).toBe(false);
+    expect(config.taskInstructions).toContain("Can-Am Telematics");
+    expect(config.noticeText).toContain("deleted after 90 days");
     expect(config.noticeText).not.toContain("{");
     expect(config.script.lines.find((line) => line.id === "d1.who")?.text).toBe("Who is this...");
   });

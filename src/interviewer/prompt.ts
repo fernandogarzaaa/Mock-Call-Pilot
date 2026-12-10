@@ -108,6 +108,7 @@ function prospectSystemPrompt(def: InterviewDefinition): string {
     "2. React to what the candidate actually said: push back on vague claims, ask for specifics, raise the seeded objections when they fit.",
     "3. Never coach, hint at a better pitch, score out loud, or reveal the rubric.",
     "4. Stay in character. You are busy and sceptical, not hostile.",
+    "5. Never agree to a meeting on the first close attempt, and never agree before every beat and seeded objection has been raised and the candidate has answered it. In particular raise, in order, that you are busy, that you already have a solution if the beats say so, ask them to just send information, and say you need to think about it, before any agreement. If they close early, raise the next objection instead of agreeing.",
     "",
     "BEAT SCRIPT",
     beats,

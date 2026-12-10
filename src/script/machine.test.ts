@@ -518,3 +518,71 @@ describe("turnStep", () => {
     expect(start).toEqual(snapshot);
   });
 });
+
+describe("required objection gate (Harold feedback, Gabriel call)", () => {
+  it("refuses a fast close until busy, GPS, send-info and think are raised and answered", async () => {
+    const { readFileSync } = await import("node:fs");
+    const realScript = JSON.parse(
+      readFileSync(new URL("../../config/script.json", import.meta.url), "utf8"),
+    );
+    // Model that agrees immediately, like Gabriel's call.
+    const agreeable: LinePicker = {
+      async pick() {
+        return { text: "Alright. Twenty minutes, I can do that.", nextStage: "d4_schedule" };
+      },
+    };
+    let state = fixtureState({ stage: "d2_lawsuit" });
+    const shown: string[] = [];
+    for (let i = 0; i < 4; i++) {
+      const result = await turnStep(
+        realScript,
+        15,
+        state,
+        { text: "Are you open for a 20 minute assessment on Thursday at 10am?" },
+        1000 * (i + 1),
+        agreeable,
+        at(30 * (i + 1)),
+      );
+      state = result.state;
+      shown.push(result.displayText);
+      expect(result.ended).toBe(false);
+      expect(state.stage).not.toBe("d4_schedule");
+    }
+    expect(shown).toEqual([
+      "I'm kind of in the middle of something here. What's this about?",
+      "We've already got GPS on our trucks.",
+      "Can you just send me some information? I'll take a look.",
+      "I don't know. Let me think about it.",
+    ]);
+    expect(state.usedObjections).toEqual([
+      "obj.busy",
+      "obj.havetelematics",
+      "obj.sendinfo",
+      "obj.thinkaboutit",
+    ]);
+    // Candidate answers think-about-it and closes again: booking now allowed.
+    const booked = await turnStep(
+      realScript,
+      15,
+      state,
+      { text: "It protects your drivers, only twenty minutes Thursday 10am." },
+      5000,
+      agreeable,
+      at(150),
+    );
+    expect(booked.displayText).toBe("Alright. Twenty minutes, I can do that.");
+    expect(booked.state.stage).toBe("d4_schedule");
+  });
+
+  it("never records a placeholder callerReply", () => {
+    const script = {
+      ...fixtureScript,
+      objections: fixtureScript.objections.map((o) => ({
+        ...o,
+        callerReply: "PLACEHOLDER obj.busy.reply: not client-approved",
+      })),
+    };
+    const state = applyLine(script, fixtureState({ stage: "d3_pitch" }), "obj.busy", base(0));
+    expect(state.turns[0]?.prospect).not.toHaveProperty("callerReply");
+  });
+});

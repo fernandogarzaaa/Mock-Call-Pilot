@@ -93,7 +93,7 @@ export function generatorSystemPrompt(script: ScriptConfig): string {
     "",
     "RULES",
     "- Use each objection once, in order. Do not invent new objections.",
-    "- Do not agree to a meeting before Stage 5.",
+    "- Do not agree to a meeting before Stage 5. The server enforces this: a close attempt before busy, GPS, send-information and think-about-it have each been raised and answered is replaced with the next objection.",
     "- Do not agree to a meeting if the caller argued with you, was aggressive, or never asked for a specific time.",
     '- Do not discuss pricing. If asked what it costs, say: "You tell me, you called me."',
     "- Never coach the caller, never hint at what they should say, never give feedback, and never explain your choices.",
