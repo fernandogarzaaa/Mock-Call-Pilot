@@ -180,6 +180,20 @@ export async function interviewTurnStep(
       ended: false,
     };
   }
+  // Mock-call gate (Harold feedback): a prospect must not agree or close before every
+  // scripted beat/objection has been raised. A model that agrees early or closes early
+  // is overruled with the next beat, so the candidate must answer it before any booking.
+  if (def.mode === "mock-call" && progress.questionIndex + 1 < def.questions.length) {
+    const agreeing =
+      reply.action === "close" ||
+      /\b(i can do that|that works|works for me|sounds good|let'?s do it|booked|accepted)\b/i.test(
+        reply.text,
+      );
+    if (agreeing) {
+      const nextBeat = def.questions[progress.questionIndex + 1];
+      if (nextBeat) return advance(nextBeat.text);
+    }
+  }
   if (reply.action === "close") return close(def.closing);
   // next_question, or a follow_up the budget overrules.
   const nextQuestion = def.questions[progress.questionIndex + 1];

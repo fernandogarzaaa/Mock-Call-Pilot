@@ -118,3 +118,23 @@ describe("interview engine", () => {
     expect(step.state.endReason).toBe("interview_complete");
   });
 });
+
+describe("mock-call objection gate", () => {
+  it("overrules an early agreement or close with the next beat", async () => {
+    const mockDef = { ...def, mode: "mock-call" as const };
+    const state = freshInterviewState(mockDef, "s", "Ada", NOW);
+    const agreeable: Interviewer = {
+      next: async () => ({ text: "Alright, that works. Booked.", action: "close" }),
+    };
+    const step = await interviewTurnStep(
+      mockDef,
+      state,
+      { text: "Can we book twenty minutes Thursday?" },
+      1000,
+      agreeable,
+    );
+    expect(step.ended).toBe(false);
+    expect(step.displayText).toBe(mockDef.questions[1]?.text);
+    expect(step.state.interview?.questionIndex).toBe(1);
+  });
+});

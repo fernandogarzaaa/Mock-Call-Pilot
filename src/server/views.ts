@@ -67,7 +67,9 @@ function causeAttr(cause: string | undefined) {
 }
 
 function replyBox(reply: string | undefined) {
-  if (reply === undefined) return "";
+  // Placeholder approved replies are internal gaps; never show them to a reviewer,
+  // including on recordings stored before this guard existed.
+  if (reply === undefined || /placeholder|not client-approved/i.test(reply)) return "";
   return html`<div class="approved-reply">
 <strong>Approved reply (for reviewer)</strong>
 <p>${reply}</p>
