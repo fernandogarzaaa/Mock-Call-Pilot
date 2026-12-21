@@ -1387,3 +1387,15 @@ button:focus-visible {
     transition: none;
   }
 }
+
+.voice {
+  font-size: 0.85em;
+  margin: 0.25em 0;
+}
+.voice-played {
+  opacity: 0.65;
+}
+.voice-failed {
+  color: #b00020;
+  font-weight: 600;
+}

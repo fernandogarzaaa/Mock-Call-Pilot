@@ -14,6 +14,7 @@ import { R2Storage } from "../storage/r2.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
 import { GroqTranscriber } from "../stt/groq.ts";
 import { ScribeTranscriber } from "../stt/scribe.ts";
+import { CachedSynthesizer } from "../tts/cache.ts";
 import { FakeSynthesizer } from "../tts/fake.ts";
 import { GroqSynthesizer } from "../tts/groq.ts";
 import type {
@@ -72,11 +73,13 @@ function buildTranscriber(env: Env): Transcriber {
 
 function buildSynthesizer(env: Env): Synthesizer {
   if (env.TTS === "groq") {
-    return new GroqSynthesizer(
-      requireEnv(env, "GROQ_API_KEY"),
-      env.GROQ_TTS_MODEL || "canopylabs/orpheus-v1-english",
-      env.GROQ_TTS_VOICE || "troy",
-      env.GROQ_TTS_VOICE_FEMALE || "autumn",
+    return new CachedSynthesizer(
+      new GroqSynthesizer(
+        requireEnv(env, "GROQ_API_KEY"),
+        env.GROQ_TTS_MODEL || "canopylabs/orpheus-v1-english",
+        env.GROQ_TTS_VOICE || "troy",
+        env.GROQ_TTS_VOICE_FEMALE || "autumn",
+      ),
     );
   }
   return new FakeSynthesizer();
@@ -142,12 +145,35 @@ async function main(): Promise<void> {
   const config = loadConfig("./config", env);
   const definitions = loadDefinitions(env.DEFINITIONS_DIR || "./config/definitions");
   const { interviewer, scorer, generator } = await buildInterviewer(env);
+  if (!env.SPEECH_SECRET && config.mode === "live") {
+    console.warn(
+      "SPEECH_SECRET is not set: generated-line speech tokens will break on restart. Set it in the environment.",
+    );
+  }
   const speechSecret = env.SPEECH_SECRET || randomBytes(32).toString("hex");
+  const synthesizer = buildSynthesizer(env);
+  // Warm the cache with finite lines every candidate hears (opening, fallback, final
+  // confirmations) so their first play is not a vendor call. Background, best effort.
+  if (env.TTS === "groq") {
+    const finite = [
+      ...config.script.lines
+        .filter((line) => line.id === "d1.hello" || line.endsCall !== undefined)
+        .map((line) => line.text),
+      config.script.fallbackLine.text,
+    ];
+    void (async () => {
+      for (const text of finite) {
+        for (const voice of ["male", "female"] as const) {
+          await synthesizer.synthesize(text, voice).catch(() => undefined);
+        }
+      }
+    })();
+  }
   const app = buildApp({
     config,
     storage: await buildStorage(env),
     transcriber: buildTranscriber(env),
-    synthesizer: buildSynthesizer(env),
+    synthesizer,
     picker: await buildPicker(env, config),
     speechSecret,
     definitions,

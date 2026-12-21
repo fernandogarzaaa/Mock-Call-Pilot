@@ -22,6 +22,7 @@ import {
   presenceState,
   recordingExtension,
   STEPS,
+  splitSpeechText,
   stepFor,
   TYPED_TURN_MAX_BYTES,
   tooLargeToUpload,
@@ -525,5 +526,18 @@ describe("initials and presenceState", () => {
     expect(presenceState({ busy: true })).toBe("thinking");
     expect(presenceState({})).toBe("your-turn");
     expect(presenceState({ speaking: true, finishing: true })).toBe("ending");
+  });
+});
+
+describe("splitSpeechText", () => {
+  it("keeps short lines whole and splits a long Gary opening under the cap", () => {
+    expect(splitSpeechText("Hello?")).toEqual(["Hello?"]);
+    const opening =
+      "Hi, thanks for calling the city offices, this is the front desk and I only have a moment between meetings this morning. " +
+      "Before we go any further, can you tell me in about thirty seconds what this is about and why you are calling our city specifically today?";
+    const chunks = splitSpeechText(opening);
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(200);
+    expect(chunks.join(" ")).toBe(opening);
   });
 });

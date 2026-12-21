@@ -318,3 +318,58 @@ export const PRESENCE_WORDS = {
   "your-turn": "Your turn",
   ending: "Wrapping up",
 };
+
+/**
+ * Split a spoken line into chunks under the TTS vendor cap (200 characters).
+ * Mirrors src/tts/chunk.ts so the page knows how many chunks to fetch and play in
+ * sequence; the server splits authoritatively. Nothing is truncated.
+ */
+export const MAX_SPEECH_CHUNK_CHARS = 200;
+
+export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
+  const clean = String(text ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
+  if (clean === "") return [];
+  if (clean.length <= maxChars) return [clean];
+  const sentences = clean.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [clean];
+  const pieces = [];
+  for (const sentence of sentences) {
+    const trimmed = sentence.trim();
+    if (trimmed === "") continue;
+    if (trimmed.length <= maxChars) {
+      pieces.push(trimmed);
+      continue;
+    }
+    let rest = trimmed;
+    while (rest.length > maxChars) {
+      const window = rest.slice(0, maxChars + 1);
+      let cut = Math.max(
+        window.lastIndexOf(", "),
+        window.lastIndexOf("; "),
+        window.lastIndexOf(": "),
+        window.lastIndexOf(" — "),
+        window.lastIndexOf(" - "),
+      );
+      if (cut >= maxChars * 0.4) {
+        cut += 1;
+      } else {
+        cut = window.lastIndexOf(" ");
+        if (cut < maxChars * 0.4) cut = maxChars;
+      }
+      pieces.push(rest.slice(0, cut).trim());
+      rest = rest.slice(cut).trim();
+    }
+    if (rest !== "") pieces.push(rest);
+  }
+  const chunks = [];
+  for (const piece of pieces) {
+    const last = chunks[chunks.length - 1];
+    if (last !== undefined && last.length + 1 + piece.length <= maxChars) {
+      chunks[chunks.length - 1] = `${last} ${piece}`;
+    } else {
+      chunks.push(piece);
+    }
+  }
+  return chunks;
+}

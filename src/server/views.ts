@@ -1,6 +1,6 @@
 import { html, raw } from "hono/html";
 import type { ScoreCard } from "../interviewer/score.ts";
-import type { CallTurn, SessionState } from "../types/index.ts";
+import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
 
 export const DEMO_BANNER = "DEMO: placeholder content, not client-approved";
 
@@ -76,12 +76,26 @@ function replyBox(reply: string | undefined) {
 </div>`;
 }
 
-function turnView(turn: CallTurn) {
+function voiceBadge(outcome: VoiceOutcome | undefined) {
+  if (outcome === undefined) return "";
+  if (outcome.status === "failed") {
+    return html`<p class="voice voice-failed">Voice failed for this line${outcome.reason ? ` (${outcome.reason})` : ""}. The candidate saw it as text only.</p>`;
+  }
+  const parts = [
+    outcome.fetchMs !== undefined ? `voice ready in ${String(outcome.fetchMs)} ms` : "",
+    outcome.playMs !== undefined ? `played ${String(outcome.playMs)} ms` : "",
+    outcome.chunks > 1 ? `${String(outcome.chunks)} chunks` : "",
+  ].filter((part) => part !== "");
+  return parts.length === 0 ? "" : html`<p class="voice voice-played">${parts.join(", ")}.</p>`;
+}
+
+function turnView(turn: CallTurn, voice: VoiceOutcome | undefined) {
   let candidate = turn.candidateText;
   if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
   return html`<li class="turn" data-index="${String(turn.index)}"${causeAttr(turn.fallbackCause)}>
 <p class="candidate"><strong>Candidate:</strong> ${candidate}</p>
 <p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}</p>
+${voiceBadge(voice)}
 ${replyBox(turn.prospect.callerReply)}
 </li>`;
 }
@@ -121,7 +135,8 @@ export async function recordingPage(
   demo: boolean,
   scoreCard: ScoreCard | null = null,
 ): Promise<string> {
-  const turns = state.turns.map(turnView);
+  const voiceByTurn = new Map((state.voice ?? []).map((outcome) => [outcome.turnIndex, outcome]));
+  const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index)));
   // Resets src once so a page left open past the signed URL's lifetime can still play.
   const body = html`<main class="recording">
 <h1>${state.interview ? "Interview recording" : "Mock call recording"}</h1>

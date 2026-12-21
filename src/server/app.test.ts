@@ -1466,3 +1466,104 @@ describe("speech", () => {
     expect(await res.json()).toEqual({ error: "too_large" });
   });
 });
+
+describe("voice correctness", () => {
+  it("speaks a long generated line in chunks under the vendor cap", async () => {
+    const longLine =
+      "Hi, thanks for calling the city offices, this is the front desk and I only have a moment between meetings this morning. " +
+      "Before we go any further, can you tell me in about thirty seconds what this is about and why you are calling our city specifically today?";
+    const seen: string[] = [];
+    const synthesizer: Synthesizer = {
+      async synthesize(text) {
+        seen.push(text);
+        return { audio: new Uint8Array([82, 73, 70, 70]), mime: "audio/wav" };
+      },
+    };
+    const generator: LinePicker = {
+      async pick() {
+        return { text: longLine, nextStage: "d2_lawsuit" };
+      },
+    };
+    const h = await harness({ picker: generator, synthesizer });
+    const id = await start(h);
+    const turn = await json<{ text: string; speechToken?: string }>(
+      await postTurn(h, id, "hello there", 0),
+    );
+    expect(turn.text).toBe(longLine);
+    const form = (chunk: number) => {
+      const f = new FormData();
+      f.append("code", CODE);
+      f.append("text", longLine);
+      f.append("token", turn.speechToken ?? "");
+      f.append("chunk", String(chunk));
+      return f;
+    };
+    const first = await h.app.request("/api/speech", { method: "POST", body: form(0) });
+    expect(first.status).toBe(200);
+    const total = Number(first.headers.get("x-speech-chunks"));
+    expect(total).toBeGreaterThan(1);
+    for (let chunk = 1; chunk < total; chunk++) {
+      const res = await h.app.request("/api/speech", { method: "POST", body: form(chunk) });
+      expect(res.status).toBe(200);
+    }
+    expect(seen.join(" ")).toBe(longLine);
+    for (const piece of seen) expect(piece.length).toBeLessThanOrEqual(200);
+    const outOfRange = await h.app.request("/api/speech", { method: "POST", body: form(total) });
+    expect(outOfRange.status).toBe(422);
+  });
+
+  it("replays a resent generated final turn with speech token and ended reason", async () => {
+    const generator: LinePicker = {
+      async pick() {
+        return {
+          text: "Tell you what, I am going to pass. Thanks for calling.",
+          nextStage: "d1_attention",
+          endReason: "prospect_ended" as const,
+        };
+      },
+    };
+    const h = await harness({ picker: generator });
+    const id = await start(h);
+    const first = await json<{ text: string; ended: boolean; speechToken?: string }>(
+      await postTurn(h, id, "hello", 0),
+    );
+    const replay = await json<{
+      text: string;
+      ended: boolean;
+      endReason?: string;
+      speechToken?: string;
+    }>(await postTurn(h, id, "hello again", 0));
+    expect(replay.text).toBe(first.text);
+    expect(replay.speechToken).toBe(first.speechToken);
+    expect(typeof replay.speechToken).toBe("string");
+    expect(first.ended).toBe(true);
+    expect(replay.ended).toBe(true);
+    expect(replay.endReason).toBe("prospect_ended");
+  });
+
+  it("stores voice outcomes at upload and shows failed voice on the recording page", async () => {
+    const h = await harness();
+    const id = await start(h);
+    await postTurn(h, id, "who is this", 0);
+    await postTurn(h, id, "tell me more", 1);
+    const form = endForm("candidate_ended", "AUDIO", "audio/webm");
+    form.append(
+      "voice",
+      JSON.stringify([
+        { turnIndex: 0, status: "played", chunks: 1, fetchMs: 120, playMs: 600 },
+        { turnIndex: 1, status: "failed", chunks: 2, reason: "tts_502" },
+        { turnIndex: "bad", status: "played", chunks: 1 },
+      ]),
+    );
+    const end = await h.app.request(`/api/s/${id}/end`, { method: "POST", body: form });
+    expect(end.status).toBe(200);
+    const transcript = await getTranscript(h, id);
+    expect(transcript.voice).toEqual([
+      { turnIndex: 0, status: "played", chunks: 1, fetchMs: 120, playMs: 600 },
+      { turnIndex: 1, status: "failed", chunks: 2, reason: "tts_502" },
+    ]);
+    const page = await pageText(h, `/r/${id}`);
+    expect(page).toContain("Voice failed for this line (tts_502)");
+    expect(page).toContain("voice ready in 120 ms");
+  });
+});

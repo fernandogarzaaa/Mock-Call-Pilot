@@ -48,3 +48,7 @@ services:
       # Unset disables the admin routes. Entered in the dashboard, never in the repo.
       - key: ADMIN_CODE
         sync: false
+      # Stable secret for generated-line speech tokens. Without it, tokens break on
+      # every restart and generated lines go text-only. Entered in the dashboard.
+      - key: SPEECH_SECRET
+        sync: false

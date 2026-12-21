@@ -105,6 +105,22 @@ export interface InterviewProgress {
   followUpsUsed: number;
 }
 
+/** What happened when the page tried to speak one prospect line. Recorded per turn so a
+ *  text-only line is visible on the recording page instead of silent. */
+export interface VoiceOutcome {
+  /** Turn index the line belongs to (0 is the opening). */
+  turnIndex: number;
+  status: "played" | "failed";
+  /** Chunks the line was split into for the vendor cap. */
+  chunks: number;
+  /** Milliseconds from speech request to first audio ready, when measured. */
+  fetchMs?: number;
+  /** Milliseconds of playback, when it played. */
+  playMs?: number;
+  /** Short failure reason, for example "tts_502", "network", "autoplay", "timeout". */
+  reason?: string;
+}
+
 export interface SessionState {
   id: string;
   name: string;
@@ -116,6 +132,8 @@ export interface SessionState {
   endedAt?: string;
   endReason?: EndReason;
   audio?: { key: string; mime: string };
+  /** Per-line voice outcomes reported by the page at upload. */
+  voice?: VoiceOutcome[];
 }
 
 /** Served at GET /r/:id/transcript.json. */
@@ -128,6 +146,7 @@ export interface Transcript {
   endedAt: string;
   endReason: EndReason;
   turns: CallTurn[];
+  voice?: VoiceOutcome[];
 }
 export type TurnBase = Pick<CallTurn, "index" | "clientMs" | "candidateText">;
 
