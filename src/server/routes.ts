@@ -21,6 +21,7 @@ import {
   DefinitionStore,
 } from "../interviewer/store.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
+import { splitSpeechText } from "../tts/chunk.ts";
 import type {
   CallTurn,
   EndReason,
@@ -32,6 +33,7 @@ import type {
   Transcriber,
   Transcript,
   TurnInput,
+  VoiceOutcome,
 } from "../types/index.ts";
 import {
   ConfigError,
@@ -178,14 +180,66 @@ async function transcribe(t: Transcriber, audio: Uint8Array, mime: string): Prom
   }
 }
 
-/** What an already-stored turn answered. Only a picker line can have ended the call. */
-function storedResult(config: ResolvedConfig, turn: CallTurn, state?: SessionState): TurnResult {
-  if (state?.interview && state.endReason !== undefined && turn.index === state.turns.length - 1) {
-    return { text: turn.prospect.text, ended: true, endReason: state.endReason };
+/** What an already-stored turn answered, for a resent turn. Must match what the first
+ *  answer carried: the speech token for generated text, and ended/endReason when this
+ *  turn ended the call, script line or generated. Dropping either leaves the resent
+ *  line voiceless or the call hanging after the final confirmation. */
+function storedResult(
+  config: ResolvedConfig,
+  turn: CallTurn,
+  state: SessionState | undefined,
+  speechSecret: string,
+  definitions: Map<string, InterviewDefinition>,
+): TurnResult {
+  const isLast = state !== undefined && turn.index === state.turns.length - 1;
+  let result: TurnResult;
+  if (isLast && state.endReason !== undefined) {
+    result = { text: turn.prospect.text, ended: true, endReason: state.endReason };
+  } else {
+    const line = config.script.lines.find((candidate) => candidate.id === turn.prospect.lineId);
+    result =
+      line?.endsCall === undefined
+        ? { text: turn.prospect.text, ended: false }
+        : { text: turn.prospect.text, ended: true, endReason: line.endsCall };
   }
-  const line = config.script.lines.find((candidate) => candidate.id === turn.prospect.lineId);
-  if (line?.endsCall === undefined) return { text: turn.prospect.text, ended: false };
-  return { text: turn.prospect.text, ended: true, endReason: line.endsCall };
+  if (result.text !== "" && !isScriptText(config, result.text, definitions)) {
+    result.speechToken = speechToken(speechSecret, result.text);
+  }
+  return result;
+}
+
+/** Voice outcomes the page reports at upload, checked field by field and capped.
+ *  Anything malformed is dropped, never stored as-is. */
+function parseVoiceOutcomes(raw: unknown): VoiceOutcome[] {
+  if (typeof raw !== "string" || raw.length > 64 * 1024) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  if (!Array.isArray(parsed)) return [];
+  const outcomes: VoiceOutcome[] = [];
+  for (const entry of parsed.slice(0, 500)) {
+    if (typeof entry !== "object" || entry === null) continue;
+    const e = entry as Record<string, unknown>;
+    if (!Number.isInteger(e.turnIndex) || (e.turnIndex as number) < 0) continue;
+    if (e.status !== "played" && e.status !== "failed") continue;
+    const outcome: VoiceOutcome = {
+      turnIndex: e.turnIndex as number,
+      status: e.status,
+      chunks: Number.isInteger(e.chunks) && (e.chunks as number) > 0 ? (e.chunks as number) : 1,
+    };
+    if (typeof e.fetchMs === "number" && Number.isFinite(e.fetchMs) && e.fetchMs >= 0) {
+      outcome.fetchMs = Math.round(e.fetchMs);
+    }
+    if (typeof e.playMs === "number" && Number.isFinite(e.playMs) && e.playMs >= 0) {
+      outcome.playMs = Math.round(e.playMs);
+    }
+    if (typeof e.reason === "string" && e.reason.length <= 40) outcome.reason = e.reason;
+    outcomes.push(outcome);
+  }
+  return outcomes;
 }
 
 function decideEndReason(
@@ -486,9 +540,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!tokenOk) return c.json({ error: "bad_text" }, 422);
     const voice = form.voice === undefined ? "male" : form.voice;
     if (voice !== "male" && voice !== "female") return c.json({ error: "bad_voice" }, 422);
+    // Long lines are spoken in chunks under the vendor cap. The page sends the full
+    // authorized text plus a chunk index; the server splits and synthesizes that
+    // chunk, so authorization always covers the whole line and nothing is truncated.
+    const chunks = splitSpeechText(text);
+    const chunkIndex = form.chunk === undefined ? 0 : turnIndexOf(form.chunk);
+    if (chunkIndex === null || chunkIndex >= chunks.length) {
+      return c.json({ error: "bad_chunk" }, 422);
+    }
     try {
-      const { audio, mime } = await synthesizer.synthesize(text, voice);
-      return new Response(audio, { headers: { "content-type": mime } });
+      const { audio, mime } = await synthesizer.synthesize(chunks[chunkIndex] as string, voice);
+      return new Response(audio, {
+        headers: { "content-type": mime, "x-speech-chunks": String(chunks.length) },
+      });
     } catch (error) {
       const known = error instanceof SynthesizeError;
       const detail = known ? error.detail : String(error);
@@ -515,7 +579,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const { value: state, generation } = loaded;
 
     const stored = state.turns[turnIndex];
-    if (stored) return c.json(storedResult(config, stored, state));
+    if (stored)
+      return c.json(storedResult(config, stored, state, speechSecret, await activeDefs()));
     if (state.endReason !== undefined) return c.json({ error: "ended" }, 409);
     if (turnIndex > state.turns.length) return c.json({ error: "gap" }, 409);
 
@@ -545,7 +610,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!(error instanceof PreconditionFailed)) throw error;
       const again = await storage.getJson<SessionState>(stateKey(id));
       const winner = again?.value.turns[turnIndex];
-      if (winner) return c.json(storedResult(config, winner, again?.value));
+      if (winner)
+        return c.json(storedResult(config, winner, again?.value, speechSecret, await activeDefs()));
       console.warn(JSON.stringify({ event: "conflict", session: id, detail: error.message }));
       return c.json({ error: "conflict" }, 409);
     }
@@ -588,6 +654,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const endReason = decideEndReason(state, form.reason, config.maxCallMinutes, at);
       if (endReason === null) return c.json({ error: "bad_reason" }, 422);
 
+      const voice = parseVoiceOutcomes(form.voice);
       const audioKey = `sessions/${id}/audio.${extension}`;
       const endedAt = at.toISOString();
       const transcript: Transcript = {
@@ -597,6 +664,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         endedAt,
         endReason,
         turns: state.turns,
+        ...(voice.length > 0 ? { voice } : {}),
       };
       if (state.interview) transcript.definitionId = state.interview.definitionId;
       await storage.put(audioKey, audio, mime);
@@ -606,6 +674,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         const ended: SessionState = {
           ...state,
           audio: { key: audioKey, mime },
+          ...(voice.length > 0 ? { voice } : {}),
           endReason,
           endedAt,
         };

@@ -81,7 +81,7 @@ export function freshInterviewState(
   };
 }
 
-const RECENT_TURN_LIMIT = 40;
+const RECENT_TURN_LIMIT = 16;
 
 /**
  * One interview turn. The candidate just answered the current question (or a follow-up

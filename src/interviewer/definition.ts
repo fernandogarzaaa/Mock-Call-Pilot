@@ -144,6 +144,27 @@ export function definitionProblems(id: string, def: Omit<InterviewDefinition, "i
       problems.push(`${id}: question "${question.id}" has probes but a follow-up budget of 0`);
     }
   }
+  // Spoken lines are chunked for the vendor cap, but an unbounded line is a broken
+  // definition, not a long greeting. Cap every speakable field at activation.
+  const MAX_SPOKEN_CHARS = 1200;
+  const spoken: [string, string][] = [
+    ["opening", def.opening],
+    ["closing", def.closing],
+    ...def.questions.flatMap((q): [string, string][] => [
+      [`question "${q.id}"`, q.text],
+      ...q.probes.map((probe): [string, string] => [`question "${q.id}" probe`, probe]),
+    ]),
+  ];
+  for (const [where, line] of spoken) {
+    if (line.length > MAX_SPOKEN_CHARS) {
+      problems.push(
+        `${id}: ${where} is ${line.length} characters, over the ${MAX_SPOKEN_CHARS} spoken-line cap`,
+      );
+    }
+    if (/placeholder|not client-approved/i.test(line)) {
+      problems.push(`${id}: ${where} is placeholder text and cannot go live`);
+    }
+  }
   for (const competencyId of competencyIds) {
     if (!covered.has(competencyId)) {
       problems.push(`${id}: competency "${competencyId}" has no question giving it evidence`);

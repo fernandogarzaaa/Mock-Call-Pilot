@@ -10,9 +10,9 @@ import type {
 } from "../types/index.ts";
 import { PickerError } from "../types/index.ts";
 
-// A whole call fits (calls stop at the minute limit), so the prospect remembers which
-// objections it has already used instead of repeating one after six turns.
-const RECENT_TURN_LIMIT = 40;
+// Recent history only: objection and stage state live in the session, not the prompt,
+// so 16 turns is enough context and keeps live-model latency and cost down.
+const RECENT_TURN_LIMIT = 16;
 const MS_PER_MINUTE = 60_000;
 
 export function allowedLineIds(script: ScriptConfig, state: SessionState): string[] {
@@ -294,7 +294,7 @@ export async function turnStep(
     if (
       typeof text === "string" &&
       text.trim() !== "" &&
-      text.length <= 200 &&
+      text.length <= 400 &&
       typeof nextStage === "string" &&
       ((validStages as string[]).includes(nextStage) || nextStage === "d4_schedule") &&
       validEnd

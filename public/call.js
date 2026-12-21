@@ -17,13 +17,18 @@ import {
   postWithRetry,
   presenceState,
   recordingExtension,
+  splitSpeechText,
   stepFor,
   tooLargeToUpload,
   typedTurnBytes,
 } from "./call-core.js";
 
 const AUDIO_BITS_PER_SECOND = 32000;
-const LAST_LINE_MS = 3000;
+// After the last line finishes playing, keep recording this long so the tail is kept.
+const SPEECH_TAIL_MS = 350;
+// Hard cap on waiting for a line to fetch and play before finishing anyway. A hung
+// vendor must not trap the candidate; the outcome is recorded as failed/timeout.
+const SPEECH_WAIT_CAP_MS = 20000;
 const QUIET_TURN = "We did not hear you in that turn. Check that your microphone is not muted.";
 const LOST_PRACTICE = "Connection lost. Press Done to send that turn again, or Redo to start over.";
 const LOST_TYPED = "Connection lost. Press Send to send that turn again, or Redo to start over.";
@@ -88,6 +93,11 @@ const state = {
   // Interview question position from the server, for the progress bar.
   progress: null,
   speaking: false,
+  // Current speech fetch/playback: { promise } resolving to the line outcome, or null.
+  // Finish paths await it; Speak stays locked while it is set.
+  speech: null,
+  // Per-line voice outcomes for the recording page. Zero silent text-only turns.
+  voiceLog: [],
 };
 let ui = {};
 
@@ -875,7 +885,7 @@ async function startCall() {
     state.turnIndex = 1;
     state.lines.push(session.openingText);
     addLine(session.openingText);
-    speakLine(session.openingText);
+    speakLine(session.openingText, undefined, 0);
   }
 }
 
@@ -892,6 +902,8 @@ function resetCall() {
   state.turnIndex = 0;
   state.progress = null;
   state.speaking = false;
+  state.speech = null;
+  state.voiceLog = [];
   state.lines = [];
   state.status = "";
 }
@@ -930,7 +942,7 @@ async function startPractice() {
     state.turnIndex = 1;
     state.lines.push(body.openingText);
     addLine(body.openingText);
-    speakLine(body.openingText);
+    speakLine(body.openingText, undefined, 0);
   }
 }
 
@@ -942,13 +954,14 @@ const REASON_WORDS = {
 };
 
 // Ends a practice call: nothing to upload, the microphone stays open for the next call.
-async function finishPractice(reason, lingerMs) {
+async function finishPractice(reason) {
   if (state.finishing) return;
   state.finishing = true;
   const gen = state.callGen;
   clearInterval(state.timer);
   updateControls();
-  if (lingerMs > 0) await sleep(lingerMs);
+  if (state.busy) await state.busy;
+  await awaitSpeech();
   if (gen !== state.callGen) return;
   resetCall();
   state.practiceState = null;
@@ -962,8 +975,8 @@ function tick() {
   if (ui.clock) ui.clock.textContent = formatRemaining(left);
   if (ui.elapsed) ui.elapsed.textContent = formatRemaining(elapsed);
   if (left > 0) return;
-  if (state.screen === "practice") finishPractice("limit_reached", 0);
-  else beginFinish("limit_reached", 0);
+  if (state.screen === "practice") finishPractice("limit_reached");
+  else beginFinish("limit_reached");
 }
 
 function setStatus(text) {
@@ -971,62 +984,126 @@ function setStatus(text) {
   if (ui.status) ui.status.textContent = text;
 }
 
-// The prospect's voice. Fire and forget: the line is already on screen, so a slow or failed
-// voice answer just means the candidate reads it. Never an error, never a block.
-async function speakLine(text, token) {
-  if (!text) return;
+// The prospect's voice. Registered, never fire-and-forget: speakLine stores a
+// completion promise in state.speech, Speak stays locked while it runs, and every
+// finish path awaits it plus a short tail before the recorder stops. Long lines are
+// fetched and played in chunks under the vendor cap, in order, with the next chunk
+// prefetched while the current one plays. Every line records a voice outcome.
+function speakLine(text, token, turnIndex) {
+  if (!text) return Promise.resolve(null);
   const gen = state.callGen;
   const seq = ++speechSeq;
-  stopVoice();
-  let response = null;
-  try {
+  const chunks = splitSpeechText(text);
+  const startedAt = performance.now();
+  const outcome = {
+    turnIndex: turnIndex ?? state.turnIndex,
+    status: "failed",
+    chunks: chunks.length,
+  };
+  setSpeaking(true);
+  updateControls();
+
+  const fetchChunk = async (index) => {
     const form = new FormData();
     form.append("code", code);
     form.append("text", text);
     if (token) form.append("token", token);
     form.append("voice", state.voiceChoice);
-    response = await fetch("/api/speech", { method: "POST", body: form });
-  } catch {
-    // No voice: the text is already on screen.
-    return;
-  }
-  if (gen !== state.callGen || seq !== speechSeq || !response?.ok) return;
-  let blob = null;
-  try {
-    blob = await response.blob();
-  } catch {
-    return;
-  }
-  if (gen !== state.callGen || seq !== speechSeq || !blob || blob.size === 0) return;
-  const audio = new Audio(URL.createObjectURL(blob));
-  state.voice = audio;
-  // Route the prospect's voice through the audio graph when one exists: to the speakers
-  // so the candidate hears it, and to the mix destination so the final-call recording
-  // has it. If that fails, the element still plays directly and the line is on screen.
-  if (state.audioCtx && state.mixDest) {
+    form.append("chunk", String(index));
+    let response;
     try {
-      await state.audioCtx.resume().catch(() => {});
-      const source = state.audioCtx.createMediaElementSource(audio);
-      source.connect(state.audioCtx.destination);
-      source.connect(state.mixDest);
+      response = await fetch("/api/speech", { method: "POST", body: form });
     } catch {
-      // Plain playback below.
+      throw new Error("network");
     }
-  }
-  setSpeaking(true);
-  const done = () => {
-    if (state.voice === audio) {
-      state.voice = null;
-      setSpeaking(false);
+    if (!response.ok) throw new Error(`tts_${response.status}`);
+    const blob = await response.blob().catch(() => null);
+    if (!blob || blob.size === 0) throw new Error("empty_audio");
+    return blob;
+  };
+
+  const playBlob = async (blob) => {
+    const url = URL.createObjectURL(blob);
+    const audio = new Audio(url);
+    state.voice = audio;
+    // Route through the audio graph when one exists: speakers plus the mix
+    // destination, so the final-call recording has the prospect's voice.
+    if (state.audioCtx && state.mixDest) {
+      try {
+        await state.audioCtx.resume().catch(() => {});
+        if (state.audioCtx.state !== "running") throw new Error("audio_context_suspended");
+        const source = state.audioCtx.createMediaElementSource(audio);
+        state.voiceSource = source;
+        source.connect(state.audioCtx.destination);
+        source.connect(state.mixDest);
+      } catch (error) {
+        if (error?.message === "audio_context_suspended") throw error;
+        // Plain playback below; outcome still records that it played.
+      }
+    }
+    try {
+      await new Promise((resolve, reject) => {
+        audio.addEventListener("ended", resolve, { once: true });
+        audio.addEventListener("error", () => reject(new Error("playback_error")), { once: true });
+        audio.play().catch(() => reject(new Error("autoplay")));
+      });
+    } finally {
+      if (state.voice === audio) state.voice = null;
+      state.voiceSource = null;
+      URL.revokeObjectURL(url);
     }
   };
-  audio.addEventListener("ended", done);
-  audio.addEventListener("error", done);
-  try {
-    await audio.play();
-  } catch {
-    done();
+
+  const run = (async () => {
+    try {
+      let nextFetch = fetchChunk(0);
+      // Avoid an unhandled rejection if playback of an earlier chunk fails first.
+      nextFetch.catch(() => {});
+      for (let index = 0; index < chunks.length; index++) {
+        const blob = await nextFetch;
+        if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
+        if (index === 0) outcome.fetchMs = Math.round(performance.now() - startedAt);
+        if (index + 1 < chunks.length) {
+          nextFetch = fetchChunk(index + 1);
+          nextFetch.catch(() => {});
+        }
+        await playBlob(blob);
+        if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
+      }
+      outcome.status = "played";
+      outcome.playMs = Math.round(performance.now() - startedAt - (outcome.fetchMs ?? 0));
+    } catch (error) {
+      outcome.status = "failed";
+      outcome.reason = error instanceof Error ? error.message : "unknown";
+      if (outcome.reason !== "superseded" && gen === state.callGen) {
+        setStatus("Voice unavailable for that line. Please read it above.");
+      }
+    }
+    if (gen === state.callGen) state.voiceLog.push(outcome);
+    if (seq === speechSeq) {
+      state.speech = null;
+      setSpeaking(false);
+      updateControls();
+    }
+    return outcome;
+  })();
+  state.speech = { promise: run };
+  return run;
+}
+
+// Wait for the current line to finish fetching and playing, plus a short tail so the
+// recording keeps its end. Capped: after SPEECH_WAIT_CAP_MS the call finishes anyway
+// and the line is recorded as failed/timeout rather than trapping the candidate.
+async function awaitSpeech() {
+  const current = state.speech;
+  if (!current) return;
+  const outcome = await Promise.race([current.promise, sleep(SPEECH_WAIT_CAP_MS).then(() => null)]);
+  if (outcome === null) {
+    stopVoice();
+    state.speech = null;
+    setSpeaking(false);
   }
+  await sleep(SPEECH_TAIL_MS);
 }
 
 function stopVoice() {
@@ -1034,6 +1111,7 @@ function stopVoice() {
     state.voice.pause();
     state.voice = null;
   }
+  state.voiceSource = null;
   setSpeaking(false);
 }
 
@@ -1049,6 +1127,7 @@ function setSpeaking(on) {
 function updateControls() {
   if (!ui.speak) return;
   const locked = state.finishing || state.busy !== null;
+  const speechLocked = locked || state.speech !== null;
   // The phase picks the one main button the stylesheet shows: Speak, or Done.
   ui.section.dataset.phase = callPhase({
     finishing: state.finishing,
@@ -1056,12 +1135,12 @@ function updateControls() {
     listening: state.turn !== null,
     pending: state.pending !== null,
   });
-  ui.say.disabled = locked;
-  ui.send.disabled = locked;
-  ui.speak.disabled = locked || state.turn !== null || state.pending !== null;
+  ui.say.disabled = speechLocked;
+  ui.send.disabled = speechLocked;
+  ui.speak.disabled = speechLocked || state.turn !== null || state.pending !== null;
   ui.done.disabled = locked || (state.turn === null && state.pending === null);
   ui.end.disabled = locked;
-  ui.redo.disabled = state.finishing;
+  ui.redo.disabled = state.finishing || state.speech !== null;
   updatePresence();
 }
 
@@ -1078,7 +1157,7 @@ function addLine(text) {
 }
 
 function onSpeak() {
-  if (state.finishing || state.busy || state.turn || state.pending) return;
+  if (state.finishing || state.busy || state.speech || state.turn || state.pending) return;
   state.turnPeak = Number.NEGATIVE_INFINITY;
   state.turn = record();
   setStatus("Listening. Press Done when you finish.");
@@ -1088,7 +1167,7 @@ function onSpeak() {
 // The typed test path: the line travels in the turn's audio field, which the demo transcriber
 // echoes back. A turn that failed to send is kept and sent again.
 function onSend() {
-  if (state.finishing || state.busy || state.screen !== "practice") return;
+  if (state.finishing || state.busy || state.speech || state.screen !== "practice") return;
   if (!state.pending) {
     const bytes = typedTurnBytes(ui.say.value);
     if (!bytes) {
@@ -1163,9 +1242,9 @@ async function submitPractice() {
     state.lines.push(body.text);
     addLine(body.text);
   }
-  speakLine(body.text, body.speechToken);
-  setStatus(turn.quiet ? QUIET_TURN : "");
-  if (body.ended) finishPractice(body.endReason, body.text === "" ? 0 : LAST_LINE_MS);
+  speakLine(body.text, body.speechToken, turn.index);
+  if (turn.quiet) setStatus(QUIET_TURN);
+  if (body.ended) finishPractice(body.endReason);
 }
 
 async function submitPending() {
@@ -1195,16 +1274,16 @@ async function submitPending() {
     state.turnIndex = turn.index + 1;
     state.lines.push(body.text);
     addLine(body.text);
-    speakLine(body.text, body.speechToken);
-    setStatus(turn.quiet ? QUIET_TURN : "");
-    if (body.ended) beginFinish("candidate_ended", LAST_LINE_MS);
+    speakLine(body.text, body.speechToken, turn.index);
+    if (turn.quiet) setStatus(QUIET_TURN);
+    if (body.ended) beginFinish("candidate_ended");
     return;
   }
   const next = onTurnError(status, body, turn.resent);
   if (next.action === "upload") {
     state.pending = null;
     setStatus("");
-    beginFinish("candidate_ended", 0);
+    beginFinish("candidate_ended");
   } else if (next.action === "resend") {
     turn.resent = true;
     await submitPending();
@@ -1215,28 +1294,31 @@ async function submitPending() {
 
 function onEndCall() {
   if (state.screen === "practice") {
-    finishPractice("candidate_ended", 0);
+    finishPractice("candidate_ended");
     return;
   }
-  if (!window.confirm("End the call now?")) return;
-  beginFinish("candidate_ended", 0);
+  const warning = state.speech
+    ? "End the call now? The current line will finish first so the recording keeps it."
+    : "End the call now?";
+  if (!window.confirm(warning)) return;
+  beginFinish("candidate_ended");
 }
 
 // Only the practice screen has a Redo button (callControls); the final call is one attempt.
 function onRedo() {
-  if (state.screen !== "practice" || state.finishing) return;
+  if (state.screen !== "practice" || state.finishing || state.speech) return;
   startPractice();
 }
 
 // The first caller wins; later ones (timer, button, last line) are ignored.
-async function beginFinish(reason, lingerMs) {
+async function beginFinish(reason) {
   if (state.finishing) return;
   state.finishing = true;
   state.reason = reason;
   clearInterval(state.timer);
   updateControls();
   if (state.busy) await state.busy;
-  if (lingerMs > 0) await sleep(lingerMs);
+  await awaitSpeech();
   if (state.turn) {
     await state.turn.stop();
     state.turn = null;
@@ -1258,6 +1340,7 @@ async function upload() {
   form.append("audio", state.blob, `call.${recordingExtension(type)}`);
   form.append("mime", type);
   form.append("reason", state.reason);
+  form.append("voice", JSON.stringify(state.voiceLog));
 
   let response = null;
   try {

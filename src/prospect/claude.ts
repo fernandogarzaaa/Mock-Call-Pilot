@@ -43,7 +43,7 @@ export function prospectSchema(allowedNextStages: string[]): Record<string, unkn
     properties: {
       text: {
         type: "string",
-        description: "Non-empty spoken reply, at most 200 characters.",
+        description: "Non-empty spoken reply, at most 400 characters.",
       },
       nextStage: { type: "string", enum: allowedNextStages },
       endReason: { type: "string", enum: ["booked", "prospect_ended"] },

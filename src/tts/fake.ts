@@ -1,12 +1,14 @@
 import type { Synthesizer, VoiceChoice } from "../types/index.ts";
 
-/** A tenth of a second of silence: 8 kHz mono 16-bit PCM, 800 samples. */
+/** A soft tone whose length tracks the line: 8 kHz mono 16-bit PCM. Audible on purpose,
+ *  so demo and browser tests can prove playback and recording mix actually happened. */
 const SAMPLE_RATE = 8000;
-const SAMPLES = 800;
 const HEADER_BYTES = 44;
-const DATA_BYTES = SAMPLES * 2;
 
-function buildSilenceWav(): Uint8Array {
+function buildToneWav(line: string): Uint8Array {
+  const seconds = Math.min(4, Math.max(0.3, line.length * 0.045));
+  const SAMPLES = Math.round(SAMPLE_RATE * seconds);
+  const DATA_BYTES = SAMPLES * 2;
   const bytes = new Uint8Array(HEADER_BYTES + DATA_BYTES);
   const view = new DataView(bytes.buffer);
   const text = (offset: number, value: string) => {
@@ -25,17 +27,20 @@ function buildSilenceWav(): Uint8Array {
   view.setUint16(34, 16, true);
   text(36, "data");
   view.setUint32(40, DATA_BYTES, true);
+  for (let i = 0; i < SAMPLES; i++) {
+    const fade = Math.min(1, i / 400, (SAMPLES - i) / 400);
+    const sample = Math.round(0.3 * fade * 32767 * Math.sin((2 * Math.PI * 220 * i) / SAMPLE_RATE));
+    view.setInt16(HEADER_BYTES + i * 2, sample, true);
+  }
   return bytes;
 }
 
-const SILENCE_WAV = buildSilenceWav();
-
-/** Test and demo voice: returns silence, so the page exercises playback with no vendor call. */
+/** Test and demo voice: a tone, so the page exercises real playback with no vendor call. */
 export class FakeSynthesizer implements Synthesizer {
   async synthesize(
-    _text: string,
+    text: string,
     _voice?: VoiceChoice,
   ): Promise<{ audio: Uint8Array; mime: string }> {
-    return { audio: SILENCE_WAV, mime: "audio/wav" };
+    return { audio: buildToneWav(text), mime: "audio/wav" };
   }
 }

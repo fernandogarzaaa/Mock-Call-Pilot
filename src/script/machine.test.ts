@@ -293,7 +293,7 @@ describe("turnStep", () => {
     ]);
   });
 
-  it("passes only the last 40 completed turns, oldest first", async () => {
+  it("passes only the last 16 completed turns, oldest first", async () => {
     let state = fixtureState();
     const filler = pickerReturning("d1.who");
     for (let i = 0; i < 42; i++) {
@@ -303,7 +303,7 @@ describe("turnStep", () => {
     await say(state, "latest", picker, 500);
     const recent = picker.calls[0]?.recentTurns ?? [];
     expect(recent.map((t) => t.candidateText)).toEqual(
-      Array.from({ length: 40 }, (_, i) => `t${i + 2}`),
+      Array.from({ length: 16 }, (_, i) => `t${i + 26}`),
     );
     expect(picker.calls[0]?.candidateText).toBe("latest");
   });

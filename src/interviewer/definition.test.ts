@@ -78,3 +78,14 @@ describe("interview definitions", () => {
     }
   });
 });
+
+describe("spoken-line validation", () => {
+  it("refuses placeholder and over-cap spoken lines at activation", () => {
+    const placeholder = structuredClone(demoRaw) as { opening: string };
+    placeholder.opening = "PLACEHOLDER opening: not client-approved";
+    expect(() => parseDefinition("demo-va", placeholder)).toThrow(/placeholder/);
+    const long = structuredClone(demoRaw) as { closing: string };
+    long.closing = "Thanks. ".repeat(200);
+    expect(() => parseDefinition("demo-va", long)).toThrow(/spoken-line cap/);
+  });
+});
