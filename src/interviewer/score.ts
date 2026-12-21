@@ -26,6 +26,10 @@ export interface CompetencyScore {
   /** Verbatim quotes from the candidate's answers that justify the level. */
   evidence: string[];
   rationale: string;
+  /** Recording timestamps for evidence quotes, when manifest is available. */
+  evidenceTimestampsMs?: number[];
+  /** True when the competency was never observed. Score must not punish absence. */
+  notObserved?: boolean;
 }
 
 export interface ScoreCard {
@@ -42,6 +46,9 @@ export interface ScoreCard {
   summary: string;
   /** Why scoring is unavailable. Present only when status is unavailable. */
   unavailableReason?: string;
+  /** Human reviewer override. Wins over model recommendation in display. */
+  humanOverride?: { recommendation: "advance" | "hold" | "pass"; note: string; by: string };
+  transcriptConfidence?: number | null;
 }
 
 export interface Scorer {
@@ -216,4 +223,27 @@ export function scorerUserMessage(def: InterviewDefinition, turns: CallTurn[]): 
     "",
     "Answer with the JSON object.",
   ].join("\n");
+}
+
+/** Attach recording timestamps to evidence by matching manifest turn text. */
+export function attachEvidenceTimestamps(
+  card: ScoreCard,
+  manifest: { speaker: string; text: string; startMs: number }[],
+): ScoreCard {
+  return {
+    ...card,
+    competencies: card.competencies.map((competency) => {
+      const timestamps = competency.evidence.flatMap((quote) => {
+        const hit = manifest.find(
+          (entry) => entry.speaker === "candidate" && entry.text.includes(quote.slice(0, 40)),
+        );
+        return hit ? [hit.startMs] : [];
+      });
+      return {
+        ...competency,
+        evidenceTimestampsMs: timestamps,
+        notObserved: competency.evidence.length === 0,
+      };
+    }),
+  };
 }

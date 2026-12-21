@@ -1,3 +1,13 @@
+import { checkReply, profileForDefinition } from "../harness/gate.ts";
+import {
+  bankItems,
+  canClose,
+  repairAnswer,
+  routeCandidate,
+  topicOf,
+  topicsOf,
+  unraisedRequired,
+} from "../harness/router.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
 
@@ -18,6 +28,8 @@ export interface InterviewerInput {
   followUpsUsed: number;
   recentTurns: CallTurn[];
   candidateText: string;
+  /** Bank fact the model must preserve while phrasing in its own words. */
+  grounding?: string;
 }
 
 export interface InterviewerReply {
@@ -57,8 +69,17 @@ export class FakeInterviewer implements Interviewer {
   }
 }
 
-/** The opening turn of an interview: greeting plus the first scripted question. */
+/** Opening turn. Mock call: pickup greeting only, candidate speaks first, no beat
+ *  concatenated. Interview: greeting plus first scripted question. */
 export function interviewOpening(def: InterviewDefinition): CallTurn {
+  if (def.mode === "mock-call") {
+    return {
+      index: 0,
+      clientMs: 0,
+      candidateText: "",
+      prospect: { lineId: null, text: def.opening },
+    };
+  }
   const first = def.questions[0];
   const text = first ? `${def.opening} ${first.text}` : def.opening;
   return { index: 0, clientMs: 0, candidateText: "", prospect: { lineId: null, text } };
@@ -77,7 +98,13 @@ export function freshInterviewState(
     usedObjections: [],
     turns: [interviewOpening(def)],
     startedAt: now.toISOString(),
-    interview: { definitionId: def.id, mode: def.mode, questionIndex: 0, followUpsUsed: 0 },
+    interview: {
+      definitionId: def.id,
+      mode: def.mode,
+      questionIndex: 0,
+      followUpsUsed: 0,
+      ...(def.mode === "mock-call" ? { raisedBankIds: [] } : {}),
+    },
   };
 }
 
@@ -149,6 +176,10 @@ export async function interviewTurnStep(
   }
   turnBase.candidateText = input.text;
 
+  if (def.mode === "mock-call") {
+    return dynamicMockTurn(def, state, progress, turnBase, input.text, interviewer);
+  }
+
   let reply: InterviewerReply;
   try {
     reply = await interviewer.next({
@@ -180,23 +211,180 @@ export async function interviewTurnStep(
       ended: false,
     };
   }
-  // Mock-call gate (Harold feedback): a prospect must not agree or close before every
-  // scripted beat/objection has been raised. A model that agrees early or closes early
-  // is overruled with the next beat, so the candidate must answer it before any booking.
-  if (def.mode === "mock-call" && progress.questionIndex + 1 < def.questions.length) {
-    const agreeing =
-      reply.action === "close" ||
-      /\b(i can do that|that works|works for me|sounds good|let'?s do it|booked|accepted)\b/i.test(
-        reply.text,
-      );
-    if (agreeing) {
-      const nextBeat = def.questions[progress.questionIndex + 1];
-      if (nextBeat) return advance(nextBeat.text);
-    }
-  }
   if (reply.action === "close") return close(def.closing);
   // next_question, or a follow_up the budget overrules.
   const nextQuestion = def.questions[progress.questionIndex + 1];
   if (!nextQuestion) return close(def.closing);
   return advance(reply.action === "next_question" ? reply.text : nextQuestion.text);
+}
+
+/** Dynamic mock-call turn. Direct questions pull the matching bank item in any
+ *  order. Close is blocked until the required set is raised. Pitch or stall
+ *  introduces one unraised objection. Model phrases only when router has no
+ *  direct answer, and gate checks every model sentence before speech. */
+async function dynamicMockTurn(
+  def: InterviewDefinition,
+  state: SessionState,
+  progress: NonNullable<SessionState["interview"]>,
+  turnBase: TurnBase,
+  candidateText: string,
+  interviewer: Interviewer,
+): Promise<{ state: SessionState; displayText: string; ended: boolean }> {
+  const raised = progress.raisedBankIds ?? [];
+  const handled = progress.handledBankIds ?? [];
+  const route = routeCandidate(def, candidateText, raised);
+  const candidateTopics = topicsOf(candidateText);
+  const newlyHandled = bankItems(def)
+    .filter(
+      (item) => item.required && candidateTopics.includes(item.topic) && !raised.includes(item.id),
+    )
+    .map((item) => item.id);
+  const nextHandled = [...handled, ...newlyHandled.filter((id) => !handled.includes(id))];
+  const covered = [...raised, ...nextHandled];
+  const profile = profileForDefinition(def.id);
+  const speak = (text: string, itemId?: string | string[]) => {
+    const ids = itemId === undefined ? [] : Array.isArray(itemId) ? itemId : [itemId];
+    const nextRaised = [...raised, ...ids.filter((id) => !raised.includes(id))];
+    const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text } };
+    return {
+      state: {
+        ...state,
+        turns: [...state.turns, turn],
+        interview: {
+          ...progress,
+          questionIndex: nextRaised.length,
+          followUpsUsed: 0,
+          raisedBankIds: nextRaised,
+          handledBankIds: nextHandled,
+        },
+      },
+      displayText: text,
+      ended: false,
+    };
+  };
+  const closeNow = () => {
+    const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text: def.closing } };
+    return {
+      state: {
+        ...state,
+        turns: [...state.turns, turn],
+        endReason: "interview_complete" as const,
+        interview: { ...progress, questionIndex: def.questions.length, raisedBankIds: raised },
+      },
+      displayText: def.closing,
+      ended: true,
+    };
+  };
+
+  const modelPhrase = async (grounding: string | undefined, fallback: string) => {
+    if (interviewer instanceof FakeInterviewer) return fallback;
+    try {
+      const reply = await Promise.race([
+        interviewer.next({
+          def,
+          questionIndex: progress.questionIndex,
+          followUpsUsed: progress.followUpsUsed,
+          recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
+          candidateText,
+          grounding,
+        }),
+        new Promise<never>((_, reject) =>
+          setTimeout(() => reject(new Error("model timeout")), 4000),
+        ),
+      ]);
+      const gate = profile
+        ? checkReply(profile, reply.text, { canClose: canClose(def, covered) })
+        : { allowed: !/\$\s?\d/.test(reply.text), violations: [] as string[] };
+      if (
+        gate.allowed &&
+        reply.action !== "close" &&
+        reply.text.trim() !== "" &&
+        preservesFact(route.item?.topic, reply.text)
+      ) {
+        return reply.text;
+      }
+    } catch {
+      // Deterministic bank fallback below.
+    }
+    return fallback;
+  };
+
+  if (route.kind === "repair" && route.answer) {
+    const last = [...state.turns].reverse().find((turn) => turn.prospect.text)?.prospect.text;
+    return speak(route.answer === "__REPEAT_LAST__" ? (last ?? def.opening) : route.answer);
+  }
+  if (route.kind === "direct_question" && route.answer) {
+    const grounding = route.item
+      ? `Matched bank item [${route.item.id}] topic ${route.item.topic}: ${route.answer}. Phrase this in your own natural words, preserve the fact exactly, short, in character.`
+      : "Off-script question. Improvise a plausible human reaction in character, noncommittal, no invented figures, prices, contracts, or named contacts, then steer back naturally.";
+    const extraTopics = (route.topics ?? []).filter((topic) => topic !== route.item?.topic);
+    const fullGrounding =
+      extraTopics.length > 0
+        ? `${grounding} Candidate also asked about ${extraTopics.join(", ")}. Address both briefly if you can without inventing facts. Already raised: ${raised.join(", ") || "none"}. Do not repeat earlier wording.`
+        : `${grounding} Already raised: ${raised.join(", ") || "none"}. Do not repeat earlier wording.`;
+    const ids = [
+      ...(route.item ? [route.item.id] : []),
+      ...bankItems(def)
+        .filter((item) => extraTopics.includes(item.topic))
+        .map((item) => item.id),
+    ];
+    return speak(await modelPhrase(fullGrounding, route.answer), ids);
+  }
+  if (route.kind === "close_attempt") {
+    if (canClose(def, covered)) return closeNow();
+    const next = unraisedRequired(def, covered)[0];
+    if (next) return speak(next.text, next.id);
+    return closeNow();
+  }
+  if (route.kind === "greeting" && route.answer) {
+    const grounding = `Matched bank item topic ${route.item?.topic}: ${route.answer}. Phrase naturally in your own words, preserve the time limit fact.`;
+    return speak(await modelPhrase(grounding, route.answer), route.item?.id);
+  }
+  // Pitch, stall, or unknown: let the model react, gate-checked. A model line
+  // that agrees early or breaks guardrails is replaced by an unraised objection.
+  try {
+    const reply = await interviewer.next({
+      def,
+      questionIndex: progress.questionIndex,
+      followUpsUsed: progress.followUpsUsed,
+      recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
+      candidateText,
+    });
+    const gate = profile
+      ? checkReply(profile, reply.text, { canClose: canClose(def, covered) })
+      : { allowed: true, violations: [] as string[] };
+    if (reply.action === "close" && canClose(def, covered)) return closeNow();
+    if (gate.allowed && reply.action !== "close" && reply.text.trim() !== "") {
+      const topic = topicOf(reply.text);
+      const item = unraisedRequired(def, covered).find((entry) => entry.topic === topic);
+      return speak(reply.text, item?.id);
+    }
+  } catch {
+    // Fall through to deterministic objection below.
+  }
+  const next = unraisedRequired(def, covered)[0];
+  if (next) return speak(next.text, next.id);
+  return speak("Alright. What would the next step look like?");
+}
+
+const FACT_PATTERNS: Record<string, RegExp> = {
+  vague_bill_volume: /few thousand|not sure|don't know|do not know/i,
+  xpress_bill_pay: /xpress/i,
+  security: /secur|privacy|resident data/i,
+  cost: /cost|price|pricing/i,
+  older_residents: /older|elderly|senior|paper/i,
+  too_small: /small/i,
+  cannot_approve_alone: /approve|alone|decision/i,
+  it_budget: /\bIT\b|budget/i,
+  busy: /busy|30 seconds|thirty/i,
+  thirty_seconds: /30 seconds|thirty|busy|quick/i,
+  already_have_gps: /gps|tracking|telematics/i,
+  send_information: /send|email|information/i,
+  need_to_think: /think|consider/i,
+};
+
+function preservesFact(topic: string | undefined, text: string): boolean {
+  if (!topic) return true;
+  const pattern = FACT_PATTERNS[topic];
+  return pattern ? pattern.test(text) : true;
 }

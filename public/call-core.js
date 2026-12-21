@@ -373,3 +373,81 @@ export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
   }
   return chunks;
 }
+
+/** Voice harness: energy VAD endpointer. Pure state machine fed peak dB samples.
+ *  Speech start while prospect speaks is barge-in. Silence after speech is endpoint.
+ *  Push-to-talk remains the fallback when harness is off or VAD never fires. */
+export function createEndpointer({ thresholdDb = -45, silenceMs = 450, minSpeechMs = 240 } = {}) {
+  let inSpeech = false;
+  let bargeMs = 0;
+  let speechMs = 0;
+  let silenceMsRun = 0;
+  let lastAt = null;
+  return {
+    feed(db, nowMs, prospectSpeaking = false) {
+      const dt = lastAt === null ? 100 : Math.max(0, nowMs - lastAt);
+      lastAt = nowMs;
+      // Echo guard: prospect audio through speakers must not self-trigger.
+      // Barge-in needs louder, sustained candidate speech.
+      if (prospectSpeaking && !inSpeech) {
+        if (db >= thresholdDb + 7) {
+          bargeMs += dt;
+          if (bargeMs >= 300) {
+            inSpeech = true;
+            speechMs = bargeMs;
+            silenceMsRun = 0;
+            bargeMs = 0;
+            return "barge_in";
+          }
+        } else bargeMs = 0;
+        return null;
+      }
+      if (db >= thresholdDb) {
+        const started = !inSpeech;
+        inSpeech = true;
+        speechMs += dt;
+        silenceMsRun = 0;
+        return started ? "speech_start" : null;
+      }
+      if (inSpeech) {
+        silenceMsRun += dt;
+        const adaptiveSilence = speechMs > 4000 ? silenceMs + 250 : silenceMs;
+        if (silenceMsRun >= adaptiveSilence) {
+          const was = speechMs;
+          inSpeech = false;
+          speechMs = 0;
+          silenceMsRun = 0;
+          return was >= minSpeechMs ? "speech_end" : "too_short";
+        }
+      }
+      return null;
+    },
+  };
+}
+
+export function splitSentences(text) {
+  return (String(text ?? "").match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [])
+    .map((sentence) => sentence.trim())
+    .filter(Boolean);
+}
+
+export function harnessCompletion({ finalLinePlayed, candidateConfirmed, manifest }) {
+  const reasons = [];
+  if (!finalLinePlayed) reasons.push("final_line_not_played");
+  if (!candidateConfirmed) reasons.push("candidate_confirmation_missing");
+  if (!manifest.some((entry) => entry.speaker === "candidate" && entry.endMs > entry.startMs)) {
+    reasons.push("candidate_voice_missing");
+  }
+  if (!manifest.some((entry) => entry.speaker === "prospect" && entry.endMs > entry.startMs)) {
+    reasons.push("prospect_voice_missing");
+  }
+  return { complete: reasons.length === 0, reasons };
+}
+
+export function latencySummary(values) {
+  const sorted = [...values].filter(Number.isFinite).sort((a, b) => a - b);
+  if (sorted.length === 0) return { p50: null, p95: null, count: 0 };
+  const pick = (p) =>
+    sorted[Math.min(sorted.length - 1, Math.round((p / 100) * (sorted.length - 1)))];
+  return { p50: pick(50), p95: pick(95), count: sorted.length };
+}

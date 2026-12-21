@@ -1,6 +1,8 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { completionGate, harnessEnabled, parseManifest, splitSentences } from "../harness/gate.ts";
+import { estimateManifestCost, summarizeManifest } from "../harness/metrics.ts";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { definitionLines } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
@@ -69,6 +71,7 @@ export interface AppDeps {
   now: () => Date;
   /** Client interview definitions by id. Empty runs the mock call only. */
   definitions?: Map<string, InterviewDefinition>;
+  voiceHarnessDefinitions?: string;
   interviewer?: Interviewer;
   scorer?: Scorer;
   /** Gates ingestion, activation and the dashboard. Unset disables admin routes. */
@@ -90,6 +93,8 @@ interface TurnResult {
   endReason?: EndReason;
   /** Authorizes /api/speech to speak this text when it is generated, not a script line. */
   speechToken?: string;
+  /** Voice harness: prospect sentences for pipelined TTS queue. */
+  sentences?: string[];
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
@@ -163,8 +168,11 @@ async function readForm(c: Context): Promise<Record<string, unknown>> {
   }
 }
 
-async function audioBytes(form: Record<string, unknown>): Promise<Uint8Array | null> {
-  const file = form.audio;
+async function audioBytes(
+  form: Record<string, unknown>,
+  field = "audio",
+): Promise<Uint8Array | null> {
+  const file = form[field];
   if (!(file instanceof File)) return null;
   return new Uint8Array(await file.arrayBuffer());
 }
@@ -367,6 +375,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           noticeText: def.candidate.recordingNotice,
           maxCallMinutes: def.maxCallMinutes,
           maxCallMinutesIsDemo: false,
+          voiceHarness: harnessEnabled(deps.voiceHarnessDefinitions, def.id),
         }),
       );
     }
@@ -383,6 +392,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         noticeText: config.noticeText,
         maxCallMinutes: config.maxCallMinutes,
         maxCallMinutesIsDemo: config.maxCallMinutesIsDemo,
+        voiceHarness: harnessEnabled(deps.voiceHarnessDefinitions, undefined),
       }),
     );
   });
@@ -522,6 +532,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
+    if (harnessEnabled(deps.voiceHarnessDefinitions, resolved?.definition.id)) {
+      result.sentences = splitSentences(step.displayText);
+    }
     return c.json(result);
   });
 
@@ -630,6 +643,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
+    if (harnessEnabled(deps.voiceHarnessDefinitions, def?.id)) {
+      result.sentences = splitSentences(step.displayText);
+    }
     return c.json(result);
   });
 
@@ -655,6 +671,16 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (endReason === null) return c.json({ error: "bad_reason" }, 422);
 
       const voice = parseVoiceOutcomes(form.voice);
+      const manifest = estimateManifestCost(parseManifest(form.manifest));
+      const harnessOn = harnessEnabled(deps.voiceHarnessDefinitions, state.interview?.definitionId);
+      const finalPlayed = voice.some((outcome) => outcome.status === "played");
+      const completion = harnessOn
+        ? completionGate({
+            finalLinePlayed: finalPlayed,
+            candidateConfirmed: form.candidateConfirmed === "true",
+            manifest,
+          })
+        : null;
       const audioKey = `sessions/${id}/audio.${extension}`;
       const endedAt = at.toISOString();
       const transcript: Transcript = {
@@ -665,9 +691,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         endReason,
         turns: state.turns,
         ...(voice.length > 0 ? { voice } : {}),
+        ...(manifest.length > 0 ? { manifest } : {}),
+        ...(completion ? { harnessComplete: completion.complete } : {}),
+        ...(manifest.length > 0 ? { harnessMetrics: summarizeManifest(manifest) } : {}),
       };
       if (state.interview) transcript.definitionId = state.interview.definitionId;
       await storage.put(audioKey, audio, mime);
+      const prospectAudio = await audioBytes(form, "prospectAudio");
+      let prospectAudioRef: { key: string; mime: string } | undefined;
+      if (prospectAudio && prospectAudio.length > 0) {
+        const prospectKey = `sessions/${id}/prospect-audio.${extension}`;
+        await storage.put(prospectKey, prospectAudio, mime);
+        prospectAudioRef = { key: prospectKey, mime };
+      }
       const existing = await storage.getJson<Transcript>(transcriptKey(id));
       try {
         await storage.putJson(transcriptKey(id), transcript, existing?.generation ?? "0");
@@ -675,14 +711,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           ...state,
           audio: { key: audioKey, mime },
           ...(voice.length > 0 ? { voice } : {}),
+          ...(manifest.length > 0 ? { manifest } : {}),
+          ...(completion ? { harnessComplete: completion.complete } : {}),
+          ...(manifest.length > 0 ? { harnessMetrics: summarizeManifest(manifest) } : {}),
+          ...(prospectAudioRef ? { prospectAudio: prospectAudioRef } : {}),
           endReason,
           endedAt,
         };
         await storage.putJson(stateKey(id), ended, generation);
         if (state.interview) {
           const def = (await registry.get(state.interview.definitionId))?.definition;
-          if (def) {
+          if (def && (!completion || completion.complete)) {
             // Scoring never blocks the recording link: failures land in the scorecard.
+            // Voice harness: scoring waits for final line, confirmation, both voices.
             const card = await scorer.score(def, state.turns);
             const existingCard = await storage.getJson<ScoreCard>(scoreCardKey(id));
             await storage.putJson(scoreCardKey(id), card, existingCard?.generation ?? "0");

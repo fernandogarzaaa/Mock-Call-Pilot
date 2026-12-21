@@ -541,3 +541,34 @@ describe("splitSpeechText", () => {
     expect(chunks.join(" ")).toBe(opening);
   });
 });
+
+describe("voice harness core", () => {
+  it("endpoints on silence and detects barge-in", async () => {
+    const { createEndpointer, harnessCompletion, latencySummary, splitSentences } = await import(
+      "./call-core.js"
+    );
+    const vad = createEndpointer({ silenceMs: 200, minSpeechMs: 100 });
+    expect(vad.feed(-30, 0)).toBe("speech_start");
+    vad.feed(-30, 200);
+    vad.feed(-70, 300);
+    expect(vad.feed(-70, 500)).toBe("speech_end");
+    const vad2 = createEndpointer();
+    // Echo guard: brief or quiet prospect bleed does not barge in.
+    expect(vad2.feed(-42, 0, true)).toBe(null);
+    expect(vad2.feed(-30, 100, true)).toBe(null);
+    vad2.feed(-30, 250, true);
+    expect(vad2.feed(-30, 450, true)).toBe("barge_in");
+    expect(splitSentences("One. Two? Three")).toEqual(["One.", "Two?", "Three"]);
+    expect(latencySummary([100, 200, 300]).p50).toBe(200);
+    const manifest = [
+      { speaker: "candidate", startMs: 0, endMs: 500 },
+      { speaker: "prospect", startMs: 600, endMs: 1200 },
+    ];
+    expect(
+      harnessCompletion({ finalLinePlayed: true, candidateConfirmed: true, manifest }).complete,
+    ).toBe(true);
+    expect(
+      harnessCompletion({ finalLinePlayed: true, candidateConfirmed: false, manifest }).complete,
+    ).toBe(false);
+  });
+});

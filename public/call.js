@@ -2,6 +2,7 @@ import {
   callControls,
   callCopy,
   callPhase,
+  createEndpointer,
   formatRemaining,
   HEARD_DB,
   initials,
@@ -98,6 +99,15 @@ const state = {
   speech: null,
   // Per-line voice outcomes for the recording page. Zero silent text-only turns.
   voiceLog: [],
+  manifest: [],
+  endpointer: null,
+  candidateConfirmed: false,
+  speechEndAt: 0,
+  harnessInterrupted: false,
+  awaitingConfirmation: false,
+  prospectDest: null,
+  prospectFull: null,
+  prospectBlob: null,
 };
 let ui = {};
 
@@ -749,6 +759,32 @@ function readMeter() {
   state.analyser.getFloatTimeDomainData(samples);
   const db = peakDb(samples);
   if (state.turn && db > state.turnPeak) state.turnPeak = db;
+  if (
+    cfg.voiceHarness &&
+    state.endpointer &&
+    (state.screen === "practice" || state.screen === "call")
+  ) {
+    const event = state.endpointer.feed(db, performance.now(), state.speech !== null);
+    if (event === "barge_in" && state.speech) {
+      state.harnessInterrupted = true;
+      stopVoice();
+      speechSeq++;
+      state.speech = null;
+      setSpeaking(false);
+      if (!state.turn && !state.busy && !state.pending) onSpeak();
+    } else if (event === "speech_end" && state.turn && !state.busy) {
+      state.speechEndAt = performance.now();
+      onDone();
+    } else if (
+      event === "speech_start" &&
+      !state.turn &&
+      !state.busy &&
+      !state.pending &&
+      !state.speech
+    ) {
+      onSpeak();
+    }
+  }
   if (ui.meterFill) ui.meterFill.style.width = `${Math.round(meterFraction(db) * 100)}%`;
   if (state.screen !== "mic" || state.micPhase !== "check") return;
   if (db >= HEARD_DB) state.heard = true;
@@ -816,6 +852,7 @@ async function requestMic(deviceId) {
     state.mixDest = state.audioCtx.createMediaStreamDestination();
     state.audioCtx.createMediaStreamSource(stream).connect(state.mixDest);
     state.mixStream = state.mixDest.stream;
+    state.prospectDest = state.audioCtx.createMediaStreamDestination();
     state.meterTimer = setInterval(readMeter, 100);
   }
   render();
@@ -877,6 +914,8 @@ async function startCall() {
   resetCall();
   state.progress = session.progress ?? null;
   state.full = record(state.mixStream ?? state.stream);
+  state.prospectFull =
+    cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream) : null;
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
   go({ type: "start", confirmed: state.confirmTicked });
@@ -904,6 +943,9 @@ function resetCall() {
   state.speaking = false;
   state.speech = null;
   state.voiceLog = [];
+  state.manifest = [];
+  state.endpointer = cfg.voiceHarness ? createEndpointer() : null;
+  state.candidateConfirmed = false;
   state.lines = [];
   state.status = "";
 }
@@ -1036,6 +1078,7 @@ function speakLine(text, token, turnIndex) {
         state.voiceSource = source;
         source.connect(state.audioCtx.destination);
         source.connect(state.mixDest);
+        if (state.prospectDest) source.connect(state.prospectDest);
       } catch (error) {
         if (error?.message === "audio_context_suspended") throw error;
         // Plain playback below; outcome still records that it played.
@@ -1079,7 +1122,24 @@ function speakLine(text, token, turnIndex) {
         setStatus("Voice unavailable for that line. Please read it above.");
       }
     }
-    if (gen === state.callGen) state.voiceLog.push(outcome);
+    if (gen === state.callGen) {
+      state.voiceLog.push(outcome);
+      state.manifest.push({
+        turnIndex: outcome.turnIndex,
+        speaker: "prospect",
+        text,
+        startMs: Math.round(startedAt - state.startedAt),
+        endMs: Math.round(performance.now() - state.startedAt),
+        interrupted: state.harnessInterrupted || undefined,
+        latency: {
+          speechEndToFirstAudioMs: state.speechEndAt
+            ? Math.round(startedAt + (outcome.fetchMs ?? 0) - state.speechEndAt)
+            : outcome.fetchMs,
+        },
+        cost: {},
+      });
+      state.harnessInterrupted = false;
+    }
     if (seq === speechSeq) {
       state.speech = null;
       setSpeaking(false);
@@ -1203,6 +1263,22 @@ async function doDone() {
     state.turn = null;
     const quiet = state.analyser !== null && state.turnPeak < HEARD_DB;
     state.pending = { index: state.turnIndex, clientMs, blob, resent: false, quiet };
+    state.manifest.push({
+      turnIndex: state.turnIndex,
+      speaker: "candidate",
+      text: "",
+      startMs: Math.max(0, clientMs - 1000),
+      endMs: clientMs,
+      latency: {},
+      cost: {},
+    });
+    if (state.awaitingConfirmation) {
+      state.candidateConfirmed = true;
+      state.awaitingConfirmation = false;
+      state.pending = null;
+      beginFinish("candidate_ended");
+      return;
+    }
   }
   if (state.pending && !state.finishing) {
     await (state.screen === "practice" ? submitPractice() : submitPending());
@@ -1276,7 +1352,12 @@ async function submitPending() {
     addLine(body.text);
     speakLine(body.text, body.speechToken, turn.index);
     if (turn.quiet) setStatus(QUIET_TURN);
-    if (body.ended) beginFinish("candidate_ended");
+    if (body.ended && cfg.voiceHarness && !state.candidateConfirmed) {
+      state.awaitingConfirmation = true;
+      await awaitSpeech();
+      setStatus("Please confirm the appointment and invite out loud, then press Done.");
+      updateControls();
+    } else if (body.ended) beginFinish("candidate_ended");
     return;
   }
   const next = onTurnError(status, body, turn.resent);
@@ -1324,6 +1405,7 @@ async function beginFinish(reason) {
     state.turn = null;
   }
   state.blob = await state.full.stop();
+  if (state.prospectFull) state.prospectBlob = await state.prospectFull.stop();
   stopMic();
   if (go({ type: "end" })) await upload();
 }
@@ -1341,6 +1423,11 @@ async function upload() {
   form.append("mime", type);
   form.append("reason", state.reason);
   form.append("voice", JSON.stringify(state.voiceLog));
+  form.append("manifest", JSON.stringify(state.manifest));
+  form.append("candidateConfirmed", String(state.candidateConfirmed));
+  if (state.prospectBlob) {
+    form.append("prospectAudio", state.prospectBlob, `prospect.${recordingExtension(type)}`);
+  }
 
   let response = null;
   try {

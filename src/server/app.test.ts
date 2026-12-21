@@ -409,6 +409,7 @@ describe("the call page", () => {
       noticeText: "NOTICE text",
       maxCallMinutes: 30,
       maxCallMinutesIsDemo: false,
+      voiceHarness: false,
     });
     expect(html).toContain('<main id="app"></main>');
     expect(html).toContain('<script type="module" src="/static/call.js"></script>');

@@ -27,6 +27,7 @@ export interface BuildAppOptions {
   scorer?: Scorer;
   adminCode?: string;
   generator?: DefinitionGenerator;
+  voiceHarnessDefinitions?: string;
 }
 
 export function buildApp(options: BuildAppOptions): Hono {

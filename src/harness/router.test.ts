@@ -1,0 +1,321 @@
+import { describe, expect, it } from "vitest";
+import type { InterviewDefinition } from "../interviewer/definition.ts";
+import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
+
+function mockDef(id: string, questions: [string, string][]): InterviewDefinition {
+  return {
+    id,
+    version: 1,
+    client: { slug: "client", name: "Client" },
+    role: "SDR",
+    mode: "mock-call",
+    demo: false,
+    interviewer: { name: "Prospect", tone: "busy polite", objective: "resist" },
+    candidate: { title: "t", instructions: "i", recordingNotice: "n", clientDetails: "c" },
+    maxCallMinutes: 10,
+    opening: "Hello, this is the city office. Who's calling?",
+    closing: "Alright, 20 minutes works. Send the invite.",
+    questions: questions.map(([qid, text]) => ({
+      id: qid,
+      text,
+      competencies: ["pitch"],
+      probes: [],
+      followUpBudget: 1,
+    })),
+    competencies: [
+      {
+        id: "pitch",
+        label: "Pitch",
+        weight: 1,
+        anchors: { poor: "p", mixed: "m", good: "g", excellent: "e" },
+      },
+    ],
+  };
+}
+
+const gary = mockDef("gary-stringham-outreach-and-appointment-setter-sdr", [
+  ["thirty-seconds", "Uh, sure, I've got 30 seconds. What's this about?"],
+  ["xpress", "We already use Xpress Bill Pay for that."],
+  ["bill-volume", "I'm not sure. Maybe a few thousand?"],
+  ["cannot-approve", "I can't approve that alone."],
+  ["it-budget", "We don't have IT or budget for a change."],
+  ["security", "How would resident data security work?"],
+  ["older-residents", "Our older residents prefer paper."],
+  ["too-small", "We're probably too small for that."],
+  ["cost", "What would this cost us?"],
+]);
+
+const johan = mockDef("johan-can-am-telematics-sdr", [
+  ["busy", "I'm busy right now."],
+  ["gps", "We already have GPS on the fleet."],
+  ["send-info", "Just send me information."],
+  ["think", "I need to think about it."],
+]);
+johan.opening = "John speaking. Who is this?";
+johan.closing = "Alright, book the meeting.";
+
+const NOW = new Date("2026-12-22T00:00:00Z");
+async function say(
+  def: InterviewDefinition,
+  state: ReturnType<typeof freshInterviewState>,
+  text: string,
+) {
+  return interviewTurnStep(def, state, { text }, 1000, new FakeInterviewer());
+}
+
+describe("dynamic mock call", () => {
+  it("opening is greeting only, candidate speaks before thirty-seconds beat", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    expect(state.turns[0]?.prospect.text).toBe("Hello, this is the city office. Who's calling?");
+    expect(state.turns[0]?.prospect.text).not.toContain("30 seconds");
+    const step = await say(gary, state, "Hi, this is Ada calling from Cubby Paperless.");
+    expect(step.displayText).toContain("30 seconds");
+  });
+
+  it("bill volume question routes to vague volume, not IT budget", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await say(
+      gary,
+      state,
+      "Quick question: about how many paper utility bills does Centerville mail each month?",
+    );
+    expect(step.displayText).toBe("I'm not sure. Maybe a few thousand?");
+    expect(step.displayText).not.toContain("IT");
+  });
+
+  it("out-of-order security and cost questions get matching answers", async () => {
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    let step = await say(gary, state, "How do you handle resident data security?");
+    expect(step.displayText).toContain("security");
+    state = step.state;
+    step = await say(gary, state, "What does it cost the city?");
+    expect(step.displayText).toContain("cost");
+  });
+
+  it("early close blocked, close allowed after required set raised any order", async () => {
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    let step = await say(gary, state, "Can we book 20 minutes Thursday?");
+    expect(step.ended).toBe(false);
+    state = step.state;
+    const questions = [
+      "Do you use Xpress Bill Pay today?",
+      "How many paper bills do you mail each month?",
+      "Who would need to approve a change like this?",
+      "Is there IT or budget available?",
+      "Any security concerns I should know about?",
+      "Do older residents prefer paper bills?",
+      "Is the city too small for this?",
+      "What cost concerns do you have?",
+    ];
+    for (const question of questions) {
+      step = await say(gary, state, question);
+      state = step.state;
+    }
+    step = await say(gary, state, "Can we book 20 minutes Thursday?");
+    expect(step.ended).toBe(true);
+    expect(step.displayText).toContain("20 minutes");
+  });
+
+  it("Johan dynamic: GPS question early, close blocked until set raised", async () => {
+    let state = freshInterviewState(johan, "s", "Ada", NOW);
+    expect(state.turns[0]?.prospect.text).toBe("John speaking. Who is this?");
+    let step = await say(johan, state, "Do you already have GPS tracking on your trucks?");
+    expect(step.displayText).toContain("already have GPS");
+    state = step.state;
+    step = await say(johan, state, "Can we book a meeting tomorrow?");
+    expect(step.ended).toBe(false);
+  });
+});
+
+describe("reactive improvisation", () => {
+  it("model phrases direct answer in own words, fact preserved", async () => {
+    const model = {
+      next: async () => ({
+        text: "Honestly, I'm not sure on the exact count. Maybe a few thousand go out?",
+        action: "follow_up" as const,
+      }),
+    };
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await interviewTurnStep(
+      gary,
+      state,
+      { text: "How many paper utility bills does Centerville mail each month?" },
+      1000,
+      model,
+    );
+    expect(step.displayText).toContain("few thousand");
+    expect(step.displayText).not.toBe("I'm not sure. Maybe a few thousand?");
+  });
+
+  it("unknown off-script question gets improvised human reaction", async () => {
+    const model = {
+      next: async () => ({
+        text: "Ha, fair question. I don't run that side of things. What made you ask?",
+        action: "follow_up" as const,
+      }),
+    };
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await interviewTurnStep(
+      gary,
+      state,
+      { text: "What is the mayor's favourite lunch spot in town?" },
+      1000,
+      model,
+    );
+    expect(step.displayText).toContain("fair question");
+  });
+
+  it("guardrail violation and model failure fall back to bank", async () => {
+    const violating = {
+      next: async () => ({
+        text: "We mail 5000 bills and I agree to 20 minutes.",
+        action: "follow_up" as const,
+      }),
+    };
+    const broken = {
+      next: async () => {
+        throw new Error("vendor down");
+      },
+    };
+    for (const model of [violating, broken]) {
+      const state = freshInterviewState(gary, "s", "Ada", NOW);
+      const step = await interviewTurnStep(
+        gary,
+        state,
+        { text: "How many paper utility bills does Centerville mail each month?" },
+        1000,
+        model,
+      );
+      expect(step.displayText).toBe("I'm not sure. Maybe a few thousand?");
+    }
+  });
+});
+
+describe("off-script repair and lint", () => {
+  it("repair: repeat, identity, coaching, profanity, mumble", async () => {
+    const cases: [string, string][] = [
+      ["Sorry, can you repeat that?", "city office"],
+      ["Are you an AI robot?", "picked up"],
+      ["Give me a hint, what should I say?", "can't help"],
+      ["This is fucking stupid", "professional"],
+      ["Um", "didn't catch"],
+    ];
+    for (const [text, expected] of cases) {
+      const state = freshInterviewState(gary, "s", "Ada", NOW);
+      state.turns.push({
+        index: 0,
+        clientMs: 0,
+        candidateText: "",
+        prospect: { lineId: null, text: gary.opening },
+      });
+      const step = await interviewTurnStep(gary, state, { text }, 1000, new FakeInterviewer());
+      expect(step.displayText).toContain(expected);
+      expect(step.ended).toBe(false);
+    }
+  });
+
+  it("synonyms and multiple questions route and mark both topics", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await interviewTurnStep(
+      gary,
+      state,
+      { text: "What fees are involved, and how is resident privacy protected?" },
+      1000,
+      new FakeInterviewer(),
+    );
+    expect(step.state.interview?.raisedBankIds?.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it("definition lint catches long opening and missing required topic", async () => {
+    const { lintDefinition } = await import("./router.ts");
+    expect(lintDefinition(gary).errors).toEqual([]);
+    const broken = { ...gary, opening: "x".repeat(200), questions: gary.questions.slice(0, 2) };
+    const lint = lintDefinition(broken);
+    expect(lint.errors.length).toBeGreaterThan(1);
+  });
+});
+
+describe("all improvements batch", () => {
+  it("negation routes to the real topic, not the negated one", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await interviewTurnStep(
+      gary,
+      state,
+      { text: "I'm not asking about cost, what about resident data security?" },
+      1000,
+      new FakeInterviewer(),
+    );
+    expect(step.displayText).toContain("security");
+  });
+
+  it("candidate pre-handling an objection counts toward the gate", async () => {
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await interviewTurnStep(
+      gary,
+      state,
+      { text: "On security, resident data stays encrypted and access is limited." },
+      1000,
+      new FakeInterviewer(),
+    );
+    state = step.state;
+    expect(state.interview?.handledBankIds?.length).toBeGreaterThan(0);
+  });
+
+  it("simulation preview runs candidate lines through the bank", async () => {
+    const { simulateDefinition } = await import("./router.ts");
+    const sim = simulateDefinition(gary, [
+      "Hi, calling about paperless billing.",
+      "How many paper bills do you mail each month?",
+    ]);
+    expect(sim[1]?.prospect).toContain("few thousand");
+  });
+
+  it("sentence stream emits complete sentences early", async () => {
+    const { streamSentences } = await import("./stream.ts");
+    async function* tokens() {
+      yield "Honestly, not ";
+      yield "sure. Maybe a few ";
+      yield "thousand?";
+    }
+    const out: string[] = [];
+    for await (const sentence of streamSentences(tokens())) out.push(sentence);
+    expect(out).toEqual(["Honestly, not sure.", "Maybe a few thousand?"]);
+  });
+
+  it("scoring evidence timestamps and not-observed", async () => {
+    const { attachEvidenceTimestamps } = await import("../interviewer/score.ts");
+    const card = attachEvidenceTimestamps(
+      {
+        status: "scored",
+        definitionId: gary.id,
+        overallScore: 8,
+        recommendation: "advance",
+        competencies: [
+          {
+            competencyId: "a",
+            label: "A",
+            level: "good",
+            score: 8,
+            evidence: ["resident data stays encrypted"],
+            rationale: "handled",
+          },
+          {
+            competencyId: "b",
+            label: "B",
+            level: "mixed",
+            score: 5,
+            evidence: [],
+            rationale: "none",
+          },
+        ],
+        strengths: [],
+        gaps: [],
+        coverage: 1,
+        summary: "",
+      },
+      [{ speaker: "candidate", text: "resident data stays encrypted always", startMs: 4200 }],
+    );
+    expect(card.competencies[0]?.evidenceTimestampsMs).toEqual([4200]);
+    expect(card.competencies[1]?.notObserved).toBe(true);
+  });
+});

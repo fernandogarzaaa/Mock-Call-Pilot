@@ -134,7 +134,7 @@ describe("mock-call objection gate", () => {
       agreeable,
     );
     expect(step.ended).toBe(false);
-    expect(step.displayText).toBe(mockDef.questions[1]?.text);
+    expect(step.displayText).toBe(mockDef.questions[0]?.text);
     expect(step.state.interview?.questionIndex).toBe(1);
   });
 });

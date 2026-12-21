@@ -113,7 +113,7 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
   if (value.interview !== undefined) {
     const interview = value.interview;
     if (!isRecord(interview)) return null;
-    const { definitionId, mode, questionIndex, followUpsUsed } = interview;
+    const { definitionId, mode, questionIndex, followUpsUsed, raisedBankIds } = interview;
     if (typeof definitionId !== "string" || definitionId === "") return null;
     if (mode !== undefined && mode !== "interviewer" && mode !== "mock-call") return null;
     if (!Number.isInteger(questionIndex) || (questionIndex as number) < 0) return null;
@@ -123,6 +123,10 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       mode: mode as "interviewer" | "mock-call" | undefined,
       questionIndex: questionIndex as number,
       followUpsUsed: followUpsUsed as number,
+      ...(Array.isArray(raisedBankIds) &&
+      raisedBankIds.every((id) => typeof id === "string" && id.length <= 120)
+        ? { raisedBankIds: raisedBankIds.slice(0, 100) as string[] }
+        : {}),
     };
   }
   if (endReason !== undefined) {

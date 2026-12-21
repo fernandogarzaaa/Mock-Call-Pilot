@@ -24,6 +24,8 @@ export interface CallPageConfig {
   noticeText: string;
   maxCallMinutes: number;
   maxCallMinutesIsDemo: boolean;
+  /** Voice harness flag for this definition. Absent means Track 1 flow. */
+  voiceHarness?: boolean;
 }
 
 function banner(demo: boolean) {

@@ -134,7 +134,8 @@ async function buildInterviewer(env: Env): Promise<{
   const model = env.PICKER_MODEL || "claude-opus-5-5";
   const effort = env.PICKER_EFFORT || "low";
   return {
-    interviewer: new ClaudeInterviewer(client, model, effort),
+    // Live turns can run a faster model. Scoring and generation keep the strong model.
+    interviewer: new ClaudeInterviewer(client, env.ANTHROPIC_LIVE_MODEL || model, effort),
     scorer: new ClaudeScorer(client, model, effort),
     generator: new ClaudeDefinitionGenerator(client, model, effort),
   };
@@ -181,6 +182,7 @@ async function main(): Promise<void> {
     scorer,
     adminCode: env.ADMIN_CODE,
     generator,
+    voiceHarnessDefinitions: env.VOICE_HARNESS_DEFINITIONS,
   });
   // Bind IPv4 explicitly: with the default dual-stack "::" bind, a port 0 the kernel picks can
   // already be held on 127.0.0.1 by another process, and IPv4 clients then reach that process.

@@ -103,6 +103,9 @@ export interface InterviewProgress {
   questionIndex: number;
   /** Follow-ups already spent on the current question. Never exceeds its budget. */
   followUpsUsed: number;
+  /** Mock-call intent bank items already raised or answered, any order. */
+  raisedBankIds?: string[];
+  handledBankIds?: string[];
 }
 
 /** What happened when the page tried to speak one prospect line. Recorded per turn so a
@@ -121,6 +124,17 @@ export interface VoiceOutcome {
   reason?: string;
 }
 
+export interface TurnManifestEntry {
+  turnIndex: number;
+  speaker: "candidate" | "prospect";
+  text: string;
+  startMs: number;
+  endMs: number;
+  interrupted?: boolean;
+  latency?: { speechEndToFirstAudioMs?: number; falseEndpoint?: boolean; bargeInStopMs?: number };
+  cost?: { sttUsd?: number; brainUsd?: number; ttsUsd?: number };
+}
+
 export interface SessionState {
   id: string;
   name: string;
@@ -134,6 +148,19 @@ export interface SessionState {
   audio?: { key: string; mime: string };
   /** Per-line voice outcomes reported by the page at upload. */
   voice?: VoiceOutcome[];
+  /** Voice-harness turn manifest with timestamps and latency stages. */
+  manifest?: TurnManifestEntry[];
+  harnessComplete?: boolean;
+  harnessMetrics?: {
+    turns: number;
+    latencyP50Ms: number | null;
+    latencyP95Ms: number | null;
+    interruptions: number;
+    falseEndpoints: number;
+    estimatedCostUsd: number;
+    recordingComplete: boolean;
+  };
+  prospectAudio?: { key: string; mime: string };
 }
 
 /** Served at GET /r/:id/transcript.json. */
@@ -147,6 +174,18 @@ export interface Transcript {
   endReason: EndReason;
   turns: CallTurn[];
   voice?: VoiceOutcome[];
+  manifest?: TurnManifestEntry[];
+  harnessComplete?: boolean;
+  harnessMetrics?: {
+    turns: number;
+    latencyP50Ms: number | null;
+    latencyP95Ms: number | null;
+    interruptions: number;
+    falseEndpoints: number;
+    estimatedCostUsd: number;
+    recordingComplete: boolean;
+  };
+  prospectAudio?: { key: string; mime: string };
 }
 export type TurnBase = Pick<CallTurn, "index" | "clientMs" | "candidateText">;
 
