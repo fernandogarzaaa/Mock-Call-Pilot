@@ -1124,10 +1124,32 @@ function speakLine(text, token, turnIndex) {
       outcome.status = "played";
       outcome.playMs = Math.round(performance.now() - startedAt - (outcome.fetchMs ?? 0));
     } catch (error) {
-      outcome.status = "failed";
       outcome.reason = error instanceof Error ? error.message : "unknown";
-      if (outcome.reason !== "superseded" && gen === state.callGen) {
-        setStatus(`Voice unavailable for that line (${outcome.reason}). Please read it above.`);
+      // Browser voice fallback: prospect must never be silent text-only.
+      let fallbackPlayed = false;
+      if (outcome.reason !== "superseded" && "speechSynthesis" in window) {
+        try {
+          await new Promise((resolve, reject) => {
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.rate = 1;
+            utterance.onend = resolve;
+            utterance.onerror = reject;
+            window.speechSynthesis.speak(utterance);
+          });
+          fallbackPlayed = true;
+        } catch {
+          fallbackPlayed = false;
+        }
+      }
+      if (fallbackPlayed) {
+        outcome.status = "played";
+        outcome.reason = `browser_fallback_after_${outcome.reason}`;
+        outcome.playMs = Math.round(performance.now() - startedAt);
+      } else {
+        outcome.status = "failed";
+        if (outcome.reason !== "superseded" && gen === state.callGen) {
+          setStatus(`Voice unavailable for that line (${outcome.reason}). Please read it above.`);
+        }
       }
     }
     if (gen === state.callGen) {

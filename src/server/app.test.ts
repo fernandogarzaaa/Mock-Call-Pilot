@@ -1449,7 +1449,7 @@ describe("speech", () => {
     const h = await harness({ synthesizer: failing });
     const res = await postSpeech(h, "FIXTURE d1.okay");
     expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: "tts_failed" });
+    expect(await res.json()).toEqual({ error: "tts_failed", detail: "Groq answered 429: slow down" });
     expect(spy).toHaveBeenCalledOnce();
     expect(spy.mock.calls[0]?.[0]).toContain('"event":"tts_failed"');
     expect(spy.mock.calls[0]?.[0]).toContain("Groq answered 429");

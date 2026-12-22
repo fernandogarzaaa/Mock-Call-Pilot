@@ -617,7 +617,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const known = error instanceof SynthesizeError;
       const detail = known ? error.detail : String(error);
       console.warn(JSON.stringify({ event: "tts_failed", detail }));
-      return c.json({ error: "tts_failed" }, 502);
+      return c.json({ error: "tts_failed", detail: detail.slice(0, 200) }, 502);
     }
   });
 
