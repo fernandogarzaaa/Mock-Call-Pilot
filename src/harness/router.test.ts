@@ -111,6 +111,10 @@ describe("dynamic mock call", () => {
       step = await say(gary, state, question);
       state = step.state;
     }
+    step = await say(gary, state, "Can we book 20 minutes?");
+    expect(step.ended).toBe(false);
+    expect(step.displayText).toContain("What time");
+    state = step.state;
     step = await say(gary, state, "Can we book 20 minutes Thursday?");
     expect(step.ended).toBe(true);
     expect(step.displayText).toContain("20 minutes");

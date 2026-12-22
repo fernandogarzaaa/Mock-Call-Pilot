@@ -352,7 +352,7 @@ async function dynamicMockTurn(
           followUpsUsed: progress.followUpsUsed,
           recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
           candidateText,
-          grounding,
+          grounding: `${grounding ?? ""} Conversation state: already raised topics ${raised.join(", ") || "none"}. Never repeat an objection or earlier wording. Acknowledge what the candidate just said specifically, raise at most one new concern, then wait.`,
         }),
         new Promise<never>((_, reject) =>
           setTimeout(() => reject(new Error("model timeout")), 4000),
@@ -401,7 +401,12 @@ async function dynamicMockTurn(
     return speak(spoken, ids);
   }
   if (route.kind === "close_attempt") {
-    if (canClose(def, covered)) return closeNow();
+    const hasExplicitTime =
+      /\b\d{1,2}:\d{2}\s*(am|pm)?\b|\b\d{1,2}\s*(am|pm)\b|tomorrow|thursday|tuesday|wednesday|monday|friday/i.test(
+        candidateText,
+      );
+    if (canClose(def, covered) && hasExplicitTime) return closeNow();
+    if (canClose(def, covered)) return speak("What time works for that 20 minutes?");
     const next = unraisedRequired(def, covered)[0];
     if (next) return speak(next.text, next.id);
     return closeNow();
@@ -419,12 +424,26 @@ async function dynamicMockTurn(
       followUpsUsed: progress.followUpsUsed,
       recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
       candidateText,
+      grounding: `Already raised topics: ${raised.join(", ") || "none"}. Never repeat an objection or earlier wording. Acknowledge the candidate answer specifically first. Raise at most one new concern, then wait for their answer. Do not close or mention an invite unless they explicitly agreed to a time.`,
     });
     const gate = profile
       ? checkReply(profile, reply.text, { canClose: canClose(def, covered) })
       : { allowed: true, violations: [] as string[] };
     if (reply.action === "close" && canClose(def, covered)) return closeNow();
-    if (gate.allowed && reply.action !== "close" && reply.text.trim() !== "") {
+    const priorLines = state.turns.map((turn) => turn.prospect.text.toLowerCase());
+    const repeatedLine = priorLines.includes(reply.text.trim().toLowerCase());
+    const replyTopic = topicOf(reply.text);
+    const repeatedTopic =
+      replyTopic !== undefined &&
+      bankItems(def).some((item) => item.topic === replyTopic && raised.includes(item.id));
+    if (
+      gate.allowed &&
+      reply.action !== "close" &&
+      reply.text.trim() !== "" &&
+      !repeatedLine &&
+      !repeatedTopic &&
+      !/keep an eye out for that invite/i.test(reply.text)
+    ) {
       const topic = topicOf(reply.text);
       const item = unraisedRequired(def, covered).find((entry) => entry.topic === topic);
       return speak(reply.text, item?.id);
