@@ -15,6 +15,7 @@ import { FakeTranscriber } from "../stt/fake.ts";
 import { GroqTranscriber } from "../stt/groq.ts";
 import { ScribeTranscriber } from "../stt/scribe.ts";
 import { CachedSynthesizer } from "../tts/cache.ts";
+import { DeepgramSynthesizer } from "../tts/deepgram.ts";
 import { FakeSynthesizer } from "../tts/fake.ts";
 import { GroqSynthesizer } from "../tts/groq.ts";
 import type {
@@ -72,6 +73,15 @@ function buildTranscriber(env: Env): Transcriber {
 }
 
 function buildSynthesizer(env: Env): Synthesizer {
+  if (env.TTS === "deepgram") {
+    return new CachedSynthesizer(
+      new DeepgramSynthesizer(
+        requireEnv(env, "DEEPGRAM_API_KEY"),
+        env.DEEPGRAM_TTS_MODEL || "aura-2-orpheus-en",
+        env.DEEPGRAM_TTS_MODEL_FEMALE || "aura-2-thalia-en",
+      ),
+    );
+  }
   if (env.TTS === "groq") {
     return new CachedSynthesizer(
       new GroqSynthesizer(

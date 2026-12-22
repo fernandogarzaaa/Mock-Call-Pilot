@@ -1062,7 +1062,7 @@ function speakLine(text, token, turnIndex) {
         continue;
       }
       if (response.ok) break;
-      if (response.status !== 502 && response.status !== 429) break;
+      break; // One retry layer only: server owns Groq backoff.
       if (attempt === 2) break;
       await sleep(500 * (attempt + 1));
     }

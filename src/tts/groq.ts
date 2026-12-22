@@ -61,7 +61,12 @@ export class GroqSynthesizer implements Synthesizer {
         throw new SynthesizeError(isTimeout(err) ? "tts_timeout" : "tts_error", detail);
       }
       if ((res.status === 429 || res.status >= 500) && attempt < 2) {
-        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+        const retryAfter = Number(res.headers.get("retry-after"));
+        const waitMs =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 15000)
+            : 500 * (attempt + 1);
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
         continue;
       }
       break;
