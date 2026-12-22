@@ -25,7 +25,7 @@ import {
 import { lintDefinition } from "../harness/router.ts";
 
 import type { InterviewDefinition } from "../interviewer/definition.ts";
-import { definitionLines } from "../interviewer/definition.ts";
+import { definitionLines, definitionRevision, parseDefinition } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
 import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
 import type { DefinitionGenerator } from "../interviewer/generate.ts";
@@ -1550,6 +1550,58 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     registry.invalidate();
     return c.html(await adminIngestedPage(demo, id, candidateCode), 201);
+  });
+
+  app.post("/admin/definitions/import", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const id = typeof form.id === "string" ? form.id.trim() : "";
+    const refuse = async (problems: string[], status: 409 | 422 = 422) =>
+      c.html(await adminNewPage(demo, problems), status);
+    if (repoDefinitions.has(id)) return refuse([`${id} is a repo definition`], 409);
+    let definition: InterviewDefinition;
+    try {
+      const raw: unknown = JSON.parse(typeof form.definition === "string" ? form.definition : "");
+      if (typeof raw !== "object" || raw === null) return refuse(["that is not a definition"]);
+      const { id: _shown, ...body } = raw as Record<string, unknown>;
+      definition = parseDefinition(id, body);
+    } catch (error) {
+      if (error instanceof ConfigError) return refuse(error.problems);
+      if (error instanceof SyntaxError) return refuse(["that is not valid JSON"]);
+      throw error;
+    }
+    if (definition.mode === "mock-call") {
+      const { errors } = lintDefinition(definition);
+      if (errors.length > 0) return refuse(errors);
+    }
+    const replaced = await store.replace(definition);
+    const candidateCode =
+      (typeof form.candidateCode === "string" && form.candidateCode.trim()) ||
+      randomBytes(9).toString("base64url");
+    if (!replaced) {
+      try {
+        await store.saveDraft(definition, candidateCode, "Imported by an admin.");
+      } catch (error) {
+        if (error instanceof ConfigError) return refuse(error.problems, 409);
+        throw error;
+      }
+    }
+    registry.invalidate();
+    await appendAuditDurable(
+      storage,
+      {
+        actor: "admin",
+        action: "definition_import",
+        sessionId: id,
+        tenantId: GRANT_TENANT,
+        detail: definitionRevision(definition),
+      },
+      nowMs(),
+    );
+    return replaced
+      ? c.redirect(`/admin/definitions/${id}`, 303)
+      : c.html(await adminIngestedPage(demo, id, candidateCode), 201);
   });
 
   app.post("/admin/scoring/recover", adminLimit, async (c) => {

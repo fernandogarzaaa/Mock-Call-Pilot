@@ -236,3 +236,75 @@ describe("admin ingestion and activation", () => {
     expect(body.progress).toEqual(session.progress);
   });
 });
+
+describe("importing a finished definition", () => {
+  const CAFE = "test-cafe-sdr";
+  const script = async () =>
+    JSON.parse(
+      await readFile(new URL("../harness/fixtures/test-cafe-sdr.json", import.meta.url), "utf8"),
+    ) as Record<string, unknown>;
+  const send = (
+    app: Awaited<ReturnType<typeof harness>>["app"],
+    fields: Record<string, string>,
+  ) => {
+    const form = new FormData();
+    form.append("adminCode", ADMIN);
+    for (const [name, value] of Object.entries(fields)) form.append(name, value);
+    return app.request("/admin/definitions/import", { method: "POST", body: form });
+  };
+  const stored = async (storage: FsStorage) =>
+    (
+      await storage.getJson<{ status: string; accessCodeHash: string; definition: object }>(
+        `definitions/${CAFE}.json`,
+      )
+    )?.value;
+
+  it("adds a new one as a draft, then replaces it without touching its code or status", async () => {
+    const { app, storage } = await harness();
+    const body = await script();
+    const added = await send(app, {
+      id: CAFE,
+      candidateCode: "cafe-code-1",
+      definition: JSON.stringify(body),
+    });
+    expect(added.status).toBe(201);
+    const activate = new FormData();
+    activate.append("adminCode", ADMIN);
+    await app.request(`/admin/definitions/${CAFE}/activate`, { method: "POST", body: activate });
+    const before = await stored(storage);
+
+    const next = await send(app, {
+      id: CAFE,
+      definition: JSON.stringify({ ...body, id: CAFE, maxCallMinutes: 11 }),
+    });
+    expect(next.status).toBe(303);
+    const after = await stored(storage);
+    expect(after).toMatchObject({ status: "active", definition: { maxCallMinutes: 11 } });
+    expect(after?.accessCodeHash).toBe(before?.accessCodeHash);
+    const kept = (await storage.list("definitions/")).filter((key) => key.includes("/before-"));
+    expect(kept).toHaveLength(1);
+    const call = await app.request(`/call?code=cafe-code-1&definition=${CAFE}`);
+    expect(call.status).toBe(200);
+  });
+
+  it("refuses broken JSON, a script that fails the lint, a repo id and a caller without the code", async () => {
+    const { app, storage } = await harness();
+    const body = await script();
+    expect((await send(app, { id: CAFE, definition: "{" })).status).toBe(422);
+    const coached = structuredClone(body) as { harness: { close: { agree: string } } };
+    coached.harness.close.agree = "Good answer, let's do it.";
+    const lint = await send(app, { id: CAFE, definition: JSON.stringify(coached) });
+    expect(lint.status).toBe(422);
+    expect(await lint.text()).toContain("coaches the candidate");
+    expect((await send(app, { id: "demo-va", definition: JSON.stringify(body) })).status).toBe(409);
+    const stranger = new FormData();
+    stranger.append("id", CAFE);
+    stranger.append("definition", JSON.stringify(body));
+    const denied = await app.request("/admin/definitions/import", {
+      method: "POST",
+      body: stranger,
+    });
+    expect(denied.ok).toBe(false);
+    expect(await storage.list("definitions/")).toEqual([]);
+  });
+});
