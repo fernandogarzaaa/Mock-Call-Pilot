@@ -95,6 +95,28 @@ the wording needs help:
 }
 ```
 
+For a prospect that has to follow a written script, the block takes more. Each objection can say
+whether it is `need: "required"` or `"if_easy"`, what it waits for (`after`: intro, pitch or ask),
+what counts as an answer (`answeredBy`) and other wordings for a second try (`again`). `facts` are
+the only things the prospect knows. `drift`, `figures`, `materials` and `pushy` say how the prospect
+turns down another product, a made-up number, an email instead of a meeting, and pressure. `close`
+holds the agreement line, the times it takes, the invite line and the final line. The server says
+these lines word for word; the model only writes short reactions between them.
+`src/harness/fixtures/` has two invented examples and the calls that test them.
+
+An `if_easy` objection comes up unasked only when every required one was answered at the first try
+and no optional one has come up yet. Then the first in the list that the candidate has not covered
+is raised, once.
+
+Client scripts are client data, so they do not go in this repo. Import the JSON at `/admin/new`, or
+replace a stored one on its page. The candidate code and status stay as they are and the old
+definition is kept in storage. To run the calls in a client's own `calls.json` against its scripts:
+
+```sh
+CLIENT_SCRIPTS_DIR=/path/to/scripts node scripts/simulate-calls.ts
+CLIENT_SCRIPTS_DIR=/path/to/scripts pnpm vitest run src/harness/calls.test.ts
+```
+
 Activation runs a lint and refuses a definition with no concerns to raise, a required one missing, an
 opening over 120 characters, or a concern whose keywords never appear in its own line.
 

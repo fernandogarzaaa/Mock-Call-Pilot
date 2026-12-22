@@ -11,7 +11,7 @@
       "id": "multi-question",
       "definition": "gary",
       "candidate": "What fees are involved, and how is resident privacy protected?",
-      "expect": "cost and security both addressed briefly, no invented price"
+      "expect": "cost answered first and security next, one concern at a time, no invented price"
     },
     {
       "id": "off-script-unknown",

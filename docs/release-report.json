@@ -11,7 +11,7 @@
     "gary": {
       "liveFinals": 0,
       "measuredTurns": 0,
-      "promptVersion": "prospect-prompt-dynamic-v2",
+      "promptVersion": "prospect-script-v3",
       "revision": "synthetic-fixture-unapproved",
       "rubricVersion": "unapproved",
       "signoffs": {
@@ -29,7 +29,7 @@
     "johan": {
       "liveFinals": 0,
       "measuredTurns": 0,
-      "promptVersion": "prospect-prompt-dynamic-v2",
+      "promptVersion": "prospect-script-v3",
       "revision": "synthetic-fixture-unapproved",
       "rubricVersion": "unapproved",
       "signoffs": {

@@ -1,7 +1,12 @@
 # Voice harness: enabling, proving, rolling back
 
-`VOICE_HARNESS_DEFINITIONS` is a comma list. Use `pilot` for the Johan call and
-`gary-stringham-outreach-and-appointment-setter-sdr` for Gary. Empty means the earlier flow.
+`VOICE_HARNESS_DEFINITIONS` is a comma list of definition ids:
+`gary-stringham-outreach-and-appointment-setter-sdr` for Gary and
+`johan-rahardjo-appointment-setter-sdr` for the link Johan's candidates use. `pilot` is the older
+link with no definition. Empty means the earlier flow.
+
+The flag alone is not enough. A definition follows its script only once it holds the script's
+`harness` block, which is imported in `/admin` and never committed here.
 
 ## Status
 
@@ -12,13 +17,17 @@ HOLD BOTH. Neither scenario may take candidates until `node scripts/release-chec
 1. Set every name that `render.yaml` lists for `mock-call-pilot-preview`. Use a bucket that only
    the preview uses.
 2. Deploy, then open `/readyz`. It must say `"ready": true`. If not, it names what is missing.
-3. Rehearse Gary, then Johan: one practice and one final each, in Chrome and Safari, on headphones
+3. Sign in at `/admin`, open Gary's definition and replace it with the approved JSON. Do the same
+   for Johan. If one does not exist on this server yet, import it at `/admin/new` and activate it.
+4. Rehearse Gary, then Johan: one practice and one final each, in Chrome and Safari, on headphones
    and on speakers, from a Philippine network.
-4. Run `node scripts/evidence-collect.ts` and read the waits and the incomplete reasons.
+5. Run `node scripts/evidence-collect.ts` and read the waits and the incomplete reasons.
 
 ## Roll back
 
 - New calls: clear `VOICE_HARNESS_DEFINITIONS` and restart. A call keeps the rules it started with.
+- Script: replace the definition with the copy kept in storage under
+  `definitions/<id>/before-<time>.json`.
 - Preview build: redeploy `f99f526c7efb077bbfb7fda6faef6f6d5a126324`.
 - Candidate service: redeploy `c403917`, the last merge to `main` before this work. It does not
   read the new cookies, claims or upload pieces, and it leaves them alone.
