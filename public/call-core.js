@@ -127,8 +127,9 @@ export const MIC_CHECK_PATIENCE_MS = 6000;
  * Anything that is not a device id (a click event, say) means the default.
  */
 export function micConstraints(deviceId) {
-  if (typeof deviceId !== "string" || deviceId === "") return { audio: true };
-  return { audio: { deviceId: { exact: deviceId } } };
+  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  if (typeof deviceId !== "string" || deviceId === "") return { audio };
+  return { audio: { ...audio, deviceId: { exact: deviceId } } };
 }
 
 /** Peak level of time-domain samples (-1..1) in dBFS; -Infinity for digital silence. */
@@ -377,7 +378,7 @@ export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
 /** Voice harness: energy VAD endpointer. Pure state machine fed peak dB samples.
  *  Speech start while prospect speaks is barge-in. Silence after speech is endpoint.
  *  Push-to-talk remains the fallback when harness is off or VAD never fires. */
-export function createEndpointer({ thresholdDb = -38, silenceMs = 900, minSpeechMs = 400 } = {}) {
+export function createEndpointer({ thresholdDb = -42, silenceMs = 900, minSpeechMs = 400 } = {}) {
   let inSpeech = false;
   let bargeMs = 0;
   let speechMs = 0;
@@ -407,7 +408,7 @@ export function createEndpointer({ thresholdDb = -38, silenceMs = 900, minSpeech
         // auto-start a turn. Prospect waits for the candidate.
         speechMs += dt;
         silenceMsRun = 0;
-        if (!inSpeech && speechMs >= 300) {
+        if (!inSpeech && speechMs >= 200) {
           inSpeech = true;
           return "speech_start";
         }

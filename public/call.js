@@ -1066,7 +1066,14 @@ function speakLine(text, token, turnIndex) {
       if (attempt === 2) break;
       await sleep(500 * (attempt + 1));
     }
-    if (!response?.ok) throw new Error(`tts_${response?.status ?? "network"}`);
+    if (!response?.ok) {
+      const detail = await response
+        ?.json()
+        .then((body) => body.detail ?? "")
+        .catch(() => "");
+      const match = /Groq answered (\d+)/.exec(detail ?? "");
+      throw new Error(match ? `groq_${match[1]}` : `tts_${response?.status ?? "network"}`);
+    }
     const blob = await response.blob().catch(() => null);
     if (!blob || blob.size === 0) throw new Error("empty_audio");
     return blob;
@@ -1125,31 +1132,9 @@ function speakLine(text, token, turnIndex) {
       outcome.playMs = Math.round(performance.now() - startedAt - (outcome.fetchMs ?? 0));
     } catch (error) {
       outcome.reason = error instanceof Error ? error.message : "unknown";
-      // Browser voice fallback: prospect must never be silent text-only.
-      let fallbackPlayed = false;
-      if (outcome.reason !== "superseded" && "speechSynthesis" in window) {
-        try {
-          await new Promise((resolve, reject) => {
-            const utterance = new SpeechSynthesisUtterance(text);
-            utterance.rate = 1;
-            utterance.onend = resolve;
-            utterance.onerror = reject;
-            window.speechSynthesis.speak(utterance);
-          });
-          fallbackPlayed = true;
-        } catch {
-          fallbackPlayed = false;
-        }
-      }
-      if (fallbackPlayed) {
-        outcome.status = "played";
-        outcome.reason = `browser_fallback_after_${outcome.reason}`;
-        outcome.playMs = Math.round(performance.now() - startedAt);
-      } else {
-        outcome.status = "failed";
-        if (outcome.reason !== "superseded" && gen === state.callGen) {
-          setStatus(`Voice unavailable for that line (${outcome.reason}). Please read it above.`);
-        }
+      outcome.status = "failed";
+      if (outcome.reason !== "superseded" && gen === state.callGen) {
+        setStatus(`Voice unavailable for that line (${outcome.reason}). Please read it above.`);
       }
     }
     if (gen === state.callGen) {

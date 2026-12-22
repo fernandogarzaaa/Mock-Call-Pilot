@@ -470,16 +470,33 @@ describe("the sound check", () => {
 
 describe("micConstraints", () => {
   it("asks for the default microphone unless a device id string is given", () => {
-    expect(micConstraints()).toEqual({ audio: true });
-    expect(micConstraints("")).toEqual({ audio: true });
-    expect(micConstraints(null)).toEqual({ audio: true });
+    expect(micConstraints()).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    expect(micConstraints("")).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    expect(micConstraints(null)).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
   });
   it("ignores a click event passed in by a button handler", () => {
-    expect(micConstraints({ type: "click", target: {} })).toEqual({ audio: true });
-    expect(micConstraints(7)).toEqual({ audio: true });
+    expect(micConstraints({ type: "click", target: {} })).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
+    expect(micConstraints(7)).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+    });
   });
   it("asks for exactly the chosen microphone", () => {
-    expect(micConstraints("abc123")).toEqual({ audio: { deviceId: { exact: "abc123" } } });
+    expect(micConstraints("abc123")).toEqual({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+        deviceId: { exact: "abc123" },
+      },
+    });
   });
 });
 
@@ -549,10 +566,9 @@ describe("voice harness core", () => {
     );
     const vad = createEndpointer({ silenceMs: 200, minSpeechMs: 100 });
     vad.feed(-30, 0);
-    vad.feed(-30, 100);
-    expect(vad.feed(-30, 200)).toBe("speech_start");
-    vad.feed(-70, 300);
-    expect(vad.feed(-70, 500)).toBe("speech_end");
+    expect(vad.feed(-30, 100)).toBe("speech_start");
+    vad.feed(-70, 200);
+    expect(vad.feed(-70, 400)).toBe("speech_end");
     const vad2 = createEndpointer();
     // Echo guard: brief or quiet prospect bleed does not barge in.
     expect(vad2.feed(-42, 0, true)).toBe(null);
@@ -585,8 +601,7 @@ describe("silence does not auto-start turns", async () => {
   it("sustained candidate speech starts, long pause ends once", () => {
     const endpointer = createEndpointer();
     endpointer.feed(-30, 0);
-    endpointer.feed(-30, 100);
-    expect(endpointer.feed(-30, 200)).toBe("speech_start");
+    expect(endpointer.feed(-30, 100)).toBe("speech_start");
     endpointer.feed(-30, 400);
     expect(endpointer.feed(-60, 1000)).toBeNull();
     expect(endpointer.feed(-60, 2000)).toBe("speech_end");
