@@ -145,16 +145,29 @@ interface RawCompetency {
  * are kept only when they appear in the transcript, so a hallucinated quote cannot
  * reach a reviewer.
  */
+const CLAUSE_STARTS =
+  /^(?:we|it|it's|this|there|they|you|you'll|i|i'm|that's|so|but|and|because)\b/i;
+const REPORTED = /\b(?:that|say|saying|think|promise|promising|mean|guarantee|claim)\s*$/i;
+
+function negatedInPlace(before: string, quote: string): boolean {
+  if (/\b(?:never|not)\b/i.test(quote)) return false;
+  const clause = before.split(/[,;:]|\bbut\b|\bbecause\b/i).at(-1) ?? "";
+  if (CLAUSE_STARTS.test(quote) && !REPORTED.test(clause)) return false;
+  const near = clause.trim().split(/\s+/).slice(-5).join(" ");
+  return /\b(?:never|not|no|wouldn't|won't|don't|doesn't)\b/i.test(near);
+}
+
 function observe(
   def: InterviewDefinition,
   scores: CompetencyScore[],
   facts: CallFacts | null | undefined,
+  dropped: ReadonlySet<string>,
 ): CompetencyScore[] {
   return scores.map((score) => {
     const stage = def.competencies.find((c) => c.id === score.competencyId)?.stage;
     const status = stage && facts?.stages[stage];
     if (status === "not_reached") return { ...score, notObserved: true };
-    if (status === "missed" && score.evidence.length === 0) {
+    if (status === "missed" && score.evidence.length === 0 && !dropped.has(score.competencyId)) {
       return {
         ...score,
         level: "poor",
@@ -166,6 +179,8 @@ function observe(
     return { ...score, notObserved: score.evidence.length === 0 };
   });
 }
+
+const MIN_OBSERVED = 0.5;
 
 export function parseScoreCard(
   def: InterviewDefinition,
@@ -181,6 +196,7 @@ export function parseScoreCard(
     .map((turn) => turn.candidateText)
     .join("\n");
   const scores: CompetencyScore[] = [];
+  const dropped = new Set<string>();
   for (const competency of def.competencies) {
     const entry = (body.competencies as RawCompetency[]).find(
       (c) => c.competencyId === competency.id,
@@ -197,17 +213,16 @@ export function parseScoreCard(
           // Reject a quote lifted from a negated clause without its negation.
           const sentence = transcript.split(/(?<=[.!?])\s+/).find((part) => part.includes(q));
           if (sentence) {
-            const before = sentence.slice(0, sentence.indexOf(q)).toLowerCase();
-            if (
-              /\b(never|not|no|wouldn't|won't|don't|doesn't)\b[^.]*$/.test(before) &&
-              !/\b(never|not)\b/i.test(q)
-            ) {
+            if (negatedInPlace(sentence.slice(0, sentence.indexOf(q)), q)) {
               return false;
             }
           }
           return true;
         })
       : [];
+    if (evidence.length === 0 && Array.isArray(entry.evidence) && entry.evidence.length > 0) {
+      dropped.add(competency.id);
+    }
     scores.push({
       competencyId: competency.id,
       label: competency.label,
@@ -222,7 +237,7 @@ export function parseScoreCard(
       ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "")
       : [];
   const cov = coverage(def, turns);
-  const observed = observe(def, scores, facts);
+  const observed = observe(def, scores, facts, dropped);
   const totalEvidence = scores.reduce((sum, score) => sum + score.evidence.length, 0);
   if (cov === 0 || totalEvidence === 0) {
     return {
@@ -230,6 +245,21 @@ export function parseScoreCard(
         def,
         turns,
         `Insufficient evidence to score: coverage ${cov.toFixed(2)}, evidence quotes ${totalEvidence}.`,
+      ),
+      competencies: observed,
+    };
+  }
+  const seen = def.competencies
+    .filter((competency) =>
+      observed.some((s) => s.competencyId === competency.id && !s.notObserved),
+    )
+    .reduce((sum, competency) => sum + competency.weight, 0);
+  if (facts && seen < MIN_OBSERVED) {
+    return {
+      ...unavailableScoreCard(
+        def,
+        turns,
+        `The call ended too early to score: it reached ${Math.round(seen * 100)}% of what is graded.`,
       ),
       competencies: observed,
     };

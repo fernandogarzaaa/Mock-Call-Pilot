@@ -9,12 +9,15 @@ import {
   refusesSlot,
   type Slot,
   sameSlot,
+  sendsIt,
   signsOff,
   slotText,
   spokenSlots,
   wordsOf,
 } from "./utterance.ts";
 
+const OTHER_ZONE = /\b(?:eastern|central|mountain|pacific)\b/i;
+const THANKS = /\b(?:thank you|thanks)\b/i;
 const NOTED = ["Okay.", "Alright.", "Mm-hm.", "Right."];
 const MOVED = "Alright. What would work instead?";
 const CALLED_OFF = ["Alright, no problem.", "Okay, we can leave it."];
@@ -47,7 +50,7 @@ const weekday = (slot: Slot): string => {
 export function arrangeMeeting(
   turn: Turn,
   justAgreed: boolean,
-  answered: { text: string } | null,
+  given: { text: string; unsure?: true } | null,
 ): MockStep {
   const { scenario, progress, heard, spoken } = turn;
   const close = scenario.close;
@@ -78,8 +81,11 @@ export function arrangeMeeting(
     add(MOVED);
     return reply();
   }
+  const zone = close.zone && OTHER_ZONE.exec(text)?.[0];
+  const wrongZone = zone && !zone.toLowerCase().startsWith(close.zone?.toLowerCase() ?? "");
   if (!isSet || moving) {
-    const choice = choose(turn, offered);
+    const choice =
+      wrongZone && offered.length > 0 ? { none: true as const } : choose(turn, offered);
     if (choice && "slot" in choice) {
       progress.slot = choice.slot;
       progress.awaitingSlot = false;
@@ -101,7 +107,7 @@ export function arrangeMeeting(
   }
 
   const time = settled();
-  if (time && mentionsInvite(text)) {
+  if (time && (mentionsInvite(text) || sendsIt(text))) {
     progress.inviteSent = true;
     if (progress.confirmedTurnIndex === undefined) {
       if (!close.invite.needsAsk || asksReceipt(text)) {
@@ -115,15 +121,20 @@ export function arrangeMeeting(
       add(close.invite.confirm);
     }
   }
-  if (answered) add(answered.text);
+  const leaving = signsOff(text);
+  const answered = given?.unsure && parts.length > 0 ? null : given;
+  if (answered && !leaving) add(answered.text);
 
   const confirmed = progress.confirmedTurnIndex;
   const confirmedNow = confirmed === turn.base.index;
   const done = confirmed !== undefined && !confirmedNow && !answered && !moving;
   const explains = progress.purposeAsked === true && time;
   const wraps =
-    signsOff(text) || ((done || explains) && !isBareAck(text) && wordsOf(text).length >= 4);
-  if (wraps && !answered) {
+    leaving ||
+    (!answered &&
+      ((explains && !isBareAck(text) && wordsOf(text).length >= 4) ||
+        (done && THANKS.test(text) && wordsOf(text).length <= 14)));
+  if (wraps) {
     if (!time) return turn.speak(close.goodbye, { reason: "prospect_ended" });
     if (close.purpose && !progress.explained && !progress.purposeAsked) {
       progress.purposeAsked = true;

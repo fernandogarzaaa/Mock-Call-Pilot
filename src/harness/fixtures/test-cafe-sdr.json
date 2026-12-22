@@ -176,6 +176,7 @@
         "need": "required",
         "after": "pitch",
         "line": "We wash everything here, in the back.",
+        "goodAnswer": "the bakery keeps its own machine for small things, and the service only takes the greasy loads that keep the closers folding late.",
         "again": [
           "There's a machine behind the kitchen and it does the job.",
           "I still don't see why I'd send it out.",
@@ -209,6 +210,7 @@
         "need": "required",
         "after": "ask",
         "line": "We're moving to a bigger place in March.",
+        "goodAnswer": "the service moves with them to the new address, or pauses during the move, and nothing has to be installed.",
         "again": [
           "Half of this place is in boxes already.",
           "I'd rather not start anything until we've moved.",
@@ -233,6 +235,7 @@
         "label": "having no room for bins",
         "need": "if_easy",
         "line": "There's no spare corner back there for bins.",
+        "goodAnswer": "there are no bins, only a slim bag that hangs on a hook.",
         "again": [
           "You haven't seen how tight that hallway is.",
           "I trip over the flour sacks as it is.",
@@ -254,6 +257,7 @@
         "label": "the last service losing towels",
         "need": "if_easy",
         "line": "The last outfit we tried kept losing our towels.",
+        "goodAnswer": "every piece is tagged and counted both ways, and a missing one is replaced.",
         "again": [
           "We never did get those blue ones back.",
           "I counted forty out and thirty in.",
@@ -267,6 +271,7 @@
         "label": "soap smells near the bread",
         "need": "if_easy",
         "line": "Strong soap smells get into the bread.",
+        "goodAnswer": "the soap is unscented and everything is rinsed twice.",
         "again": [
           "A croissant should not smell like lavender.",
           "You can taste it, honestly.",
@@ -280,6 +285,7 @@
         "label": "signing up for a whole year",
         "need": "if_easy",
         "line": "I won't sign up for a whole year of anything.",
+        "goodAnswer": "it runs week by week and can stop at any time.",
         "again": [
           "The coffee people got me that way once.",
           "A year is a long time in a bakery.",
@@ -300,6 +306,7 @@
         "label": "vans blocking the street",
         "need": "if_easy",
         "line": "A van can't stop out front once we're open.",
+        "goodAnswer": "the driver comes through the alley well before opening.",
         "again": [
           "The neighbors complain about the milk truck already.",
           "It's a narrow street, that's all.",

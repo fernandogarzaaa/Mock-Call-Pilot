@@ -99,7 +99,10 @@ describe("not observed is not poor", () => {
 
   it("keeps both marks through the evidence timestamps and shows them to the reviewer", async () => {
     const { judge } = await play("cafe-no-invite");
-    const card = judge("good", { opening: ["Have you got a quick minute?"] });
+    const card = judge("good", {
+      opening: ["Have you got a quick minute?"],
+      concerns: ["Keep your washer for the small stuff"],
+    });
     if (!card) throw new Error("card");
     const stamped = attachEvidenceTimestamps(card, [
       { speaker: "candidate", text: "Morning. Have you got a quick minute?", startMs: 65_000 },
@@ -111,5 +114,67 @@ describe("not observed is not poor", () => {
     const page = String(await scoreCardView(stamped));
     expect(page).toContain("Heard at 1:05");
     expect(page).toContain("did not do it");
+  });
+
+  it("does not hold a quote the check threw out against the candidate", async () => {
+    const { def, judge } = await play("cafe-full");
+    const all = Object.fromEntries(
+      def.competencies.map((entry) => [entry.id, ["Any preference?"]]),
+    );
+    const card = judge("good", { ...all, concerns: ["not in the transcript"] });
+    expect(card?.competencies.find((entry) => entry.competencyId === "concerns")).toMatchObject({
+      notObserved: true,
+    });
+  });
+
+  it("keeps a quote that follows a negated clause", async () => {
+    const { def } = await play("cafe-full");
+    const turns = [
+      "We don't touch your washer, we only take the greasy loads off your hands.",
+      "we don't touch your washer we only take the greasy loads off your hands",
+    ];
+    for (const candidateText of turns) {
+      const card = parseScoreCard(
+        def,
+        [{ index: 1, clientMs: 0, candidateText, prospect: { lineId: null, text: "ok" } }],
+        {
+          competencies: def.competencies.map((competency) => ({
+            competencyId: competency.id,
+            level: "good",
+            evidence: ["we only take the greasy loads off your hands"],
+            rationale: "r",
+          })),
+        },
+      );
+      expect(card?.competencies[0]?.evidence, candidateText).toHaveLength(1);
+    }
+  });
+
+  it("gives no score and no advance to a call that stopped after the opener", async () => {
+    const def = set.definitions.get("test-cafe-sdr");
+    if (!def) throw new Error("fixture");
+    const lines = ["Hi, this is Priya with Fernwood Linen. We wash aprons.", "I have to go, bye."];
+    const { state } = await runCall(set, {
+      id: "early",
+      definition: def.id,
+      title: "",
+      lines,
+      expect: { end: null, raised: [] },
+    });
+    const card = parseScoreCard(
+      def,
+      state.turns,
+      {
+        competencies: def.competencies.map((competency) => ({
+          competencyId: competency.id,
+          level: "good",
+          evidence: competency.id === "opening" ? ["this is Priya with Fernwood Linen"] : [],
+          rationale: "r",
+        })),
+      },
+      callFacts(def, state.interview),
+    );
+    expect(card).toMatchObject({ status: "unavailable", overallScore: null, recommendation: null });
+    expect(card?.unavailableReason).toContain("ended too early");
   });
 });

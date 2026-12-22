@@ -1564,8 +1564,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     try {
       const raw: unknown = JSON.parse(typeof form.definition === "string" ? form.definition : "");
       if (typeof raw !== "object" || raw === null) return refuse(["that is not a definition"]);
-      const { id: _shown, ...body } = raw as Record<string, unknown>;
+      const { id: shown, ...body } = raw as Record<string, unknown>;
+      if (shown !== undefined && shown !== id) return refuse([`that definition is for ${shown}`]);
       definition = parseDefinition(id, body);
+      if (!id.startsWith(definition.client.slug)) {
+        return refuse([`${id} does not belong to client ${definition.client.slug}`]);
+      }
     } catch (error) {
       if (error instanceof ConfigError) return refuse(error.problems);
       if (error instanceof SyntaxError) return refuse(["that is not valid JSON"]);

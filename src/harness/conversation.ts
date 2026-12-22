@@ -16,6 +16,8 @@ import {
 import {
   agreesTo,
   asksPermission,
+  asksReceipt,
+  asksWhen,
   clauses,
   introduces,
   inventedFigure,
@@ -74,6 +76,11 @@ const UNKNOWN = [
   "I'm not sure about that one.",
 ];
 
+const HERE = ["Yeah, I'm here.", "Yep, still here.", "I can hear you."];
+const LINE_CHECK =
+  /^(?:(?:hello|hi|hey|sorry|okay|ok)[\s,.!?]*)*(?:[a-z]+[\s,]+)?(?:(?:are )?you (?:still )?there|(?:can|do) you (?:still )?hear me(?: (?:okay|ok|now|clearly|well))?|hello)[\s.?!]*$/i;
+const FINE = "Doing alright.";
+
 const NO_MEETING = ["Understood, no meeting.", "Okay. No meeting, then."];
 const GOODBYE = "Alright. Take care.";
 
@@ -90,7 +97,9 @@ const CONCERNS =
 const NUMBERS =
   /\d|\b(?:cents?|dollars?|percent|hundreds?|thousands?|millions?|billions?|dozens?)\b/i;
 const CLAIMS =
-  /\b(?:contract|signed|approved|we (?:pay|spend|mail|send|use|have been|already)|our (?:vendor|provider|contract|budget))\b/i;
+  /\b(?:contract|signed|approved|we (?:pay|spend|mail|send|use|have been|already)|our (?:vendor|provider|contract|budget)|(?:council|mayor|board|staff|guys|crew) (?:would|will|wants?|loves?)|I can (?:sign|approve|decide|authorize)|I(?:'m| am) (?:the|a|an) \w+)\b/i;
+const WON_OVER =
+  /\b(?:convinced|sold|i'?m in|count me in|sounds (?:really |pretty |actually )?(?:great|good|perfect|interesting|useful|helpful|nice|amazing)|(?:great|good) idea|love (?:that|this|it|to)|(?:would|could) (?:really )?help us|tell me more|you'?re right|we (?:need|could use) (?:that|this|it))\b/i;
 
 export function say(spoken: string[], lines: readonly string[]): string {
   const at = (line: string) => spoken.findLastIndex((text) => text.includes(line));
@@ -118,10 +127,18 @@ export interface Heard {
   ack: boolean;
   goodbye: boolean;
   smallTalk: boolean;
+  polite: boolean;
 }
 
+const withoutGreeting = (sentence: string): string[] => {
+  if (!isSmallTalk(sentence)) return [sentence];
+  const parts = sentence.split(/,\s*|(?=\bhow(?:'s| are| is)\b)/i).filter((part) => part.trim());
+  const rest = parts.filter((part) => !isSmallTalk(part)).join(", ");
+  return wordsOf(rest).length >= 4 ? [rest, ...parts.filter(isSmallTalk)] : [sentence];
+};
+
 export function hear(text: string): Heard {
-  const sentences = splitSentences(text);
+  const sentences = splitSentences(text).flatMap(withoutGreeting);
   const polite = sentences.filter((sentence) => isSmallTalk(sentence));
   const rest = sentences.filter((sentence) => !polite.includes(sentence));
   const refused = refusesMeeting(text);
@@ -142,6 +159,7 @@ export function hear(text: string): Heard {
     ack: isBareAck(text),
     goodbye: saysGoodbye(text),
     smallTalk: polite.length > 0 && rest.length === 0,
+    polite: polite.length > 0,
   };
 }
 
@@ -154,6 +172,8 @@ export class Turn {
   readonly spoken: string[];
   readonly progress: InterviewProgress;
   readonly #phrase: Phrase | null;
+  lead: string[] = [];
+  reaction: string | null = null;
 
   constructor(
     def: InterviewDefinition,
@@ -182,8 +202,9 @@ export class Turn {
     this.#phrase = phrase;
   }
 
-  speak(text: string, ending?: { reason: SessionState["endReason"]; confirmedBy?: number }) {
+  speak(line: string, ending?: { reason: SessionState["endReason"]; confirmedBy?: number }) {
     const { state, progress } = this;
+    const text = ending ? line : join(...this.lead, line);
     return {
       state: {
         ...state,
@@ -288,7 +309,8 @@ export class Turn {
   ): boolean {
     const { scenario, spoken } = this;
     if (wordsOf(text).length > limits.words) return false;
-    if (!limits.question && text.includes("?")) return false;
+    if ((!limits.question || scenario.close) && text.includes("?")) return false;
+    if (WON_OVER.test(text)) return false;
     if ((text.match(/\?/g) ?? []).length > 1) return false;
     if (!checkReply(scenario.profile, text, { canClose: false }).allowed) return false;
     if (asksToClose(text) || offersMaterial(text) || NUDGES_FOR_A_NEXT_STEP.test(text))
@@ -309,7 +331,32 @@ export class Turn {
     return names.every((name) => heard.includes(name.toLowerCase()));
   }
 
+  async judge(objection: Objection): Promise<boolean | null> {
+    if (!this.#phrase || !objection.goodAnswer) return null;
+    try {
+      const reply = await this.#phrase(
+        [
+          `VERDICT NEEDED. You raised this concern: "${objection.line}" Decide whether what the candidate just said answers it, as a busy, sceptical, fair person would.`,
+          `It is answered when they give a real reason or solution, in any wording, such as: ${objection.goodAnswer}`,
+          "It is not answered by a promise that it is worth it, by repeating the pitch, by asking for the meeting without dealing with the concern, by changing the subject, or by pressure or insults. Speech-to-text may have garbled words, so go by the meaning.",
+          "Set action to next_question if it is answered and follow_up if it is not.",
+          `text is one short reaction, at most ${ACK_WORDS} words, that shows you heard the specific thing they said. No question. You are not won over. Do not repeat the concern, raise another, agree to anything, or mention a meeting, a time, a price or a figure.`,
+        ].join(" "),
+      );
+      if (reply.action === "close") return null;
+      const text = reply.text.trim();
+      const limits = { words: ACK_WORDS, question: false, about: objection.topic };
+      const persona = this.scenario.config?.persona ?? [];
+      if (text !== "" && this.#keeps(text, persona, limits)) this.reaction = text;
+      return reply.action === "next_question";
+    } catch {
+      return null;
+    }
+  }
+
   async acknowledge(settled: Objection): Promise<string> {
+    if (this.reaction) return this.reaction;
+    if (settled.goodAnswer) return say(this.spoken, ACKS);
     const reply = await this.compose(
       `They just answered your concern about ${settled.label}. In one short sentence, show you heard the specific thing they said. You are neither convinced nor won over.`,
       { words: ACK_WORDS, question: false, about: settled.topic },
@@ -326,14 +373,19 @@ export class Turn {
   }
 }
 
-function addresses(turn: Turn, objection: Objection): boolean {
-  const { heard, scenario, progress } = turn;
+async function addresses(turn: Turn, objection: Objection, pushing: boolean): Promise<boolean> {
+  const { heard, scenario, progress, spoken } = turn;
   const ends = scenario.config?.materials?.ends?.topic === objection.topic;
   const told = heard.sentences.filter((sentence) => !heard.questions.includes(sentence));
   const said = told.filter((sentence) => !ends || !offersMaterial(sentence)).join(" ");
   const words = wordsOf(said).length;
-  if (heard.ack || words < 3) return false;
+  if (heard.ack || pushing) return false;
   if (objection.askAnswers && heard.ask) return true;
+  if (words < 3) return false;
+  const tries = objection.again.filter((line) => spoken.some((text) => text.includes(line))).length;
+  if (scenario.close && !objection.required && tries >= 2 && words >= 4) return true;
+  const verdict = await turn.judge(objection);
+  if (verdict !== null) return verdict;
   if (!objection.answers) {
     const statement = heard.sentences
       .flatMap((sentence) => (asksToClose(sentence) ? clauses(sentence) : sentence))
@@ -342,7 +394,8 @@ function addresses(turn: Turn, objection: Objection): boolean {
     return wordsOf(statement).length >= 5 && (!scenario.known || says(scenario.anchors, statement));
   }
   if (words >= 4 && says(objection.answers, said)) return true;
-  const tried = (progress.reaskedBankIds ?? []).includes(objection.topic);
+  const tried =
+    (progress.reaskedBankIds ?? []).includes(objection.topic) && (!scenario.close || tries >= 2);
   const argued = told.filter((sentence) => !offersMaterial(sentence)).join(" ");
   return (
     tried &&
@@ -404,7 +457,7 @@ function noteCovered(turn: Turn): void {
   }
 }
 
-type Answer = { text: string; from: Objection | null };
+type Answer = { text: string; from: Objection | null; unsure?: true };
 
 const DISCLAIMER = /\bnot (?:asking|talking|calling|here) (?:about|to talk about)\b/i;
 const withoutDisclaimers = (text: string): string =>
@@ -429,17 +482,24 @@ function topicLine(turn: Turn, topic: Objection): string {
 }
 
 async function answer(turn: Turn): Promise<Answer | null> {
-  const { heard, scenario } = turn;
+  const { heard, scenario, progress } = turn;
   if (heard.questions.length === 0) return null;
+  const concerned = heard.questions.some((question) => CONCERNS.test(question));
+  if (progress.agreed && !concerned && (asksWhen(heard.text) || asksReceipt(heard.text))) {
+    return null;
+  }
   const asked = heard.questions.map(withoutDisclaimers).join(" ");
   const facts = inOrder(scenario.facts, asked)
     .slice(0, 2)
     .map((fact) => turn.bankLine(fact));
   const topic = facts.length > 1 ? undefined : inOrder(scenario.objections, asked)[0];
-  if (topic && !(facts.length > 0 && turn.open)) {
+  if (topic && !progress.agreed && !(facts.length > 0 && turn.open)) {
     return { text: join(...facts, topicLine(turn, topic)), from: topic };
   }
   if (facts.length > 0) return { text: facts.join(" "), from: null };
+  if (CONCERNS.test(asked) && progress.agreed) {
+    return { text: scenario.config?.noQuestions ?? "No, I think that's it.", from: null };
+  }
   if (CONCERNS.test(asked)) {
     if (turn.open) return { text: turn.restate(turn.open), from: turn.open };
     const raised = turn.progress.raisedBankIds ?? [];
@@ -447,15 +507,20 @@ async function answer(turn: Turn): Promise<Answer | null> {
     if (next) return { text: turn.voice(next), from: next };
   }
   const told = wordsOf(heard.statements).length >= 5;
-  if (told) return null;
-  if (scenario.product && !says(scenario.anchors, asked) && wordsOf(asked).length >= 5) {
+  if (told && !progress.agreed) return null;
+  if (
+    !progress.agreed &&
+    scenario.product &&
+    !says(scenario.anchors, asked) &&
+    wordsOf(asked).length >= 5
+  ) {
     return { text: say(turn.spoken, scenario.config?.offProduct ?? OFF_TOPIC_LINES), from: null };
   }
   const reply = await turn.compose(
     "They asked something you have no fact for. Answer the way a busy real person would: noncommittal and vague.",
     { words: 20, question: true },
   );
-  return { text: reply ?? say(turn.spoken, UNKNOWN), from: null };
+  return { text: reply ?? say(turn.spoken, UNKNOWN), from: null, unsure: true };
 }
 
 function challenge(turn: Turn, lines: readonly string[]): MockStep {
@@ -485,6 +550,12 @@ export async function mockTurn(
   const { scenario, progress, heard, spoken } = turn;
   const config = scenario.config;
 
+  if (config?.pickup && !progress.introduced) {
+    const kind = nameCheck(candidateText, def.interviewer.name);
+    if (kind) return turn.speak(config.pickup[kind]);
+  }
+  if (LINE_CHECK.test(candidateText.trim())) return turn.speak(say(spoken, HERE));
+
   const repair = repairAnswer(candidateText, config?.simulation);
   if (repair) {
     const last = spoken[spoken.length - 1] ?? def.opening;
@@ -495,12 +566,12 @@ export async function mockTurn(
 
   if (progress.confirmPending) return confirmLegacy(turn);
 
-  if (config?.pickup && !progress.introduced) {
-    const kind = nameCheck(candidateText);
-    if (kind) return turn.speak(config.pickup[kind]);
-  }
+  const pushing = Boolean(
+    config?.pushy && !progress.agreed && says(turnMatcher(config.pushy.keywords), candidateText),
+  );
+  if (!pushing && !heard.ack) progress.pushyTurns = 0;
 
-  if (config?.pushy && says(turnMatcher(config.pushy.keywords), candidateText)) {
+  if (config?.pushy && pushing) {
     progress.pushyTurns = (progress.pushyTurns ?? 0) + 1;
     if (progress.pushyTurns >= config.pushy.limit) {
       return turn.speak(config.pushy.line, { reason: "prospect_ended" });
@@ -511,6 +582,14 @@ export async function mockTurn(
   if (drift && !(progress.agreed && heard.goodbye)) return challenge(turn, drift.lines);
 
   if (scenario.purpose && says(scenario.purpose, candidateText)) progress.explained = true;
+  if (heard.polite && !heard.smallTalk && !spoken.some((line) => line.includes(FINE))) {
+    turn.lead.push(FINE);
+  }
+  const warm = scenario.warm.find(
+    (entry) =>
+      says(entry.match, candidateText) && !spoken.some((text) => text.includes(entry.line)),
+  );
+  if (warm) turn.lead.push(warm.line);
   if (progress.agreed) return arrangeMeeting(turn, false, await answer(turn));
 
   if (heard.smallTalk) {
@@ -539,6 +618,8 @@ export async function mockTurn(
     return turn.speak(scenario.close?.goodbye ?? GOODBYE, { reason: "prospect_ended" });
   }
   if (progress.sendOver && !heard.ask) {
+    const last = await answer(turn);
+    if (last) return turn.speak(last.text);
     return turn.speak(scenario.close?.goodbye ?? GOODBYE, { reason: "prospect_ended" });
   }
   progress.sendOver = false;
@@ -572,7 +653,8 @@ export async function mockTurn(
   }
 
   noteCovered(turn);
-  const settled = open && addresses(turn, open) ? open : undefined;
+  const settled = open && (await addresses(turn, open, pushing)) ? open : undefined;
+  const heardAs = settled ? null : turn.reaction;
   if (settled) turn.settle(settled);
   if (heard.ask) progress.asked = true;
 
@@ -614,7 +696,7 @@ export async function mockTurn(
   if (heard.ask || progress.awaitingSlot) {
     if (answered?.from) return turn.speak(answered.text);
     const still = turn.open;
-    if (still) return turn.speak(join(answered?.text, turn.restate(still)));
+    if (still) return turn.speak(join(answered?.text ?? heardAs, turn.restate(still)));
     const due = nextUp(turn);
     if (due) return raise(due);
     if (heard.ask || scenario.close || spokenSlots(candidateText, true).length > 0 || heard.ack) {
@@ -634,6 +716,7 @@ export async function mockTurn(
   const timed = spokenSlots(candidateText).some((slot) => slot.day && slot.time);
   if (
     config &&
+    !heardAs &&
     words >= 6 &&
     !anchored &&
     !timed &&
@@ -646,7 +729,7 @@ export async function mockTurn(
     if (heard.ack && progress.reaskedBankIds?.includes(still.topic)) {
       return turn.speak(say(spoken, LISTEN));
     }
-    return turn.speak(turn.restate(still));
+    return turn.speak(join(heardAs, turn.restate(still)));
   }
 
   if (

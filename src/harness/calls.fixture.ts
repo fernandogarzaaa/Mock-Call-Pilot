@@ -57,7 +57,12 @@ export async function runCall({ definitions }: CallSet, call: SimulatedCall): Pr
   if (!def) throw new Error(`no definition ${call.definition}`);
   const { drifting } = call;
   const model: Interviewer = drifting
-    ? { next: async () => ({ text: drifting, action: "follow_up" }) }
+    ? {
+        next: async ({ grounding = "" }) => ({
+          text: drifting,
+          action: grounding.startsWith("VERDICT") ? "next_question" : "follow_up",
+        }),
+      }
     : new FakeInterviewer();
   let state = freshInterviewState(def, call.id, "Ada", new Date("2026-12-01T15:30:00Z"));
   const prospect = [state.turns[0]?.prospect.text ?? ""];

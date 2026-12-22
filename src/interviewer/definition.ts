@@ -78,6 +78,7 @@ export interface HarnessObjection {
   need?: "required" | "if_easy";
   after?: "intro" | "pitch" | "ask";
   answeredBy?: string[];
+  goodAnswer?: string;
   askAnswers?: boolean;
   yields?: HarnessReply;
   resists?: HarnessReply;
@@ -101,6 +102,7 @@ export interface HarnessClose {
   agree: string;
   askTimes: string[];
   times?: { day: string; time: string }[];
+  zone?: string;
   pick: string;
   otherTime: string[];
   invite: { confirm: string; needsAsk: boolean; noted: string };
@@ -127,6 +129,8 @@ export interface HarnessConfig {
   materials?: { lines: string[]; ends?: { topic: string; line: string } };
   figures?: { approved: string[]; lines: string[] };
   pushy?: HarnessReply & { limit: number };
+  warm?: HarnessReply[];
+  noQuestions?: string;
   silence?: string[];
   simulation?: string;
   persona?: string[];
@@ -215,6 +219,7 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
             need: z.enum(["required", "if_easy"]).optional(),
             after: z.enum(["intro", "pitch", "ask"]).optional(),
             answeredBy: keywords.optional(),
+            goodAnswer: text.max(500).optional(),
             askAnswers: z.boolean().optional(),
             yields: reply.optional(),
             resists: reply.optional(),
@@ -254,6 +259,8 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
       pushy: z
         .strictObject({ keywords, line: spokenLine, limit: z.number().int().min(1).max(10) })
         .optional(),
+      warm: z.array(reply).optional(),
+      noQuestions: spokenLine.optional(),
       silence: spokenLines.optional(),
       simulation: spokenLine.optional(),
       persona: spokenLines.optional(),
@@ -265,6 +272,7 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
             .array(z.strictObject({ day: text.max(40), time: text.max(20) }))
             .min(1)
             .optional(),
+          zone: text.max(20).optional(),
           pick: spokenLine,
           otherTime: z.array(spokenLine),
           invite: z.strictObject({ confirm: spokenLine, needsAsk: z.boolean(), noted: spokenLine }),

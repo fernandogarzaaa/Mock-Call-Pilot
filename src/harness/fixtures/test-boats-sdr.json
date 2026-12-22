@@ -183,6 +183,7 @@
         "need": "required",
         "after": "intro",
         "line": "I've got a tour group in life vests here. Short version?",
+        "goodAnswer": "they give a one-line reason for the call about lost or doubled bookings, or ask for a minute only.",
         "again": [
           "The tide won't hold for me.",
           "They're walking to the water without me.",
@@ -214,6 +215,7 @@
         "need": "required",
         "after": "pitch",
         "line": "My daughter built us a spreadsheet for that.",
+        "goodAnswer": "the spreadsheet stays and the booking page fills it in, or it covers what a sheet cannot, like two people booking the same boat at once.",
         "again": [
           "It has got us through six summers.",
           "Everybody here can read that sheet.",
@@ -253,6 +255,7 @@
         "after": "ask",
         "askAnswers": true,
         "line": "Got a video I could watch tonight instead?",
+        "goodAnswer": "they come back to the walk through because it uses his own dates and boats, which a video cannot.",
         "again": [
           "I learn more from watching than from talking.",
           "Make it a clip and I'll play it at supper.",
@@ -276,6 +279,7 @@
         "need": "required",
         "after": "ask",
         "line": "We shut for the winter next week. Try me in spring.",
+        "goodAnswer": "the quiet months are when summer guests start booking and when there is time to set it up.",
         "again": [
           "There's nobody on the water until April.",
           "Winter is for patching hulls.",
@@ -344,6 +348,21 @@
         "again": ["Still Theo."]
       }
     ],
+    "warm": [
+      {
+        "keywords": ["otter"],
+        "line": "Ha, that otter follows every tour."
+      },
+      {
+        "keywords": ["tenth season", "ten seasons"],
+        "line": "Tenth season, and my back knows it."
+      },
+      {
+        "keywords": ["beach cleanup", "cleaned up the beach"],
+        "line": "Forty bags of rope, that day."
+      }
+    ],
+    "noQuestions": "Nope, nothing from me.",
     "drift": [
       {
         "id": "phones",
@@ -465,6 +484,7 @@
         "Depends on the tide. When were you thinking?",
         "Give me a day and I will check the tide table."
       ],
+      "zone": "Pacific",
       "times": [
         {
           "day": "Wednesday, December 9",

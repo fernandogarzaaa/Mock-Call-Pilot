@@ -5,11 +5,14 @@ import { says } from "./match.ts";
 import { type Objection, scenarioFor } from "./scenario.ts";
 
 const CLOSE_ASK =
-  /\b(?:book|schedule|set (?:it |this |that |something )?up|lock (?:it |that )?in|pencil|arrange|grab|hop on|jump on)\b[^.?!]{0,45}\b(?:call|appointment|assessment|analysis|demo|session|slot|time|you in|(?:mon|tues|wednes|thurs|fri)day|tomorrow)\b|\b(?:20|twenty|15|fifteen|30|thirty)[- ]minutes?\b|\b(?:calendar|invite|appointment)\b|\bsign (?:you )?up\b|\bget started\b|(?<!\b(?:council|board|staff|committee|town|monthly|next) )\bmeeting\b|\bmeet\b(?!\s+(?:the|all|every|any|your|our|their|those|these|each|federal|state|industry)\b)|\b(?:how about|what about|are you (?:free|available|open)|does|would|works? for you)\b[^.?!]{0,30}\b(?:(?:mon|tues|wednes|thurs|fri)day|tomorrow)\b|\b(?:cost[- ]savings|liability|profit) (?:analysis|assessment)\b/i;
+  /\b(?:book|schedule|set (?:it |this |that |something )?up|lock (?:it |that )?in|pencil|arrange|grab|hop on|jump on)\b[^.?!]{0,45}\b(?:call|appointment|assessment|analysis|demo|session|slot|time|you in|(?:mon|tues|wednes|thurs|fri)day|tomorrow)\b|\b(?:20|twenty|15|fifteen|30|thirty)[- ]minutes?\b|\b(?:calendar|invite|appointment)\b|\bwould you be (?:open|okay|ok|opposed|willing|up|good) (?:to|with|for) (?:it|that|this)\b|\bsign (?:you )?up\b|\bget started\b|(?<!\b(?:council|board|staff|committee|town|monthly|next) )\bmeeting\b|\bmeet\b(?!\s+(?:the|all|every|any|your|our|their|those|these|each|federal|state|industry)\b)|\b(?:how about|what about|are you (?:free|available|open)|does|would|works? for you)\b[^.?!]{0,30}\b(?:(?:mon|tues|wednes|thurs|fri)day|tomorrow)\b|\b(?:cost[- ]savings|liability|profit) (?:analysis|assessment)\b/i;
 
 export const UNHEARD_LINE = "Sorry, I didn't catch that. Could you say that again?";
 export const REPEAT_LAST = "__REPEAT_LAST__";
 const PRACTICE_LINE = "This is a practice simulation. Let's keep going.";
+
+const ASKS_IF_AI =
+  /\b(?:are|am|is|you'?re)\b[^.?!]{0,30}\b(?:a\.?i\.?|robot|bot|chatbot|machine|computer|human|real person|artificial intelligence)(?![\w'])|\bare you (?:for )?real\b/;
 
 export function repairAnswer(text: string, practiceLine = PRACTICE_LINE): string | null {
   const t = text.trim().toLowerCase();
@@ -29,9 +32,7 @@ export function repairAnswer(text: string, practiceLine = PRACTICE_LINE): string
   ) {
     return REPEAT_LAST;
   }
-  if (
-    /\b(are you (an? )?(ai|robot|bot|human|real person)|you'?re (an? )?(ai|robot|bot))\b/.test(t)
-  ) {
+  if (ASKS_IF_AI.test(t)) {
     return practiceLine;
   }
   if (

@@ -23,6 +23,7 @@ export interface Objection {
   mentions: Matcher;
   answers: Matcher | null;
   askAnswers: boolean;
+  goodAnswer: string | null;
   yields: Reply | null;
   resists: Reply | null;
 }
@@ -54,6 +55,7 @@ export interface Scenario {
   config: HarnessConfig | null;
   close: HarnessClose | null;
   purpose: Matcher | null;
+  warm: Reply[];
 }
 
 export const OFF_TOPIC_LINES = [
@@ -87,6 +89,7 @@ function objectionFrom(given: HarnessObjection): Objection {
     mentions: matcher(given.keywords),
     answers: given.answeredBy ? matcher([...given.answeredBy]) : null,
     askAnswers: given.askAnswers ?? false,
+    goodAnswer: given.goodAnswer ?? null,
     yields: reply(given.yields),
     resists: reply(given.resists),
   };
@@ -142,6 +145,10 @@ function fromConfig(def: InterviewDefinition, config: HarnessConfig): Scenario {
     config,
     close: config.close ?? null,
     purpose: config.close?.purpose ? matcher(config.close.purpose.keywords) : null,
+    warm: (config.warm ?? []).map((given) => ({
+      match: matcher(given.keywords),
+      line: given.line,
+    })),
   };
 }
 
@@ -180,6 +187,7 @@ function fromQuestions(def: InterviewDefinition): Scenario {
     config: null,
     close: null,
     purpose: null,
+    warm: [],
   };
 }
 

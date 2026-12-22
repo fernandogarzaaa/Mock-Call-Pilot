@@ -4,6 +4,7 @@ import { type InterviewDefinition, parseDefinition } from "../interviewer/defini
 import type { Interviewer } from "../interviewer/engine.ts";
 import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
 import type { SessionState, TurnInput } from "../types/index.ts";
+import { loadCalls, SYNTHETIC_CALLS } from "./calls.fixture.ts";
 import { lintDefinition, unraisedRequired } from "./router.ts";
 import { scenarioFor } from "./scenario.ts";
 import { townDefinition } from "./town.fixture.ts";
@@ -597,5 +598,53 @@ describe("ordinary ways a candidate talks", () => {
     const { state } = await talk(town, facing(id), [line]);
     expect(state.interview?.handledBankIds).toContain(id);
     expect(state.interview?.openBankIds).toEqual([]);
+  });
+});
+
+describe("the model judges an answer, the server keeps the script", () => {
+  const { definitions, calls } = loadCalls(SYNTHETIC_CALLS);
+  const cafe = definitions.get("test-cafe-sdr");
+  const lines = calls.find((call) => call.id === "cafe-full")?.lines ?? [];
+  if (!cafe) throw new Error("fixture");
+  const judged = (
+    action: "follow_up" | "next_question",
+    text = "Okay, only the heavy stuff, I see.",
+  ) =>
+    talk(
+      cafe,
+      freshInterviewState(cafe, "s", "Ada", NOW),
+      [
+        ...lines.slice(0, 2),
+        "Your people would be out the door when the shop shuts, every single day.",
+      ],
+      saying(text, action),
+    );
+
+  it("takes a good answer in words no keyword list has", async () => {
+    const { state, last } = await judged("next_question");
+    expect(state.interview?.handledBankIds).toEqual(["own-washer"]);
+    expect(last).not.toContain("machine");
+  });
+
+  it("stays on the concern when the model says it was dodged, and says it heard", async () => {
+    const { state, last } = await judged("follow_up");
+    expect(state.interview?.handledBankIds).toEqual([]);
+    expect(last).toBe(
+      "Okay, only the heavy stuff, I see. There's a machine behind the kitchen and it does the job.",
+    );
+  });
+
+  it.each([
+    "You've convinced me.",
+    "I'm sold.",
+    "That actually sounds great, I'm in.",
+    "I'm the owner, I can sign for it.",
+    "The staff would love that.",
+    "Is it free?",
+    "We pay 80 dollars a week for soap now.",
+  ])("never lets the model say: %s", async (text) => {
+    const { last } = await judged("follow_up", text);
+    expect(last).not.toContain(text);
+    expect(last).toContain("There's a machine behind the kitchen and it does the job.");
   });
 });
