@@ -1151,6 +1151,10 @@ function speakLine(text, token, turnIndex) {
         if (attempt === 2) throw new Error("network");
         await sleep(500 * (attempt + 1));
       }
+      if (response?.status >= 500 && attempt < 2) {
+        response = undefined;
+        await sleep(500 * (attempt + 1));
+      }
     }
     if (!response.ok) {
       const body = await response.json().catch(() => null);
