@@ -548,8 +548,9 @@ describe("voice harness core", () => {
       "./call-core.js"
     );
     const vad = createEndpointer({ silenceMs: 200, minSpeechMs: 100 });
-    expect(vad.feed(-30, 0)).toBe("speech_start");
-    vad.feed(-30, 200);
+    vad.feed(-30, 0);
+    vad.feed(-30, 100);
+    expect(vad.feed(-30, 200)).toBe("speech_start");
     vad.feed(-70, 300);
     expect(vad.feed(-70, 500)).toBe("speech_end");
     const vad2 = createEndpointer();
@@ -570,5 +571,25 @@ describe("voice harness core", () => {
     expect(
       harnessCompletion({ finalLinePlayed: true, candidateConfirmed: false, manifest }).complete,
     ).toBe(false);
+  });
+});
+
+describe("silence does not auto-start turns", async () => {
+  const { createEndpointer } = await import("./call-core.js");
+  it("brief noise and echo tail never start speech", () => {
+    const endpointer = createEndpointer();
+    expect(endpointer.feed(-30, 0)).toBeNull();
+    expect(endpointer.feed(-60, 100)).toBeNull();
+    expect(endpointer.feed(-60, 2000)).toBeNull();
+  });
+  it("sustained candidate speech starts, long pause ends once", () => {
+    const endpointer = createEndpointer();
+    endpointer.feed(-30, 0);
+    endpointer.feed(-30, 100);
+    expect(endpointer.feed(-30, 200)).toBe("speech_start");
+    endpointer.feed(-30, 400);
+    expect(endpointer.feed(-60, 1000)).toBeNull();
+    expect(endpointer.feed(-60, 2000)).toBe("speech_end");
+    expect(endpointer.feed(-60, 5000)).toBeNull();
   });
 });

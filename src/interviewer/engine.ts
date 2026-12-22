@@ -214,6 +214,35 @@ export async function interviewTurnStep(
   turnBase.candidateText = input.text;
 
   if (def.mode === "mock-call" && harness) {
+    // Echo guard: prospect audio picked up by the mic and transcribed back
+    // must not advance topics. Silence and echo wait for the candidate.
+    const lastProspect = [...state.turns].reverse().find((turn) => turn.prospect?.text)
+      ?.prospect?.text;
+    if (lastProspect) {
+      const words = (value: string) =>
+        new Set(
+          value
+            .toLowerCase()
+            .replace(/[^a-z0-9 ]/g, " ")
+            .split(/\s+/)
+            .filter((w) => w.length > 2),
+        );
+      const candidateWords = words(input.text);
+      const prospectWords = words(lastProspect);
+      const overlap = [...candidateWords].filter((w) => prospectWords.has(w)).length;
+      if (candidateWords.size >= 3 && overlap / candidateWords.size >= 0.6) {
+        const text = "Sorry, I didn't catch that. Could you say that again?";
+        const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text } };
+        return {
+          state: { ...state, turns: [...state.turns, turn], interview: { ...progress } },
+          displayText: text,
+          ended: false,
+        };
+      }
+    }
+  }
+
+  if (def.mode === "mock-call" && harness) {
     return dynamicMockTurn(def, state, progress, turnBase, input.text, interviewer);
   }
 

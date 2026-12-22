@@ -377,7 +377,7 @@ export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
 /** Voice harness: energy VAD endpointer. Pure state machine fed peak dB samples.
  *  Speech start while prospect speaks is barge-in. Silence after speech is endpoint.
  *  Push-to-talk remains the fallback when harness is off or VAD never fires. */
-export function createEndpointer({ thresholdDb = -45, silenceMs = 450, minSpeechMs = 240 } = {}) {
+export function createEndpointer({ thresholdDb = -38, silenceMs = 900, minSpeechMs = 400 } = {}) {
   let inSpeech = false;
   let bargeMs = 0;
   let speechMs = 0;
@@ -403,12 +403,17 @@ export function createEndpointer({ thresholdDb = -45, silenceMs = 450, minSpeech
         return null;
       }
       if (db >= thresholdDb) {
-        const started = !inSpeech;
-        inSpeech = true;
+        // Sustained speech only. A click, echo tail, or room noise must not
+        // auto-start a turn. Prospect waits for the candidate.
         speechMs += dt;
         silenceMsRun = 0;
-        return started ? "speech_start" : null;
+        if (!inSpeech && speechMs >= 300) {
+          inSpeech = true;
+          return "speech_start";
+        }
+        return null;
       }
+      if (!inSpeech) speechMs = 0;
       if (inSpeech) {
         silenceMsRun += dt;
         const adaptiveSilence = speechMs > 4000 ? silenceMs + 250 : silenceMs;
