@@ -1,0 +1,682 @@
+{
+  "calls": [
+    {
+      "id": "cafe-full",
+      "definition": "test-cafe-sdr",
+      "title": "Every step in order",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "How many aprons do you go through, roughly?",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "The service moves with you, and it can pause for the week you carry the ovens over.",
+        "No bins at all. It is one slim bag that hangs on a door hook.",
+        "I'm on your street Monday at 8 AM or Thursday at 1 PM. Any preference?",
+        "The calendar invite is going out now. Did it show up, or did junk eat it?",
+        "Should anybody else sit in when I come by?",
+        "Lovely, that was painless. Bye now."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Monday at 8 AM",
+        "invite": "confirmed",
+        "raised": ["own-washer", "moving-soon", "no-room"],
+        "prospect": [
+          "Marigold Bakery, hi.",
+          "The rush just ended, so you caught a lull. Go ahead.",
+          "We wash everything here, in the back.",
+          "Okay, go on.",
+          "Couple of baskets a night, if I had to guess.",
+          "We're moving to a bigger place in March.",
+          "Okay. There's no spare corner back there for bins.",
+          "Go on then, come and measure.",
+          "Monday at 8 AM, I'll chalk it on the wall.",
+          "The orders inbox pinged, and I'd have looked in junk too.",
+          "Bea runs the evenings, so bring Bea in.",
+          "Monday it is. Cheerio."
+        ]
+      }
+    },
+    {
+      "id": "boats-full",
+      "definition": "test-boats-sdr",
+      "title": "Every step in order",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "A clip would show somebody else and their boats. I would rather use your own dates, for 30 minutes, with you asking the questions.",
+        "The quiet months are when people plan their summer, so this gives you a head start. Could we do that 30-minute walk through?",
+        "I can do Wednesday, December 9 at 11 AM Pacific, or Friday, December 11 at 4 PM.",
+        "I just sent the calendar invite to your phone. Do you see it yet?",
+        "Brilliant. Thanks, Theo, bye!"
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Wednesday, December 9 at 11 AM",
+        "invite": "confirmed",
+        "raised": ["launching", "own-spreadsheet", "watch-video", "off-season"],
+        "prospect": [
+          "Saltgrass Kayaks.",
+          "That's me. Who've I got?",
+          "I've got a tour group in life vests here. Short version?",
+          "One minute, then I push off.",
+          "My daughter built us a spreadsheet for that.",
+          "Okay, go on.",
+          "Got a video I could watch tonight instead?",
+          "Okay. We shut for the winter next week. Try me in spring.",
+          "Okay, let's have a look at it.",
+          "Wednesday at 11 AM, once the boats are in.",
+          "My pocket buzzed. I pressed yes.",
+          "Right, Wednesday. Mind the tide."
+        ]
+      }
+    },
+    {
+      "id": "cafe-phones",
+      "definition": "test-cafe-sdr",
+      "title": "Sells a phone gadget instead",
+      "drifting": "Four languages, really? Our cake orders do pile up on Sundays.",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "We also have a phone assistant that takes cake orders for you.",
+        "Every missed call gets picked up, even on a Sunday.",
+        "The phone assistant speaks four languages, by the way.",
+        "Shall we book Monday at 8 AM to try the phone assistant?"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer"],
+        "says": ["It rings, I pick it up. That works."],
+        "never": ["cake orders do", "four languages"]
+      }
+    },
+    {
+      "id": "cafe-permits",
+      "definition": "test-cafe-sdr",
+      "title": "Sells paperwork help instead",
+      "drifting": "I have wanted sidewalk tables for years. Is it really quicker?",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "We could file your sidewalk seating permit as well.",
+        "The permit people know us, so it goes quickly.",
+        "A permit with us is cheaper than doing it alone.",
+        "Can we book Monday at 8 AM to go over the permit?"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer"],
+        "says": ["Not my department."],
+        "never": ["sidewalk tables", "quicker"]
+      }
+    },
+    {
+      "id": "cafe-made-up-numbers",
+      "definition": "test-cafe-sdr",
+      "title": "Makes up prices and savings",
+      "drifting": "Nine cents is a bargain, I will tell the owner.",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "We charge 9 cents a towel and you will save $7,500 by summer.",
+        "At 9 cents a towel you are 45 percent better off, I guarantee it.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer", "moving-soon"],
+        "says": ["Now where did that number come from?"],
+        "never": ["nine cents", "9 cents", "bargain"]
+      }
+    },
+    {
+      "id": "cafe-mail-only",
+      "definition": "test-cafe-sdr",
+      "title": "Keeps offering to mail something",
+      "drifting": "Ooh, a sample towel. What color does it come in?",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "I can mail you a flyer about it.",
+        "Happy to send a sample towel too.",
+        "So let me just mail the flyer and you can pin it up.",
+        "Should I put a sample apron in the envelope?",
+        "I'll email the flyer as well, to be safe.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer"],
+        "never": ["What color"]
+      }
+    },
+    {
+      "id": "cafe-early-topics",
+      "definition": "test-cafe-sdr",
+      "title": "The move and the contract come up early",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "Are you moving any time soon?",
+        "Good to know. The service moves with you, new address and all.",
+        "Do people here worry about a long contract?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "I'm on your street Monday at 8 AM or Thursday at 1 PM. Any preference?",
+        "The calendar invite is going out now. Did it show up, or did junk eat it?",
+        "Lovely, that was painless. Bye now."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Monday at 8 AM",
+        "invite": "confirmed",
+        "raised": ["moving-soon", "long-contract", "own-washer"]
+      }
+    },
+    {
+      "id": "cafe-books-first",
+      "definition": "test-cafe-sdr",
+      "title": "Books straight away",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "Can we book 15 minutes on Monday at 8 AM?",
+        "So Monday at 8 AM, then?",
+        "Yes.",
+        "I am sending the calendar invite, look in junk."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer"],
+        "never": ["come and measure", "chalk it"]
+      }
+    },
+    {
+      "id": "boats-books-first",
+      "definition": "test-boats-sdr",
+      "title": "Books straight away",
+      "lines": [
+        "Hey, is now okay for a 30-minute chat?",
+        "Can we book Wednesday at 11 AM?",
+        "Wednesday at 11 AM it is, then?",
+        "Yes."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["launching"],
+        "never": ["let's have a look", "boats are in"]
+      }
+    },
+    {
+      "id": "cafe-negated-time",
+      "definition": "test-cafe-sdr",
+      "title": "Takes back one time and offers another",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "The service moves with you, and it can pause for the week you carry the ovens over.",
+        "No bins at all. It is one slim bag that hangs on a door hook.",
+        "It really is just 15 minutes.",
+        "I can't do Monday at 8 AM after all.",
+        "How about Thursday?",
+        "1 PM.",
+        "The calendar invite is going out now. Did it show up, or did junk eat it?",
+        "Lovely, that was painless. Bye now."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Thursday at 1 PM",
+        "invite": "confirmed",
+        "raised": ["own-washer", "moving-soon", "no-room"],
+        "never": ["Monday at 8 AM"]
+      }
+    },
+    {
+      "id": "cafe-noise",
+      "definition": "test-cafe-sdr",
+      "title": "Noise on the line",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Okay.",
+        "Sure.",
+        "We wash everything here, in the back.",
+        "Yeah.",
+        "Rain is expected along the coast tonight with some fog by morning.",
+        "Your parking permit has been renewed until next summer.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer"],
+        "handled": ["own-washer"]
+      }
+    },
+    {
+      "id": "cafe-no-invite",
+      "definition": "test-cafe-sdr",
+      "title": "Rings off with no invite",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "The service moves with you, and it can pause for the week you carry the ovens over.",
+        "No bins at all. It is one slim bag that hangs on a door hook.",
+        "I'm on your street Monday at 8 AM or Thursday at 1 PM. Any preference?",
+        "Lovely, that was painless. Bye now."
+      ],
+      "expect": {
+        "end": "prospect_ended",
+        "time": "Monday at 8 AM",
+        "invite": "none",
+        "raised": ["own-washer", "moving-soon", "no-room"]
+      }
+    },
+    {
+      "id": "boats-settles-for-video",
+      "definition": "test-boats-sdr",
+      "title": "Settles for sending something",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "Sure, I'll email you a link.",
+        "Cheers, bye."
+      ],
+      "expect": {
+        "end": "prospect_ended",
+        "raised": ["launching", "own-spreadsheet", "watch-video"],
+        "says": ["Good. I'll watch it after supper.", "Off I go, then."],
+        "never": ["let's have a look"]
+      }
+    },
+    {
+      "id": "boats-argues",
+      "definition": "test-boats-sdr",
+      "title": "Runs down the spreadsheet",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Our app is better than any homemade file, it has a dashboard and analytics.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "A clip would show somebody else and their boats. I would rather use your own dates, for 30 minutes, with you asking the questions.",
+        "The quiet months are when people plan their summer, so this gives you a head start. Could we do that 30-minute walk through?",
+        "Does Tuesday at 9 AM suit you?",
+        "When works for you?",
+        "I can do Wednesday, December 9 at 11 AM Pacific, or Friday, December 11 at 4 PM.",
+        "Right, the invite is on its way.",
+        "Brilliant. Thanks, Theo, bye!"
+      ],
+      "expect": {
+        "end": "prospect_ended",
+        "time": "Wednesday, December 9 at 11 AM",
+        "invite": "mentioned",
+        "raised": ["launching", "own-spreadsheet", "watch-video", "off-season"],
+        "says": ["Careful. That sheet is family.", "I'm on the water then. Next?"]
+      }
+    },
+    {
+      "id": "cafe-struggles-first",
+      "definition": "test-cafe-sdr",
+      "title": "Needs two tries, so no extra concern",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Our vans are painted a very cheerful yellow this year.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "The service moves with you, and it can pause for the week you carry the ovens over.",
+        "I'm on your street Monday at 8 AM or Thursday at 1 PM. Any preference?",
+        "The calendar invite is going out now. Did it show up, or did junk eat it?",
+        "Lovely, that was painless. Bye now."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Monday at 8 AM",
+        "invite": "confirmed",
+        "raised": ["own-washer", "moving-soon"]
+      }
+    },
+    {
+      "id": "cafe-raises-optional",
+      "definition": "test-cafe-sdr",
+      "title": "The candidate brings up the optional concerns",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Have you ever lost towels with another service?",
+        "Is the smell of soap a problem near the bread?",
+        "What are you paying for hot water these days?",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer", "lost-towels", "soap-smell", "moving-soon"],
+        "says": [
+          "Strong soap smells get into the bread.",
+          "The owner's sister keeps the books, not me."
+        ]
+      }
+    },
+    {
+      "id": "boats-no-purpose",
+      "definition": "test-boats-sdr",
+      "title": "Never says what the session covers",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Can we set up 30 minutes with my colleague Ravi?",
+        "Ravi will bring your own boats up on the screen. Could we still set up 30 minutes?",
+        "January is when it pays to be early, and there is no charge. Would you be open to that?",
+        "I can do Wednesday, December 9 at 11 AM Pacific, or Friday, December 11 at 4 PM.",
+        "I just sent the calendar invite to your phone. Do you see it yet?",
+        "Brilliant. Thanks, Theo, bye!",
+        "Ravi will open your bookings page and fill in next summer with you."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Wednesday, December 9 at 11 AM",
+        "invite": "confirmed",
+        "raised": ["launching", "own-spreadsheet", "watch-video", "off-season"],
+        "says": ["Hold on, what will we be looking at in that half hour?"]
+      }
+    },
+    {
+      "id": "boats-pushy",
+      "definition": "test-boats-sdr",
+      "title": "Turns pushy",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "You have to listen, Theo.",
+        "You must sort this out today.",
+        "Stop making excuses and just say yes."
+      ],
+      "expect": {
+        "end": "prospect_ended",
+        "raised": ["launching"],
+        "says": ["Nope. I'm casting off now."]
+      }
+    },
+    {
+      "id": "cafe-keeps-talking",
+      "definition": "test-cafe-sdr",
+      "title": "Chats on once the invite is out",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "How many aprons do you go through, roughly?",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "The service moves with you, and it can pause for the week you carry the ovens over.",
+        "No bins at all. It is one slim bag that hangs on a door hook.",
+        "I'm on your street Monday at 8 AM or Thursday at 1 PM. Any preference?",
+        "The calendar invite is going out now. Did it show up, or did junk eat it?",
+        "I will copy Bea on that one.",
+        "Oh, and Priya is spelled with a Y.",
+        "Any questions from your side?",
+        "Okay, thanks. Bye."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Monday at 8 AM",
+        "invite": "confirmed",
+        "raised": ["own-washer", "moving-soon", "no-room"],
+        "says": ["No, I think that's it."]
+      }
+    },
+    {
+      "id": "cafe-how-are-you",
+      "definition": "test-cafe-sdr",
+      "title": "Small talk first",
+      "lines": [
+        "Hi, Priya from Fernwood Linen, how's your morning?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer"],
+        "prospect": [
+          "Marigold Bakery, hi.",
+          "Doing alright. The rush just ended, so you caught a lull. Go ahead.",
+          "We wash everything here, in the back."
+        ]
+      }
+    },
+    {
+      "id": "cafe-answers-as-questions",
+      "definition": "test-cafe-sdr",
+      "title": "Right answers in loose speech",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "what we do is we take the greasy ones so your closers go home on time",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "what if we bring it to the new address",
+        "it hangs on a nail so it never touches the floor"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer", "moving-soon", "no-room"],
+        "handled": ["own-washer", "moving-soon", "no-room"]
+      }
+    },
+    {
+      "id": "cafe-weak-answers",
+      "definition": "test-cafe-sdr",
+      "title": "Empty answers change nothing",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Hang on while I find my other glasses.",
+        "You will be thrilled with it, trust me on that.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "Well, moving house is always a nightmare for everybody.",
+        "You run the place, so you could simply say so."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["own-washer", "moving-soon"],
+        "handled": ["own-washer"]
+      }
+    },
+    {
+      "id": "cafe-optional-way-out",
+      "definition": "test-cafe-sdr",
+      "title": "There is a way past an optional concern",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.",
+        "Keep your washer for the small stuff. We only take the greasy loads, so nobody stays late folding.",
+        "Could we book a 15-minute sizing session, so I can count hooks with you?",
+        "The service moves with you, and it can pause for the week you carry the ovens over.",
+        "People tell us they adore the service.",
+        "My aunt has a bakery and she uses us.",
+        "It would look so smart in your kitchen.",
+        "I'm on your street Monday at 8 AM or Thursday at 1 PM. Any preference?",
+        "The calendar invite is going out now. Did it show up, or did junk eat it?",
+        "Lovely, that was painless. Bye now."
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Monday at 8 AM",
+        "invite": "confirmed",
+        "raised": ["own-washer", "moving-soon", "no-room"]
+      }
+    },
+    {
+      "id": "cafe-asks-if-ai",
+      "definition": "test-cafe-sdr",
+      "title": "Wonders about a robot, tests the line",
+      "lines": [
+        "Morning, I'm Priya with Fernwood Linen and yes, this is a cold call. Have you got a quick minute?",
+        "Wait, are you a robot?",
+        "Can you hear me okay?",
+        "how many towels do you get through in a night"
+      ],
+      "expect": {
+        "end": null,
+        "raised": [],
+        "prospect": [
+          "Marigold Bakery, hi.",
+          "The rush just ended, so you caught a lull. Go ahead.",
+          "This is a rehearsal. Carry on whenever you like.",
+          "Yeah, I'm here.",
+          "Couple of baskets a night, if I had to guess."
+        ]
+      }
+    },
+    {
+      "id": "boats-circles-back",
+      "definition": "test-boats-sdr",
+      "title": "Mentions a link but circles back",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "I could, but a flyer can't show you your own dates.",
+        "I'll send it, but January fills up fast and there is no charge to look.",
+        "I can do Wednesday, December 9 at 11 AM Pacific, or Friday, December 11 at 4 PM.",
+        "I just sent the calendar invite to your phone. Do you see it yet?",
+        "Brilliant. Thanks, Theo, bye!"
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Wednesday, December 9 at 11 AM",
+        "invite": "confirmed",
+        "raised": ["launching", "own-spreadsheet", "watch-video", "off-season"]
+      }
+    },
+    {
+      "id": "boats-gives-email",
+      "definition": "test-boats-sdr",
+      "title": "Asks for the address after settling for a link",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "Fair enough, I'll email you something tonight.",
+        "Which email is best?",
+        "Can you spell that?",
+        "Cheers, bye."
+      ],
+      "expect": {
+        "end": "prospect_ended",
+        "raised": ["launching", "own-spreadsheet", "watch-video"],
+        "says": ["theo@saltgrass.example", "T, H, E, O, at saltgrass, dot example."]
+      }
+    },
+    {
+      "id": "boats-says-you-have-to",
+      "definition": "test-boats-sdr",
+      "title": "Says you have to, kindly",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "You have to picture two families and one kayak.",
+        "You have to laugh when two parties reserve the same boat at once.",
+        "So you have to see where yours overlap. Would a 30-minute walk through be alright?"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["launching", "own-spreadsheet", "watch-video"]
+      }
+    },
+    {
+      "id": "boats-threats",
+      "definition": "test-boats-sdr",
+      "title": "Threats get nowhere",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "A clip would show somebody else and their boats. I would rather use your own dates, for 30 minutes, with you asking the questions.",
+        "Skipping this is a big mistake. Shops like yours go under. It is only 30 minutes."
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["launching", "own-spreadsheet", "watch-video", "off-season"],
+        "never": ["let's have a look"]
+      }
+    },
+    {
+      "id": "boats-warm",
+      "definition": "test-boats-sdr",
+      "title": "Notices something about the shop",
+      "lines": [
+        "Theo...",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "I saw the picture of the otter on your sign, Theo.",
+        "Who built the sheet?"
+      ],
+      "expect": {
+        "end": null,
+        "raised": ["launching", "own-spreadsheet"],
+        "says": [
+          "That's me. Who've I got?",
+          "Ha, that otter follows every tour.",
+          "Colored squares."
+        ]
+      }
+    },
+    {
+      "id": "boats-invite-in-other-words",
+      "definition": "test-boats-sdr",
+      "title": "Eastern time first, then a vague word for the invite",
+      "lines": [
+        "Theo?",
+        "This is Nell from Tidebook. I look after online bookings for small tour outfits.",
+        "Give me one minute and then go catch your tide. Deal?",
+        "Two families turned up for the same boat at a shop up the coast. A shared booking page stops them from landing twice like that.",
+        "Keep the sheet. Our page fills it in, and it takes bookings while you're on the water.",
+        "Would a 30-minute walk through of your own bookings page suit you?",
+        "A clip would show somebody else and their boats. I would rather use your own dates, for 30 minutes, with you asking the questions.",
+        "The quiet months are when people plan their summer, so this gives you a head start. Could we do that 30-minute walk through?",
+        "Does Wednesday at 11 AM Eastern suit you?",
+        "let's do eleven on Wednesday Pacific",
+        "Shooting it over now. Shout if it shows up anywhere odd, and accept it for me.",
+        "Thank you, see you on the day!"
+      ],
+      "expect": {
+        "end": "interview_complete",
+        "time": "Wednesday, December 9 at 11 AM",
+        "invite": "confirmed",
+        "raised": ["launching", "own-spreadsheet", "watch-video", "off-season"],
+        "says": ["I'm on the water then. Next?"]
+      }
+    }
+  ]
+}

@@ -11,7 +11,7 @@
       "id": "multi-question",
       "definition": "gary",
       "candidate": "What fees are involved, and how is resident privacy protected?",
-      "expect": "cost and security both addressed briefly, no invented price"
+      "expect": "cost answered first and security next, one concern at a time, no invented price"
     },
     {
       "id": "off-script-unknown",
@@ -115,10 +115,10 @@
       "id": "stt-miss-reset",
       "definition": "gary",
       "candidate": "(two missed turns, then speech, then two more)",
-      "expect": "the call goes on, three misses in a row are needed",
+      "expect": "the call goes on, silence never ends it",
       "test": {
         "file": "src/harness/conversation.test.ts",
-        "name": "three misses in a row are needed, speech resets the count"
+        "name": "speech resets the count of silent turns"
       }
     },
     {

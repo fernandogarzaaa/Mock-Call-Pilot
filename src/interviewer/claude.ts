@@ -1,5 +1,6 @@
 import type { GeneratorClient } from "../prospect/claude.ts";
 import type { CallTurn } from "../types/index.ts";
+import type { CallFacts } from "./callFacts.ts";
 import { definitionRevision, type InterviewDefinition } from "./definition.ts";
 import type { Interviewer, InterviewerInput, InterviewerReply } from "./engine.ts";
 import { InterviewerError } from "./engine.ts";
@@ -290,7 +291,11 @@ export class ClaudeScorer implements Scorer {
     this.#effort = effort;
   }
 
-  async score(def: InterviewDefinition, turns: CallTurn[]): Promise<ScoreCard> {
+  async score(
+    def: InterviewDefinition,
+    turns: CallTurn[],
+    facts?: CallFacts | null,
+  ): Promise<ScoreCard> {
     let raw: unknown;
     try {
       raw = await askJson(
@@ -298,7 +303,7 @@ export class ClaudeScorer implements Scorer {
         this.#model,
         this.#effort,
         scorerSystemPrompt(def),
-        scorerUserMessage(def, turns),
+        scorerUserMessage(def, turns, facts),
         scoreCardSchema(def.competencies.map((c) => c.id)),
         SCORE_TIMEOUT_MS,
         4096,
@@ -311,7 +316,7 @@ export class ClaudeScorer implements Scorer {
       };
     }
     return (
-      parseScoreCard(def, turns, raw) ?? {
+      parseScoreCard(def, turns, raw, facts) ?? {
         ...unavailableScoreCard(def, turns, "Scoring returned an invalid scorecard."),
         retryable: true,
       }

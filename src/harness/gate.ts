@@ -20,30 +20,6 @@ export const JOHAN_PROFILE: HarnessProfile = {
   strictFigures: false,
 };
 
-export const GARY_PROFILE: HarnessProfile = {
-  id: "gary",
-  requiredObjections: [
-    "xpress_bill_pay",
-    "vague_bill_volume",
-    "cannot_approve_alone",
-    "it_budget",
-    "security",
-    "older_residents",
-    "too_small",
-    "cost",
-  ],
-  maxWords: 35,
-  strictFigures: true,
-};
-
-export function profileForDefinition(definitionId: string | undefined): HarnessProfile | null {
-  if (!definitionId) return JOHAN_PROFILE;
-  const id = definitionId.toLowerCase();
-  if (id.includes("gary")) return GARY_PROFILE;
-  if (id.includes("johan") || id.includes("can-am") || id.includes("canam")) return JOHAN_PROFILE;
-  return null;
-}
-
 const AGREE =
   /\b(booked|agree|agreed|scheduled|that works|works for me|sounds good|let'?s do it|i can do that)\b/i;
 const MEETING_TALK = /\b(book|schedule|20 minutes?|twenty minutes?|meeting|invite)\b/i;

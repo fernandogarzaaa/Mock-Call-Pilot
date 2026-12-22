@@ -127,14 +127,28 @@ export class DefinitionStore {
 
   /** The human gate: only an activated definition answers candidate links. */
   async setStatus(id: string, status: DefinitionStatus): Promise<StoredDefinition | null> {
+    return this.#change(id, (record) => ({ ...record, status }));
+  }
+
+  async replace(definition: InterviewDefinition): Promise<StoredDefinition | null> {
+    return this.#change(definition.id, async (record) => {
+      const at = this.#now().toISOString().replace(/[:.]/g, "-");
+      await this.#storage.putJson(`definitions/${definition.id}/before-${at}.json`, record, "0");
+      return { ...record, definition };
+    });
+  }
+
+  async #change(
+    id: string,
+    change: (record: StoredDefinition) => StoredDefinition | Promise<StoredDefinition>,
+  ): Promise<StoredDefinition | null> {
     for (let attempt = 0; attempt < 2; attempt++) {
       const loaded = await this.#storage.getJson<unknown>(keyFor(id));
       if (!loaded) return null;
       const parsed = this.#parse(id, loaded.value);
       if ("problems" in parsed) return null;
       const record: StoredDefinition = {
-        ...parsed,
-        status,
+        ...(await change(parsed)),
         updatedAt: this.#now().toISOString(),
       };
       try {

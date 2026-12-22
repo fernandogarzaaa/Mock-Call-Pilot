@@ -1,0 +1,493 @@
+{
+  "version": 1,
+  "client": {
+    "slug": "test-cafe",
+    "name": "Fernwood Linen"
+  },
+  "role": "SDR",
+  "mode": "mock-call",
+  "demo": false,
+  "interviewer": {
+    "name": "Counter",
+    "tone": "brisk and good-humored, always half listening for the oven; one or two short sentences",
+    "objective": "Play the morning manager of a neighborhood bakery cafe. A caller from Fernwood Linen, a laundry service, wants to book a 15-minute sizing session."
+  },
+  "candidate": {
+    "title": "Invented mock call",
+    "instructions": "Invented for tests. Not a client script.",
+    "recordingNotice": "Invented for tests.",
+    "clientDetails": "Invented for tests."
+  },
+  "maxCallMinutes": 10,
+  "opening": "Marigold Bakery, hi.",
+  "closing": "See you then. Cheerio.",
+  "questions": [
+    {
+      "id": "rush",
+      "text": "The rush just ended, so you caught a lull. Go ahead.",
+      "competencies": ["opening", "needs"],
+      "probes": [],
+      "followUpBudget": 0
+    },
+    {
+      "id": "own-washer",
+      "text": "We wash everything here, in the back.",
+      "competencies": ["concerns"],
+      "probes": [],
+      "followUpBudget": 0
+    },
+    {
+      "id": "moving-soon",
+      "text": "We're moving to a bigger place in March.",
+      "competencies": ["concerns", "ask", "scheduling", "invite"],
+      "probes": [],
+      "followUpBudget": 0
+    }
+  ],
+  "competencies": [
+    {
+      "id": "opening",
+      "label": "Says who is calling and why",
+      "weight": 0.15,
+      "stage": "opening",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "needs",
+      "label": "Finds out how the laundry is done",
+      "weight": 0.1,
+      "stage": "discovery",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "concerns",
+      "label": "Deals with each concern",
+      "weight": 0.35,
+      "stage": "objections",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "ask",
+      "label": "Asks for the sizing session",
+      "weight": 0.15,
+      "stage": "ask",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "scheduling",
+      "label": "Settles a day and an hour",
+      "weight": 0.1,
+      "stage": "time",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "invite",
+      "label": "Sends the invite",
+      "weight": 0.15,
+      "stage": "confirmation",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    }
+  ],
+  "harness": {
+    "maxWords": 35,
+    "strictFigures": true,
+    "meeting": "the sizing session",
+    "company": ["Fernwood Linen", "Fernwood"],
+    "product": [
+      "apron",
+      "towel",
+      "linen",
+      "laundry",
+      "launder",
+      "uniform",
+      "greasy load",
+      "dirty load"
+    ],
+    "onTopicWords": [
+      "apron",
+      "towel",
+      "linen",
+      "laundry",
+      "launder",
+      "uniform",
+      "wash",
+      "fold",
+      "stain",
+      "grease",
+      "greasy",
+      "hook",
+      "bag",
+      "bakery",
+      "baker",
+      "oven",
+      "kitchen",
+      "counter",
+      "shop",
+      "ovens",
+      "session",
+      "sizes",
+      "call",
+      "minute",
+      "pickup",
+      "clean",
+      "service",
+      "staff"
+    ],
+    "offTopicWords": [],
+    "pickup": {
+      "casual": "Uh-huh, and you are?",
+      "formal": "You've got the counter. Who wants to know?"
+    },
+    "intro": "The rush just ended, so you caught a lull. Go ahead.",
+    "objections": [
+      {
+        "topic": "own-washer",
+        "label": "washing it all in the back already",
+        "need": "required",
+        "after": "pitch",
+        "line": "We wash everything here, in the back.",
+        "goodAnswer": "the bakery keeps its own machine for small things, and the service only takes the greasy loads that keep the closers folding late.",
+        "again": [
+          "There's a machine behind the kitchen and it does the job.",
+          "I still don't see why I'd send it out.",
+          "My closers run a load every night. That suits us."
+        ],
+        "keywords": [
+          "wash",
+          "in the back",
+          "own machine",
+          "in-house",
+          "clean them now",
+          "laundry done"
+        ],
+        "answeredBy": [
+          "keep your",
+          "stays late",
+          "stay late",
+          "folding",
+          "greasy",
+          "grease",
+          "stains",
+          "hours back",
+          "small stuff",
+          "wears out",
+          "heavy loads"
+        ]
+      },
+      {
+        "topic": "moving-soon",
+        "label": "moving to a bigger place in March",
+        "need": "required",
+        "after": "ask",
+        "line": "We're moving to a bigger place in March.",
+        "goodAnswer": "the service moves with them to the new address, or pauses during the move, and nothing has to be installed.",
+        "again": [
+          "Half of this place is in boxes already.",
+          "I'd rather not start anything until we've moved.",
+          "Ask me mid-move and you get a mid-move answer."
+        ],
+        "keywords": ["moving", "relocat", "bigger place", "new address", "March"],
+        "answeredBy": [
+          "moves with you",
+          "move with you",
+          "follow you",
+          "pause",
+          "after the move",
+          "before the move",
+          "new place too",
+          "new address",
+          "nothing to install",
+          "start small"
+        ]
+      },
+      {
+        "topic": "no-room",
+        "label": "having no room for bins",
+        "need": "if_easy",
+        "line": "There's no spare corner back there for bins.",
+        "goodAnswer": "there are no bins, only a slim bag that hangs on a hook.",
+        "again": [
+          "You haven't seen how tight that hallway is.",
+          "I trip over the flour sacks as it is.",
+          "Where would I even put it?"
+        ],
+        "keywords": ["room", "space", "bins", "corner", "tight"],
+        "answeredBy": [
+          "slim",
+          "hangs",
+          "door hook",
+          "no bins",
+          "one bag",
+          "under the counter",
+          "takes up nothing"
+        ]
+      },
+      {
+        "topic": "lost-towels",
+        "label": "the last service losing towels",
+        "need": "if_easy",
+        "line": "The last outfit we tried kept losing our towels.",
+        "goodAnswer": "every piece is tagged and counted both ways, and a missing one is replaced.",
+        "again": [
+          "We never did get those blue ones back.",
+          "I counted forty out and thirty in.",
+          "Once bitten, you know."
+        ],
+        "keywords": ["lost", "losing", "missing", "last outfit", "bad experience"],
+        "answeredBy": ["tagged", "tag every", "barcode", "scan", "count them", "counted", "replace"]
+      },
+      {
+        "topic": "soap-smell",
+        "label": "soap smells near the bread",
+        "need": "if_easy",
+        "line": "Strong soap smells get into the bread.",
+        "goodAnswer": "the soap is unscented and everything is rinsed twice.",
+        "again": [
+          "A croissant should not smell like lavender.",
+          "You can taste it, honestly.",
+          "The head baker would have a fit."
+        ],
+        "keywords": ["smell", "soap", "scent", "perfume", "detergent"],
+        "answeredBy": ["unscented", "fragrance-free", "no perfume", "rinse", "odorless"]
+      },
+      {
+        "topic": "long-contract",
+        "label": "signing up for a whole year",
+        "need": "if_easy",
+        "line": "I won't sign up for a whole year of anything.",
+        "goodAnswer": "it runs week by week and can stop at any time.",
+        "again": [
+          "The coffee people got me that way once.",
+          "A year is a long time in a bakery.",
+          "I like being able to walk away."
+        ],
+        "keywords": ["whole year", "contract", "commit", "locked in", "long term"],
+        "answeredBy": [
+          "week by week",
+          "month to month",
+          "cancel",
+          "stop whenever",
+          "no contract",
+          "any time"
+        ]
+      },
+      {
+        "topic": "van-hours",
+        "label": "vans blocking the street",
+        "need": "if_easy",
+        "line": "A van can't stop out front once we're open.",
+        "goodAnswer": "the driver comes through the alley well before opening.",
+        "again": [
+          "The neighbors complain about the milk truck already.",
+          "It's a narrow street, that's all.",
+          "We open at seven and then it is chaos."
+        ],
+        "keywords": ["van", "truck", "driver", "deliver", "drop-off"],
+        "answeredBy": [
+          "alley",
+          "before dawn",
+          "before opening",
+          "back door",
+          "overnight",
+          "early route"
+        ]
+      }
+    ],
+    "facts": [
+      {
+        "id": "load-size",
+        "keywords": [
+          "how many + apron",
+          "how many + towel",
+          "how many + load",
+          "how much + laundry",
+          "how much + wash",
+          "loads a night"
+        ],
+        "line": "Couple of baskets a night, if I had to guess.",
+        "again": ["Call it two baskets.", "Two baskets, and three on a Saturday."]
+      },
+      {
+        "id": "who-joins",
+        "keywords": ["anyone else", "anybody else", "somebody else", "who else", "sit in"],
+        "line": "Bea runs the evenings, so bring Bea in.",
+        "again": ["Bea. Only Bea."]
+      },
+      {
+        "id": "spending",
+        "keywords": ["spend", "how much + paying", "what + paying", "water bill", "soap budget"],
+        "line": "The owner's sister keeps the books, not me.",
+        "again": ["Honestly, I've never seen that bill."]
+      },
+      {
+        "id": "machine",
+        "keywords": ["what kind of machine", "which machine", "what + washer", "how old"],
+        "line": "An old top loader. It came with the building.",
+        "again": ["The top loader, the loud one."]
+      },
+      {
+        "id": "heard-of-us",
+        "keywords": ["heard of", "familiar with", "know about us"],
+        "line": "Doesn't ring a bell.",
+        "again": ["Still nothing, sorry."]
+      },
+      {
+        "id": "email",
+        "keywords": [
+          "your email",
+          "best email",
+          "email address",
+          "where should i send",
+          "which email"
+        ],
+        "line": "The orders inbox is the one we read.",
+        "again": ["Orders. Same as on the door."]
+      },
+      {
+        "id": "identity",
+        "keywords": [
+          "who am i speaking",
+          "who am i talking",
+          "who is this",
+          "your name",
+          "are you the"
+        ],
+        "line": "I run the mornings here.",
+        "again": ["Mornings. I said."]
+      }
+    ],
+    "drift": [
+      {
+        "id": "phones",
+        "keywords": [
+          "after hours",
+          "after-hours",
+          "phone assistant",
+          "receptionist",
+          "answering service",
+          "missed call",
+          "answers your calls",
+          "answers the phone",
+          "phone bot",
+          "call answering"
+        ],
+        "lines": [
+          "It rings, I pick it up. That works.",
+          "Nobody misses calls here.",
+          "No phone gadgets, thanks.",
+          "The phone is the one thing that behaves."
+        ]
+      },
+      {
+        "id": "permits",
+        "keywords": ["permit", "parking", "inspection", "zoning", "business license"],
+        "unlessProduct": true,
+        "lines": [
+          "The landlord sorts out paperwork.",
+          "Not my department.",
+          "Wrong person for that one.",
+          "Never touched one of those."
+        ]
+      },
+      {
+        "id": "other-product",
+        "keywords": [
+          "payroll",
+          "solar",
+          "security camera",
+          "credit card processing",
+          "search engine",
+          "website design",
+          "office cleaning",
+          "copier",
+          "health insurance"
+        ],
+        "lines": [
+          "That's a no from me.",
+          "Not shopping for that.",
+          "Somebody tried me on that last week.",
+          "Skip that one."
+        ]
+      }
+    ],
+    "offProduct": [
+      "That went right past me.",
+      "How did we get onto that?",
+      "Have you got two calls mixed up?",
+      "That has nothing to do with bread."
+    ],
+    "backToTopic": [
+      "Weren't you calling about laundry?",
+      "You had started on the aprons.",
+      "Is this still the towel thing?"
+    ],
+    "materials": {
+      "lines": [
+        "A flyer is fine, I'll pin it up.",
+        "That's two things in the mail now.",
+        "Paper is paper. Send it along.",
+        "Right, more mail."
+      ]
+    },
+    "figures": {
+      "approved": ["15", "6", "7"],
+      "lines": [
+        "Now where did that number come from?",
+        "Numbers over the phone go in one ear.",
+        "I'd want to see that written down by somebody I know."
+      ]
+    },
+    "silence": ["Anybody there?", "Hello? It went quiet.", "All I can hear is the oven."],
+    "simulation": "This is a rehearsal. Carry on whenever you like.",
+    "persona": [
+      "You run the morning counter at a small bakery cafe.",
+      "You have never used Fernwood Linen."
+    ],
+    "close": {
+      "agree": "Go on then, come and measure.",
+      "askTimes": [
+        "Not a Saturday. What else is there?",
+        "You pick, I will look at the wall chart."
+      ],
+      "pick": "{when}, I'll chalk it on the wall.",
+      "otherTime": [],
+      "invite": {
+        "confirm": "The orders inbox pinged, and I'd have looked in junk too.",
+        "needsAsk": false,
+        "noted": "Fine by me."
+      },
+      "final": "{day} it is. Cheerio.",
+      "goodbye": "Right, back to the ovens. Cheerio."
+    }
+  }
+}

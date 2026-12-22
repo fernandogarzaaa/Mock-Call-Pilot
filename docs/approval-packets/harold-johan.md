@@ -7,7 +7,7 @@ Do not send without Inan approval.
 Prospect John, busy fleet operator. Candidate is Appointment Setter SDR.
 Pickup greeting only, candidate speaks first.
 Required before agreement: busy, already have GPS/telematics, send information, need to think.
-Reply limit 45 words. Voice troy, Groq Orpheus. Brain Anthropic Claude. STT Groq Whisper.
+Reply limit 30 words. Voice troy, Groq Orpheus. Brain Anthropic Claude. STT Groq Whisper.
 
 ## Decisions needed from Harold
 1. Approved facts: fleet size, growth dates (conflicting dates on record, resolve), current GPS vendor scope.

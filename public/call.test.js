@@ -2,6 +2,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadCalls, SYNTHETIC_CALLS } from "../src/harness/calls.fixture.ts";
 import { FakeInterviewer } from "../src/interviewer/engine.ts";
 import { FakePicker } from "../src/picker/fake.ts";
 import { fixtureScript } from "../src/script/fixture.ts";
@@ -530,6 +531,43 @@ describe("a final call in the browser client", () => {
     expect(state.voice[state.voice.length - 1].playMs).toBeGreaterThan(20_000);
     expect(state.harnessComplete).toBe(true);
   }, 60_000);
+
+  it.each(["cafe-full", "boats-full"])(
+    "plays a whole scripted call to its final line: %s",
+    async (id) => {
+      const { calls, definitions } = loadCalls(SYNTHETIC_CALLS);
+      const { definition, lines, expect: want } = calls.find((entry) => entry.id === id);
+      const call = await openCall({ client: { ...definitions.get(definition), id: CLIENT.id } });
+      for (const line of lines) {
+        await call.speak(line, 1500);
+        await call.quiet();
+      }
+      await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+      const state = await call.saved();
+      expect(state.turns.map((turn) => turn.prospect.text)).toEqual(want.prospect);
+      expect(state.endReason).toBe("interview_complete");
+      expect(state.voice.map((line) => line.status)).toEqual(want.prospect.map(() => "played"));
+      expect(state.harnessIncompleteReasons).toEqual([]);
+      expect(state.harnessComplete).toBe(true);
+    },
+    60_000,
+  );
+
+  it("asks for a line's sound again when the voice provider fails once", async () => {
+    let failures = 0;
+    const call = await openCall({
+      speechFails: (text) =>
+        !text.startsWith("Hello") && failures++ === 0
+          ? new SynthesizeError("tts_error", "Deepgram answered 503: busy")
+          : null,
+    });
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    expect(failures).toBeGreaterThan(1);
+    expect((await call.saved()).voice.every((line) => line.status === "played")).toBe(true);
+  }, 30_000);
 
   it("can still end and save when the server stops answering a turn", async () => {
     const call = await openCall();

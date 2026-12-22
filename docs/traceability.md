@@ -8,7 +8,7 @@
 | H1 | FIXED-LOCAL | the confirming yes is a transcribed turn before the goodbye; conversation.test, finals.test | live rehearsal |
 | H2 | FIXED-LOCAL | 32 variants, negation, multi-part, parity test | held-out human labels |
 | H3 | FIXED-LOCAL | flag, definition and rules pinned per call; finals.test | rollback on the live service |
-| H4 | PARTIAL | leased, retried, restart-safe scoring, logged overrides; finals.test | calibration; Johan has no rubric |
+| H4 | PARTIAL | leased, retried, restart-safe scoring, logged overrides; finals.test | calibration; both rubrics are drafts |
 | H5 | PARTIAL | wait measured from the last sound, split by stage; call.test | real audio measurement |
 | H6 | PARTIAL | noise floor, pre-roll, short answers, barge-in; call-core.test, call.test | device testing |
 | H7 | FIXED-LOCAL | signed-in review, one-call links, audit; finals.test | reviewer secret set on the server |

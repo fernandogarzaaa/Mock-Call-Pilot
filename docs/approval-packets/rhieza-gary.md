@@ -8,9 +8,8 @@ Prospect: busy polite Centerville/Farmington Utah city official, never heard of 
 Close: 20-minute cost-savings analysis with Gary. Meeting is not a purchase.
 Pickup greeting only, candidate speaks first. Reply limit 35 words, one or two sentences.
 Voice autumn, Groq Orpheus. Brain Anthropic Claude. STT Groq Whisper.
-Required eight before agreement: Xpress Bill Pay incumbent, uncertain paper bill volume
-("I'm not sure. Maybe a few thousand?"), cannot approve alone, IT/budget, resident data
-security, older residents prefer paper, too small, cost.
+Which concerns are required, and in what order, is in the definition stored through `/admin`. It is
+client data, so it is not repeated here.
 Never invent figures, prices, contracts, contacts, approvals.
 
 ## Decisions needed from Rhieza
