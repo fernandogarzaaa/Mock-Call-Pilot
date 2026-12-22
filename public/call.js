@@ -1053,12 +1053,20 @@ function speakLine(text, token, turnIndex) {
     form.append("voice", state.voiceChoice);
     form.append("chunk", String(index));
     let response;
-    try {
-      response = await fetch("/api/speech", { method: "POST", body: form });
-    } catch {
-      throw new Error("network");
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        response = await fetch("/api/speech", { method: "POST", body: form });
+      } catch {
+        if (attempt === 2) throw new Error("network");
+        await sleep(500 * (attempt + 1));
+        continue;
+      }
+      if (response.ok) break;
+      if (response.status !== 502 && response.status !== 429) break;
+      if (attempt === 2) break;
+      await sleep(500 * (attempt + 1));
     }
-    if (!response.ok) throw new Error(`tts_${response.status}`);
+    if (!response?.ok) throw new Error(`tts_${response?.status ?? "network"}`);
     const blob = await response.blob().catch(() => null);
     if (!blob || blob.size === 0) throw new Error("empty_audio");
     return blob;
@@ -1119,7 +1127,7 @@ function speakLine(text, token, turnIndex) {
       outcome.status = "failed";
       outcome.reason = error instanceof Error ? error.message : "unknown";
       if (outcome.reason !== "superseded" && gen === state.callGen) {
-        setStatus("Voice unavailable for that line. Please read it above.");
+        setStatus(`Voice unavailable for that line (${outcome.reason}). Please read it above.`);
       }
     }
     if (gen === state.callGen) {

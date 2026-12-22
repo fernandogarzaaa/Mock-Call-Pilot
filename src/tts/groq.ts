@@ -35,25 +35,36 @@ export class GroqSynthesizer implements Synthesizer {
         `text is ${text.length} characters, over the ${MAX_TTS_CHARS} limit`,
       );
     }
-    let res: Response;
-    try {
-      res = await fetch(ENDPOINT, {
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${this.apiKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({
-          model: this.model,
-          input: text,
-          voice: voice === "female" ? this.femaleVoice : this.maleVoice,
-          response_format: "wav",
-        }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch (err) {
-      const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
-      throw new SynthesizeError(isTimeout(err) ? "tts_timeout" : "tts_error", detail);
+    let res!: Response;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        res = await fetch(ENDPOINT, {
+          method: "POST",
+          headers: {
+            authorization: `Bearer ${this.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({
+            model: this.model,
+            input: text,
+            voice: voice === "female" ? this.femaleVoice : this.maleVoice,
+            response_format: "wav",
+          }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (err) {
+        if (attempt < 2 && !isTimeout(err)) {
+          await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+          continue;
+        }
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
+        throw new SynthesizeError(isTimeout(err) ? "tts_timeout" : "tts_error", detail);
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt < 2) {
+        await new Promise((resolve) => setTimeout(resolve, 300 * (attempt + 1)));
+        continue;
+      }
+      break;
     }
     // Includes 429, the free tier's rate limit: the page falls back to text only.
     if (!res.ok) {
