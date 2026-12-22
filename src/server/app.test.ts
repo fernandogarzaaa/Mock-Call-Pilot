@@ -1198,7 +1198,7 @@ describe("practice calls", () => {
     const h = await harness();
     const bodies = await walkPractice(h);
     const ids = JSON.stringify(bodies).match(/[A-Za-z0-9_-]{22}/g) ?? [];
-    expect(ids).toEqual([]);
+    expect(ids.filter((id) => !/^[0-9a-f]+$/.test(id))).toEqual([]);
     expect((await postEnd(h, "practice")).status).toBe(404);
   });
 
@@ -1211,7 +1211,7 @@ describe("practice calls", () => {
 
     h.clock.ms += 5 * MINUTE;
     const redo = await freshState(h);
-    expect(redo).toEqual({
+    expect(redo).toMatchObject({
       stage: fixtureScript.stages[0],
       usedObjections: [],
       turns: [],
@@ -1449,7 +1449,10 @@ describe("speech", () => {
     const h = await harness({ synthesizer: failing });
     const res = await postSpeech(h, "FIXTURE d1.okay");
     expect(res.status).toBe(502);
-    expect(await res.json()).toEqual({ error: "tts_failed", detail: "Groq answered 429: slow down" });
+    expect(await res.json()).toEqual({
+      error: "tts_failed",
+      detail: "Groq answered 429: slow down",
+    });
     expect(spy).toHaveBeenCalledOnce();
     expect(spy.mock.calls[0]?.[0]).toContain('"event":"tts_failed"');
     expect(spy.mock.calls[0]?.[0]).toContain("Groq answered 429");

@@ -44,7 +44,11 @@ describe("reliability route wiring", () => {
     const send = (digestHeader: string) =>
       app.request(`${uploadPath}/chunks/0`, {
         method: "POST",
-        headers: { "x-total-chunks": "2", "x-chunk-sha256": digestHeader },
+        headers: {
+          "x-total-chunks": "2",
+          "x-chunk-sha256": digestHeader,
+          "x-access-code": "open-sesame",
+        },
         body: bytes,
       });
     expect((await send(digest)).status).toBe(200);
@@ -78,6 +82,22 @@ describe("reliability route wiring", () => {
     const allowed = await app.request(`/r/s1?reviewer=${token}&tenant=rhino&revision=r1`);
     expect(allowed.status).not.toBe(403);
     // audit entry persisted durably, verified in durable restart test
+  });
+
+  it("audit: headers, chunk limits, reviewer fail closed", async () => {
+    const app = await harness();
+    const health = await app.request("/healthz");
+    expect(health.headers.get("content-security-policy")).toContain("default-src");
+    expect(health.headers.get("strict-transport-security")).toContain("max-age");
+    const big = await app.request("/api/uploads/u1/chunks/0", {
+      method: "POST",
+      headers: { "x-total-chunks": "999", "x-chunk-sha256": "x", "x-access-code": "open-sesame" },
+      body: "hi",
+    });
+    expect(big.status).toBe(422);
+    delete process.env.REVIEWER_GRANT_SECRET;
+    const denied = await app.request("/r/s1?reviewer=token&tenant=rhino&revision=r1");
+    expect(denied.status).toBe(403);
   });
 
   it("end receipt truthful and scoring queue wired", async () => {

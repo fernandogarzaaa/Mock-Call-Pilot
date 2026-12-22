@@ -158,6 +158,20 @@ export function completionGate(input: {
   if (candidate.length === 0) reasons.push("candidate_voice_missing");
   if (prospect.length === 0) reasons.push("prospect_voice_missing");
   if (input.dualTrackPresent === false) reasons.push("prospect_dual_track_missing");
+  if ((input.voiceOutcomes ?? []).some((o) => o.status !== "played"))
+    reasons.push("line_not_heard");
+  // Every prospect turn needs a voice outcome. A fabricated manifest with no
+  // outcomes, or outcomes for other turns, never completes.
+  const outcomes = input.voiceOutcomes ?? [];
+  const prospectTurns = input.manifest
+    .filter((entry) => entry.speaker === "prospect")
+    .map((entry) => entry.turnIndex);
+  if (
+    outcomes.length < prospectTurns.length ||
+    prospectTurns.some((turnIndex) => !outcomes.some((o) => o.turnIndex === turnIndex))
+  )
+    reasons.push("prospect_line_missing_outcome");
+  if (outcomes.length > prospect.length) reasons.push("prospect_line_missing_recording");
   return { complete: reasons.length === 0, reasons };
 }
 

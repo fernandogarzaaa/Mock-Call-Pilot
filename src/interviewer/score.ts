@@ -86,7 +86,15 @@ export function unavailableScoreCard(
  *  the opening turn and fallback turns do not count. Capped at 1: follow-ups add turns
  *  without adding questions. */
 export function coverage(def: InterviewDefinition, turns: CallTurn[]): number {
-  const answered = turns.filter((turn) => turn.candidateText.trim() !== "").length;
+  const answered = turns.filter((turn, i) => {
+    const text = turn.candidateText.trim();
+    if (text === "") return false;
+    if (/didn'?t catch that|say that again/i.test(text)) return false;
+    const prevProspect = turns[i - 1]?.prospect.text.trim().toLowerCase() ?? "";
+    if (prevProspect && text.toLowerCase() === prevProspect) return false;
+    if (turn.fallbackCause) return false;
+    return true;
+  }).length;
   if (def.questions.length === 0) return 0;
   return Math.min(answered / def.questions.length, 1);
 }
@@ -96,7 +104,7 @@ export function overallScore(def: InterviewDefinition, scores: CompetencyScore[]
   let weights = 0;
   for (const competency of def.competencies) {
     const score = scores.find((s) => s.competencyId === competency.id);
-    if (!score) continue;
+    if (!score || score.evidence.length === 0) continue; // not-observed excluded
     weighted += score.score * competency.weight;
     weights += competency.weight;
   }
@@ -193,7 +201,7 @@ export function parseScoreCard(
     overallScore: overall,
     recommendation:
       cov < 0.5 && recommendationFor(overall) === "advance" ? "hold" : recommendationFor(overall),
-    competencies: scores,
+    competencies: scores.map((score) => ({ ...score, notObserved: score.evidence.length === 0 })),
     strengths: strings(body.strengths),
     gaps: strings(body.gaps),
     coverage: coverage(def, turns),
@@ -216,11 +224,14 @@ export function scorerSystemPrompt(def: InterviewDefinition): string {
   const questions = def.questions
     .map((q, i) => `${i + 1}. ${q.text} [evidence for: ${q.competencies.join(", ")}]`)
     .join("\n");
+  const mock = def.mode === "mock-call";
   return [
-    `You score a structured screening interview for the ${def.role} role at ${def.client.name}.`,
+    mock
+      ? `You score a mock sales call for the ${def.role} role at ${def.client.name}. Score objection handling for each required objection, whether the candidate earned an explicit time, and whether candidate confirmation was captured. Echo, repair and empty turns are not evidence.`
+      : `You score a structured screening interview for the ${def.role} role at ${def.client.name}.`,
     "Score only what the candidate actually said. A short or missing answer is weak evidence, not a reason to invent a better one. Long answers do not score higher by length alone.",
     "",
-    "QUESTIONS ASKED",
+    mock ? "REQUIRED OBJECTIONS" : "QUESTIONS ASKED",
     questions,
     "",
     "ANCHORED RUBRIC",
@@ -238,7 +249,7 @@ export function scorerUserMessage(def: InterviewDefinition, turns: CallTurn[]): 
   const lines = turns.flatMap((turn) => {
     const out: string[] = [];
     if (turn.index > 0 && turn.candidateText !== "") out.push(`Candidate: ${turn.candidateText}`);
-    out.push(`Interviewer: ${turn.prospect.text}`);
+    out.push(`${def.mode === "mock-call" ? "Prospect" : "Interviewer"}: ${turn.prospect.text}`);
     return out;
   });
   return [

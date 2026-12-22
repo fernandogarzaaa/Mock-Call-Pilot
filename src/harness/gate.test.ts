@@ -73,7 +73,12 @@ describe("voice harness gate", () => {
       ]),
     );
     expect(
-      completionGate({ finalLinePlayed: true, candidateConfirmed: true, manifest }).complete,
+      completionGate({
+        finalLinePlayed: true,
+        candidateConfirmed: true,
+        manifest,
+        voiceOutcomes: [{ turnIndex: 1, status: "played", playMs: 900 }],
+      }).complete,
     ).toBe(true);
     expect(
       completionGate({ finalLinePlayed: false, candidateConfirmed: true, manifest }).complete,
@@ -81,5 +86,48 @@ describe("voice harness gate", () => {
     expect(
       completionGate({ finalLinePlayed: true, candidateConfirmed: false, manifest }).reasons,
     ).toContain("candidate_confirmation_missing");
+  });
+});
+
+describe("verification fixes Dec 23", () => {
+  it("fabricated manifest with no voice outcomes is not complete", () => {
+    const manifest = parseManifest(
+      JSON.stringify([
+        { turnIndex: 0, speaker: "prospect", text: "Hello.", startMs: 0, endMs: 1000 },
+        { turnIndex: 1, speaker: "prospect", text: "Booked.", startMs: 2000, endMs: 3000 },
+        { turnIndex: 2, speaker: "candidate", text: "Confirmed.", startMs: 3100, endMs: 4200 },
+      ]),
+    );
+    const none = completionGate({ finalLinePlayed: true, candidateConfirmed: true, manifest });
+    expect(none.complete).toBe(false);
+    expect(none.reasons).toContain("prospect_line_missing_outcome");
+    const partial = completionGate({
+      finalLinePlayed: true,
+      candidateConfirmed: true,
+      manifest,
+      voiceOutcomes: [{ turnIndex: 0, status: "played", playMs: 900 }],
+    });
+    expect(partial.complete).toBe(false);
+    expect(partial.reasons).toContain("prospect_line_missing_outcome");
+    const wrongTurn = completionGate({
+      finalLinePlayed: true,
+      candidateConfirmed: true,
+      manifest,
+      voiceOutcomes: [
+        { turnIndex: 7, status: "played", playMs: 900 },
+        { turnIndex: 8, status: "played", playMs: 900 },
+      ],
+    });
+    expect(wrongTurn.complete).toBe(false);
+    const covered = completionGate({
+      finalLinePlayed: true,
+      candidateConfirmed: true,
+      manifest,
+      voiceOutcomes: [
+        { turnIndex: 0, status: "played", playMs: 900 },
+        { turnIndex: 1, status: "played", playMs: 900 },
+      ],
+    });
+    expect(covered.complete).toBe(true);
   });
 });

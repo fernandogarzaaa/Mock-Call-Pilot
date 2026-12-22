@@ -248,10 +248,10 @@ export class ClaudeInterviewer implements Interviewer {
   }
 
   async next(input: InterviewerInput): Promise<InterviewerReply> {
-    let systemPrompt = this.#prompts.get(input.def.id);
+    let systemPrompt = this.#prompts.get(`${input.def.id}@${input.def.version}`);
     if (systemPrompt === undefined) {
       systemPrompt = interviewerSystemPrompt(input.def);
-      this.#prompts.set(input.def.id, systemPrompt);
+      this.#prompts.set(`${input.def.id}@${input.def.version}`, systemPrompt);
     }
     const parsed = (await askJson(
       this.#client,

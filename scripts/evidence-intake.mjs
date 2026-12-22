@@ -17,7 +17,14 @@ for (const scenario of ["johan", "gary"]) {
     errors.push(`${scenario}: missing`);
     continue;
   }
-  for (const field of ["revision", "rubricVersion", "approvedBy", "approvedAt"]) {
+  for (const field of [
+    "revision",
+    "rubricVersion",
+    "approvedBy",
+    "approvedAt",
+    "commit",
+    "calibration",
+  ]) {
     if (!entry[field]) errors.push(`${scenario}: missing ${field}`);
     if (
       String(entry[field] ?? "").includes("synthetic") ||
@@ -29,6 +36,8 @@ for (const scenario of ["johan", "gary"]) {
   }
   if (!Number.isInteger(entry.liveFinals) || entry.liveFinals < 0)
     errors.push(`${scenario}: liveFinals invalid`);
+  if (!Array.isArray(entry.sessionIds) || entry.sessionIds.length < (entry.liveFinals ?? 0))
+    errors.push(`${scenario}: sessionIds must cover liveFinals`);
   if (!Number.isInteger(entry.measuredTurns) || entry.measuredTurns < 0)
     errors.push(`${scenario}: measuredTurns invalid`);
   for (const signoff of ["conversation", "audio", "rubric"]) {

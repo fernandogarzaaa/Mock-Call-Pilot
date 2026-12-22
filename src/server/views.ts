@@ -148,6 +148,9 @@ export async function recordingPage(
 <dt>End reason</dt><dd>${state.endReason ?? ""}</dd>
 </dl>
 <audio controls src="/r/${state.id}/audio"></audio>
+${state.harnessComplete === false ? html`<p class="voice voice-failed">Recording incomplete: ${(state.harnessIncompleteReasons ?? []).join(", ") || "verification failed"}</p>` : ""}
+${state.prospectAudio ? html`<p>Prospect track: <a href="/r/${state.id}/prospect-audio">prospect audio</a></p>` : ""}
+${scoreCard?.humanOverride ? html`<p>Human override: ${scoreCard.humanOverride.recommendation} by ${scoreCard.humanOverride.by}</p>` : ""}
 ${scoreCardView(scoreCard)}
 <ol class="turns">${turns}</ol>
 <script>

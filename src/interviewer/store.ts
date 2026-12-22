@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import type { Storage } from "../types/index.ts";
 import { ConfigError, PreconditionFailed } from "../types/index.ts";
@@ -37,7 +37,7 @@ export interface BrokenDefinition {
 const recordSchema = z.strictObject({
   definition: z.unknown(),
   status: z.enum(["draft", "active"]),
-  accessCodeHash: z.string().regex(/^[0-9a-f]{64}$/),
+  accessCodeHash: z.string().regex(/^(?:[0-9a-f]{64}|[0-9a-f]{32}:[0-9a-f]{128})$/),
   sourceMaterial: z.string(),
   createdAt: z.string(),
   updatedAt: z.string(),
@@ -47,12 +47,19 @@ const keyFor = (id: string) => `definitions/${id}.json`;
 const ID_FROM_KEY = /^definitions\/([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 
 export function hashAccessCode(code: string): string {
-  return createHash("sha256").update(code).digest("hex");
+  const salt = randomBytes(16).toString("hex");
+  return `${salt}:${scryptSync(code, salt, 64).toString("hex")}`;
 }
 
 /** Constant-time check of a candidate code against its stored hash. */
 export function accessCodeMatchesHash(hash: string, given: unknown): boolean {
   if (typeof given !== "string" || given === "") return false;
+  if (hash.includes(":")) {
+    const [salt, digest] = hash.split(":");
+    const expected = Buffer.from(digest ?? "", "hex");
+    const actual = scryptSync(given, salt ?? "", 64);
+    return expected.length === actual.length && timingSafeEqual(expected, actual);
+  }
   const expected = Buffer.from(hash, "hex");
   const actual = createHash("sha256").update(given).digest();
   return expected.length === actual.length && timingSafeEqual(expected, actual);

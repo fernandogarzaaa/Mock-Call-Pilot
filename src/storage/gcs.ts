@@ -25,6 +25,7 @@ export interface GcsFile {
   download(): Promise<[Buffer]>;
   save(data: string | Uint8Array, options: SaveOptions): Promise<void>;
   getSignedUrl(config: SignedUrlConfig): Promise<[string, ...unknown[]]>;
+  delete?(options?: { ignoreNotFound?: boolean }): Promise<unknown>;
 }
 
 /** The slice of `Bucket` this adapter uses. A real `Bucket` satisfies it. */
@@ -107,6 +108,9 @@ export class GcsStorage implements Storage {
     return files.map((file) => file.name).sort();
   }
 
+  async delete(key: string): Promise<void> {
+    await this.bucket.file(key).delete?.({ ignoreNotFound: true });
+  }
   async readUrl(key: string, ttlSec: number): Promise<string> {
     const config: SignedUrlConfig = {
       version: "v4",

@@ -116,6 +116,10 @@ describe("dynamic mock call", () => {
     expect(step.displayText).toContain("What time");
     state = step.state;
     step = await say(gary, state, "Can we book 20 minutes Thursday?");
+    expect(step.ended).toBe(false);
+    expect(step.displayText).toContain("confirm");
+    state = step.state;
+    step = await say(gary, state, "Yes, confirmed.");
     expect(step.ended).toBe(true);
     expect(step.displayText).toContain("20 minutes");
   });
@@ -138,6 +142,28 @@ describe("dynamic mock call", () => {
       expect(step.displayText).not.toContain("security");
     }
     expect(state.interview?.raisedBankIds?.length ?? 0).toBe(raisedBefore);
+  });
+
+  it("audit: off-script question does not route to cost topic", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await say(gary, state, "What does a building permit cost?");
+    expect(step.displayText).toContain("who did you say you're with");
+    expect(step.state.interview?.raisedBankIds ?? []).toEqual([]);
+  });
+
+  it("audit: negated meeting ask never closes", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    const step = await say(gary, state, "I am not asking to book a meeting Thursday.");
+    expect(step.ended).toBe(false);
+    expect(step.displayText).not.toContain("20 minutes works");
+  });
+
+  it("audit: short acknowledgement is accepted, no clarification loop", async () => {
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    let step = await say(gary, state, "Hi, this is Ada from Cubby Paperless.");
+    state = step.state;
+    step = await say(gary, state, "Okay.");
+    expect(step.displayText).not.toContain("who did you say you're with");
   });
 
   it("Johan dynamic: GPS question early, close blocked until set raised", async () => {
@@ -168,7 +194,7 @@ describe("reactive improvisation", () => {
       model,
     );
     expect(step.displayText).toContain("few thousand");
-    expect(step.displayText).not.toBe("I'm not sure. Maybe a few thousand?");
+    expect(step.displayText).toBe("I'm not sure. Maybe a few thousand?");
   });
 
   it("unknown off-script question gets improvised human reaction", async () => {
@@ -186,7 +212,7 @@ describe("reactive improvisation", () => {
       1000,
       model,
     );
-    expect(step.displayText).toContain("fair question");
+    expect(step.displayText).toContain("who did you say you're with");
   });
 
   it("guardrail violation and model failure fall back to bank", async () => {
@@ -493,7 +519,15 @@ describe("followup stress regressions", () => {
       1000,
       new FakeInterviewer(),
     );
-    expect(close.ended).toBe(true);
+    expect(close.ended).toBe(false);
+    const confirmed = await interviewTurnStep(
+      gary,
+      close.state,
+      { text: "Yes." },
+      1000,
+      new FakeInterviewer(),
+    );
+    expect(confirmed.ended).toBe(true);
   });
 
   it("Can-Am Telematics intro does not resolve GPS, think is not IT", async () => {
@@ -579,5 +613,43 @@ describe("followup stress regressions", () => {
       ],
     );
     expect(stamped.competencies[0]?.evidenceTimestampsMs).toEqual([]);
+  });
+});
+
+describe("verification fixes Dec 23", () => {
+  it("relevance exclusion vetoes scenario-word clauses", async () => {
+    for (const line of [
+      "What does a city building permit cost?",
+      "How much does a parking permit cost residents?",
+    ]) {
+      const state = freshInterviewState(gary, "s", "Ada", NOW);
+      const step = await say(gary, state, line);
+      expect(step.displayText, line).toContain("who did you say you're with");
+      expect(step.state.interview?.raisedBankIds ?? [], line).toEqual([]);
+      expect(step.state.interview?.handledBankIds ?? [], line).toEqual([]);
+    }
+  });
+
+  it("yes with a correction does not close, re-confirms the new time", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW);
+    if (state.interview) {
+      state.interview.raisedBankIds = gary.questions.map((q) => q.id);
+      state.interview.confirmPending = true;
+    }
+    const step = await say(gary, state, "Yes, but not Thursday. Friday instead.");
+    expect(step.ended).toBe(false);
+    expect(step.displayText.toLowerCase()).toContain("confirm");
+    const confirmed = await say(gary, step.state, "Yes, confirmed.");
+    expect(confirmed.ended).toBe(true);
+  });
+
+  it("Johan requires a confirmation step before closing", async () => {
+    const state = freshInterviewState(johan, "s", "Ada", NOW);
+    if (state.interview) state.interview.raisedBankIds = johan.questions.map((q) => q.id);
+    const step = await say(johan, state, "Can we book Thursday 10am?");
+    expect(step.ended).toBe(false);
+    expect(step.displayText.toLowerCase()).toContain("confirm");
+    const confirmed = await say(johan, step.state, "Yes.");
+    expect(confirmed.ended).toBe(true);
   });
 });

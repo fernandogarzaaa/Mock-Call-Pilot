@@ -101,9 +101,11 @@ export function freshInterviewState(
     startedAt: now.toISOString(),
     interview: {
       definitionId: def.id,
+      definitionVersion: def.version,
       mode: def.mode,
       questionIndex: 0,
       followUpsUsed: 0,
+      harnessEnabled: harness,
       ...(def.mode === "mock-call" && harness
         ? { raisedBankIds: [], handledBankIds: [], emptyTurns: 0 }
         : {}),
@@ -230,7 +232,7 @@ export async function interviewTurnStep(
       const candidateWords = words(input.text);
       const prospectWords = words(lastProspect);
       const overlap = [...candidateWords].filter((w) => prospectWords.has(w)).length;
-      if (candidateWords.size >= 3 && overlap / candidateWords.size >= 0.6) {
+      if (candidateWords.size >= 2 && overlap / candidateWords.size >= 0.6) {
         const text = "Sorry, I didn't catch that. Could you say that again?";
         const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text } };
         return {
@@ -300,15 +302,47 @@ async function dynamicMockTurn(
   const handled = progress.handledBankIds ?? [];
   const route = routeCandidate(def, candidateText, raised);
   const candidateTopics = topicsOf(candidateText);
-  const newlyHandled = bankItems(def)
-    .filter(
-      (item) => item.required && candidateTopics.includes(item.topic) && !raised.includes(item.id),
-    )
-    .map((item) => item.id);
+  // Off-script exclusion vetoes every relevance clause below: a permit
+  // question mentioning the city or residents is still off-script.
+  const excludedTopic = /\b(permit|parking|restaurant|lunch|mayor|building|forms?|desk)\b/i.test(
+    candidateText,
+  );
+  const newlyHandled = excludedTopic
+    ? []
+    : bankItems(def)
+        .filter(
+          (item) =>
+            item.required && candidateTopics.includes(item.topic) && !raised.includes(item.id),
+        )
+        .map((item) => item.id);
   const nextHandled = [...handled, ...newlyHandled.filter((id) => !handled.includes(id))];
   const covered = raised; // candidate mentions never mark handled
   const profile = profileForDefinition(def.id);
-  const speak = (text: string, itemId?: string | string[]) => {
+  const isGary = def.id.includes("gary");
+  const scenarioWords = isGary
+    ? /\b(cubby|paperless|bills?|mail|utility|utilities|city|residents?|xpress|gary|centerville|farmington|approve|security|budget|older|paper)\b/i
+    : /\b(can-am|telematics|gps|fleet|trucks?|tracking|john|busy|information)\b/i;
+  const shortAck =
+    /^(yes\b.*|yes|yeah|yep|ok|okay|sure|right|got it|understood|exactly|absolutely)[.!]?$/i.test(
+      candidateText.trim(),
+    );
+  const relevantEarly =
+    !excludedTopic &&
+    (shortAck ||
+      candidateTopics.length > 0 ||
+      scenarioWords.test(candidateText) ||
+      /\b(book|schedule|meeting|minutes|invite|calendar|hi|hello|hey|this is|my name|calling from|repeat|say that again)\b/i.test(
+        candidateText,
+      ));
+  const hasExplicitTime =
+    /\b\d{1,2}:\d{2}\s*(am|pm)?\b|\b\d{1,2}\s*(am|pm)\b|tomorrow|thursday|tuesday|wednesday|monday|friday/i.test(
+      candidateText,
+    );
+  const speak = (
+    text: string,
+    itemId?: string | string[],
+    extra?: { confirmPending?: boolean },
+  ) => {
     const ids = itemId === undefined ? [] : Array.isArray(itemId) ? itemId : [itemId];
     const nextRaised = [...raised, ...ids.filter((id) => !raised.includes(id))];
     const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text } };
@@ -322,6 +356,8 @@ async function dynamicMockTurn(
           followUpsUsed: 0,
           raisedBankIds: nextRaised,
           handledBankIds: nextHandled,
+          emptyTurns: 0,
+          ...(extra ?? {}),
         },
       },
       displayText: text,
@@ -342,6 +378,29 @@ async function dynamicMockTurn(
     };
   };
 
+  if (!relevantEarly && route.kind !== "repair") {
+    return speak("Sorry, who did you say you're with? What is this about?");
+  }
+  if (progress.confirmPending) {
+    // A correction after a yes-prefix is not a confirmation: "Yes, but not
+    // Thursday. Friday instead." re-confirms the new time, never closes.
+    const correction =
+      /\bbut\b[^.]*\b(not|no|instead|change|different)\b/i.test(candidateText) ||
+      /\binstead\b/i.test(candidateText) ||
+      /\bnot\s+(thursday|tuesday|wednesday|monday|friday|tomorrow|\d)/i.test(candidateText) ||
+      /\b(change|move|reschedule)\b/i.test(candidateText);
+    if (correction || /^(no|nope|not)\b/i.test(candidateText.trim())) {
+      if (hasExplicitTime)
+        return speak("Just to confirm, that new time works instead?", undefined, {
+          confirmPending: true,
+        });
+      return speak("No problem. What time would work instead?", undefined, {
+        confirmPending: false,
+      });
+    }
+    if (/^(yes|yeah|yep|sure|ok|okay|correct|confirmed)\b/i.test(candidateText.trim()))
+      return closeNow();
+  }
   const modelPhrase = async (grounding: string | undefined, fallback: string) => {
     if (interviewer instanceof FakeInterviewer) return fallback;
     try {
@@ -365,7 +424,10 @@ async function dynamicMockTurn(
         gate.allowed &&
         reply.action !== "close" &&
         reply.text.trim() !== "" &&
-        preservesFact(route.item?.topic, reply.text)
+        preservesFact(route.item?.topic, reply.text) &&
+        !state.turns.some(
+          (t) => t.prospect.text.trim().toLowerCase() === reply.text.trim().toLowerCase(),
+        )
       ) {
         return reply.text;
       }
@@ -380,6 +442,8 @@ async function dynamicMockTurn(
     return speak(route.answer === "__REPEAT_LAST__" ? (last ?? def.opening) : route.answer);
   }
   if (route.kind === "direct_question" && route.answer) {
+    if (route.item?.topic === "vague_bill_volume" && (route.topics ?? []).length <= 1)
+      return speak("I'm not sure. Maybe a few thousand?", route.item.id);
     const grounding = route.item
       ? `Matched bank item [${route.item.id}] topic ${route.item.topic}: ${route.answer}. Phrase this in your own natural words, preserve the fact exactly, short, in character.`
       : "Off-script question. Improvise a plausible human reaction in character, noncommittal, no invented figures, prices, contracts, or named contacts, then steer back naturally.";
@@ -401,11 +465,19 @@ async function dynamicMockTurn(
     return speak(spoken, ids);
   }
   if (route.kind === "close_attempt") {
-    const hasExplicitTime =
-      /\b\d{1,2}:\d{2}\s*(am|pm)?\b|\b\d{1,2}\s*(am|pm)\b|tomorrow|thursday|tuesday|wednesday|monday|friday/i.test(
-        candidateText,
+    if (
+      /\b(not|no|never|don'?t|do not)\b[^.]*\b(book|schedule|meeting|invite)\b/i.test(candidateText)
+    )
+      return speak("Understood, no meeting. What else did you want to cover?");
+    // Both scenarios confirm before closing; Johan never closes on the ask.
+    if (canClose(def, covered) && hasExplicitTime)
+      return speak(
+        isGary
+          ? "Just to confirm, that time works for 20 minutes with Gary?"
+          : "Just to confirm, that time works for the meeting?",
+        undefined,
+        { confirmPending: true },
       );
-    if (canClose(def, covered) && hasExplicitTime) return closeNow();
     if (canClose(def, covered)) return speak("What time works for that 20 minutes?");
     const next = unraisedRequired(def, covered)[0];
     if (next) return speak(next.text, next.id);
@@ -415,32 +487,23 @@ async function dynamicMockTurn(
     const grounding = `Matched bank item topic ${route.item?.topic}: ${route.answer}. Phrase naturally in your own words, preserve the time limit fact.`;
     return speak(await modelPhrase(grounding, route.answer), route.item?.id);
   }
-  // Off-script relevance gate: candidate audio with no scenario topic and no
-  // pitch vocabulary (wrong script, echo fragment, unrelated talk) must not
-  // advance the objection set. Clarify who/what, raise nothing.
-  const relevant =
-    candidateTopics.length > 0 ||
-    /\b(cubby|paperless|bills?|mail|utility|utilities|city|residents?|telematics|gps|fleet|trucks?|tracking|save|saving|gary|can-am|centerville|farmington)\b/i.test(
-      candidateText,
-    );
-  if (!relevant) {
-    return speak("Sorry, who did you say you're with? What is this about?");
-  }
   // Pitch, stall, or unknown: let the model react, gate-checked. A model line
   // that agrees early or breaks guardrails is replaced by an unraised objection.
   try {
-    const reply = await interviewer.next({
-      def,
-      questionIndex: progress.questionIndex,
-      followUpsUsed: progress.followUpsUsed,
-      recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
-      candidateText,
-      grounding: `Already raised topics: ${raised.join(", ") || "none"}. Never repeat an objection or earlier wording. Acknowledge the candidate answer specifically first. Raise at most one new concern, then wait for their answer. Do not close or mention an invite unless they explicitly agreed to a time.`,
-    });
+    const reply = await Promise.race([
+      interviewer.next({
+        def,
+        questionIndex: progress.questionIndex,
+        followUpsUsed: progress.followUpsUsed,
+        recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
+        candidateText,
+        grounding: `Already raised topics: ${raised.join(", ") || "none"}. Never repeat an objection or earlier wording. Acknowledge the candidate answer specifically first. Raise at most one new concern, then wait for their answer. Do not close or mention an invite unless they explicitly agreed to a time.`,
+      }),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("model timeout")), 4000)),
+    ]);
     const gate = profile
       ? checkReply(profile, reply.text, { canClose: canClose(def, covered) })
       : { allowed: true, violations: [] as string[] };
-    if (reply.action === "close" && canClose(def, covered)) return closeNow();
     const priorLines = state.turns.map((turn) => turn.prospect.text.toLowerCase());
     const repeatedLine = priorLines.includes(reply.text.trim().toLowerCase());
     const replyTopic = topicOf(reply.text);

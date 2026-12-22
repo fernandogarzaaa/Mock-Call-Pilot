@@ -65,10 +65,22 @@ export function interviewerUserMessage(input: {
   const history = input.recentTurns.map((turn) => {
     const lines: string[] = [];
     if (turn.candidateText !== "") lines.push(`Candidate: ${turn.candidateText}`);
-    lines.push(`Interviewer: ${turn.prospect.text}`);
+    lines.push(
+      `${input.def.mode === "mock-call" ? "Prospect" : "Interviewer"}: ${turn.prospect.text}`,
+    );
     return lines.join("\n");
   });
   const budgetLeft = question ? question.followUpBudget - input.followUpsUsed : 0;
+  if (input.def.mode === "mock-call") {
+    return [
+      "The conversation so far:",
+      ...history,
+      `Candidate: ${input.candidateText}`,
+      ...(input.grounding ? ["", `Grounding for this reply: ${input.grounding}`] : []),
+      "",
+      "Answer with the JSON object.",
+    ].join("\n");
+  }
   return [
     question
       ? `Current question ${input.questionIndex + 1} of ${input.def.questions.length}: ${question.text}`

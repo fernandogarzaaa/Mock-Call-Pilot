@@ -437,7 +437,12 @@ export function splitSentences(text) {
     .filter(Boolean);
 }
 
-export function harnessCompletion({ finalLinePlayed, candidateConfirmed, manifest }) {
+export function harnessCompletion({
+  finalLinePlayed,
+  candidateConfirmed,
+  manifest,
+  voiceOutcomes,
+}) {
   const reasons = [];
   if (!finalLinePlayed) reasons.push("final_line_not_played");
   if (!candidateConfirmed) reasons.push("candidate_confirmation_missing");
@@ -447,7 +452,69 @@ export function harnessCompletion({ finalLinePlayed, candidateConfirmed, manifes
   if (!manifest.some((entry) => entry.speaker === "prospect" && entry.endMs > entry.startMs)) {
     reasons.push("prospect_voice_missing");
   }
+  const outcomes = voiceOutcomes ?? [];
+  const prospectTurns = manifest
+    .filter((entry) => entry.speaker === "prospect")
+    .map((entry) => entry.turnIndex);
+  if (
+    outcomes.length < prospectTurns.length ||
+    prospectTurns.some((turnIndex) => !outcomes.some((o) => o.turnIndex === turnIndex))
+  ) {
+    reasons.push("prospect_line_missing_outcome");
+  }
   return { complete: reasons.length === 0, reasons };
+}
+
+/** A confirmation counts only when it was audible: real audio bytes, at
+ *  least 400 ms (the gate's candidate floor), and a peak above the heard
+ *  threshold when an analyser exists. A silent Done never confirms. */
+export function confirmationHeard({ peakDb, hasAnalyser, durationMs, blobSize }) {
+  if (!(blobSize > 0)) return false;
+  if (!(durationMs >= 400)) return false;
+  if (hasAnalyser && !(peakDb >= HEARD_DB)) return false;
+  return true;
+}
+
+/** Real recording timing. stop() freezes the duration; later stops keep it. */
+export function createRecordingTimer(nowFn = () => performance.now()) {
+  const startedAt = nowFn();
+  let durationMs = 0;
+  let stopped = false;
+  return {
+    startedAt,
+    get durationMs() {
+      return stopped ? durationMs : Math.round(nowFn() - startedAt);
+    },
+    stop() {
+      if (!stopped) {
+        stopped = true;
+        durationMs = Math.max(0, Math.round(nowFn() - startedAt));
+      }
+      return durationMs;
+    },
+  };
+}
+
+/** Play an Audio element, resolving "ended" or "interrupted". Pause alone
+ *  fires neither ended nor error, so barge-in must resolve this promise
+ *  through the interrupt callback or playback wedges forever. */
+export function playInterruptibly(audio, onInterrupt) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      onInterrupt?.(null);
+      fn(value);
+    };
+    audio.addEventListener("ended", () => done(resolve, "ended"), { once: true });
+    audio.addEventListener("error", () => done(reject, new Error("playback_error")), {
+      once: true,
+    });
+    onInterrupt?.(() => done(resolve, "interrupted"));
+    const playing = audio.play();
+    if (playing?.catch) playing.catch(() => done(reject, new Error("autoplay")));
+  });
 }
 
 export function latencySummary(values) {

@@ -578,12 +578,20 @@ describe("voice harness core", () => {
     expect(splitSentences("One. Two? Three")).toEqual(["One.", "Two?", "Three"]);
     expect(latencySummary([100, 200, 300]).p50).toBe(200);
     const manifest = [
-      { speaker: "candidate", startMs: 0, endMs: 500 },
-      { speaker: "prospect", startMs: 600, endMs: 1200 },
+      { turnIndex: 1, speaker: "candidate", startMs: 0, endMs: 500 },
+      { turnIndex: 0, speaker: "prospect", startMs: 600, endMs: 1200 },
     ];
     expect(
-      harnessCompletion({ finalLinePlayed: true, candidateConfirmed: true, manifest }).complete,
+      harnessCompletion({
+        finalLinePlayed: true,
+        candidateConfirmed: true,
+        manifest,
+        voiceOutcomes: [{ turnIndex: 0, status: "played" }],
+      }).complete,
     ).toBe(true);
+    expect(
+      harnessCompletion({ finalLinePlayed: true, candidateConfirmed: true, manifest }).complete,
+    ).toBe(false);
     expect(
       harnessCompletion({ finalLinePlayed: true, candidateConfirmed: false, manifest }).complete,
     ).toBe(false);
@@ -606,5 +614,63 @@ describe("silence does not auto-start turns", async () => {
     expect(endpointer.feed(-60, 1000)).toBeNull();
     expect(endpointer.feed(-60, 2000)).toBe("speech_end");
     expect(endpointer.feed(-60, 5000)).toBeNull();
+  });
+});
+
+describe("verification fixes Dec 23", () => {
+  it("silent or short Done cannot confirm, audible Done can", async () => {
+    const { confirmationHeard, HEARD_DB } = await import("./call-core.js");
+    expect(
+      confirmationHeard({ peakDb: -70, hasAnalyser: true, durationMs: 2000, blobSize: 5000 }),
+    ).toBe(false);
+    expect(
+      confirmationHeard({
+        peakDb: HEARD_DB + 5,
+        hasAnalyser: true,
+        durationMs: 200,
+        blobSize: 5000,
+      }),
+    ).toBe(false);
+    expect(
+      confirmationHeard({ peakDb: HEARD_DB + 5, hasAnalyser: true, durationMs: 900, blobSize: 0 }),
+    ).toBe(false);
+    expect(
+      confirmationHeard({
+        peakDb: HEARD_DB + 5,
+        hasAnalyser: true,
+        durationMs: 900,
+        blobSize: 5000,
+      }),
+    ).toBe(true);
+  });
+
+  it("recording timer returns real start and duration", async () => {
+    const { createRecordingTimer } = await import("./call-core.js");
+    let now = 10000;
+    const timer = createRecordingTimer(() => now);
+    expect(timer.startedAt).toBe(10000);
+    now = 13400;
+    expect(timer.stop()).toBe(3400);
+    expect(timer.durationMs).toBe(3400);
+    now = 20000;
+    expect(timer.stop()).toBe(3400);
+  });
+
+  it("barge-in resolves the playback promise as interrupted", async () => {
+    const { playInterruptibly } = await import("./call-core.js");
+    const audio = new EventTarget();
+    audio.play = () => new Promise(() => {});
+    let interrupt = null;
+    const played = playInterruptibly(audio, (fn) => {
+      interrupt = fn;
+    });
+    expect(typeof interrupt).toBe("function");
+    interrupt();
+    await expect(played).resolves.toBe("interrupted");
+    const audio2 = new EventTarget();
+    audio2.play = () => Promise.resolve();
+    const ended = playInterruptibly(audio2, () => {});
+    audio2.dispatchEvent(new Event("ended"));
+    await expect(ended).resolves.toBe("ended");
   });
 });

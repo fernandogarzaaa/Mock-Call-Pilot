@@ -23,19 +23,27 @@ export class DeepgramSynthesizer implements Synthesizer {
     if (text.trim() === "") throw new SynthesizeError("tts_error", "empty text");
     const model = voice === "female" ? this.femaleModel : this.maleModel;
     let res: Response;
-    try {
-      res = await fetch(`${ENDPOINT}?model=${encodeURIComponent(model)}&encoding=mp3`, {
-        method: "POST",
-        headers: {
-          authorization: `Token ${this.apiKey}`,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ text }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch (err) {
-      const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
-      throw new SynthesizeError("tts_error", detail);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetch(`${ENDPOINT}?model=${encodeURIComponent(model)}&encoding=mp3`, {
+          method: "POST",
+          headers: {
+            authorization: `Token ${this.apiKey}`,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ text }),
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
+        throw new SynthesizeError("tts_error", detail);
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+        const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) * 1000 || 1000, 2000);
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      break;
     }
     if (!res.ok) {
       const reason = (await res.text().catch(() => "")).slice(0, 300);

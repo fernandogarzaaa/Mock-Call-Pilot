@@ -101,6 +101,11 @@ export class R2Storage implements Storage {
     return keys.sort();
   }
 
+  async delete(key: string): Promise<void> {
+    const res = await this.signer.fetch(this.url(key), { method: "DELETE" });
+    if (!res.ok && res.status !== 404)
+      throw new Error(`${key}: R2 DELETE failed with ${res.status}`);
+  }
   async readUrl(key: string, ttlSec: number): Promise<string> {
     const url = new URL(this.url(key));
     url.searchParams.set("X-Amz-Expires", String(ttlSec));

@@ -107,7 +107,7 @@ describe("admin ingestion and activation", () => {
     );
     expect(stored?.value.status).toBe("draft");
     expect(stored?.value.accessCodeHash).not.toContain("acme-code-123");
-    expect(stored?.value.accessCodeHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(stored?.value.accessCodeHash).toMatch(/^[0-9a-f]{32}:[0-9a-f]{128}$/);
 
     // Draft: candidate link does not work yet.
     const draft = await app.request("/call?code=acme-code-123&definition=acme-virtual-assistant");

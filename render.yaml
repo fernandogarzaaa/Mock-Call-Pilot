@@ -52,3 +52,29 @@ services:
       # every restart and generated lines go text-only. Entered in the dashboard.
       - key: SPEECH_SECRET
         sync: false
+  - type: web
+    name: mock-call-pilot-preview
+    runtime: docker
+    plan: free
+    region: oregon
+    branch: feat/voice-harness
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeploy: false
+    envVars:
+      - key: MODE
+        value: live
+      - key: STT
+        value: groq
+      - key: TTS
+        value: deepgram
+      - key: DEEPGRAM_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: VOICE_HARNESS_DEFINITIONS
+        value: pilot,gary-stringham-outreach-and-appointment-setter-sdr
+      - key: REVIEWER_GRANT_SECRET
+        sync: false

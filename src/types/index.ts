@@ -97,6 +97,7 @@ export interface CallTurn {
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
 export interface InterviewProgress {
   definitionId: string;
+  definitionVersion?: number;
   /** Definition mode at session start, so the dashboard reads right even after deactivation. */
   mode?: "interviewer" | "mock-call";
   /** Index of the question being asked. Equals questions.length once the closing was said. */
@@ -107,6 +108,8 @@ export interface InterviewProgress {
   raisedBankIds?: string[];
   handledBankIds?: string[];
   emptyTurns?: number;
+  confirmPending?: boolean;
+  harnessEnabled?: boolean;
 }
 
 /** What happened when the page tried to speak one prospect line. Recorded per turn so a
@@ -114,7 +117,7 @@ export interface InterviewProgress {
 export interface VoiceOutcome {
   /** Turn index the line belongs to (0 is the opening). */
   turnIndex: number;
-  status: "played" | "failed";
+  status: "played" | "failed" | "interrupted";
   /** Chunks the line was split into for the vendor cap. */
   chunks: number;
   /** Milliseconds from speech request to first audio ready, when measured. */
@@ -200,6 +203,7 @@ export interface Storage {
   readUrl(key: string, ttlSec: number): Promise<string>;
   /** Every key under a prefix, sorted. Dashboard and definition listing read through this. */
   list(prefix: string): Promise<string[]>;
+  delete?(key: string): Promise<void>;
 }
 
 export type TurnInput = { text: string } | { sttError: "stt_error" | "stt_timeout" };

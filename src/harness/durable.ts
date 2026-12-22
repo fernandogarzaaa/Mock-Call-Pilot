@@ -148,3 +148,37 @@ export function verifyRecordingMedia(
   }
   return { ok: reasons.length === 0, reasons, decoded: false };
 }
+
+export async function pruneRetention(
+  storage: Storage,
+  nowMs: number,
+  days = 90,
+): Promise<string[]> {
+  if (!storage.delete) return [];
+  const cutoff = nowMs - days * 86_400_000;
+  const deleted: string[] = [];
+  for (const key of await storage.list("sessions/")) {
+    if (!key.endsWith("/state.json")) continue;
+    const loaded = await storage
+      .getJson<{ startedAt?: string; endedAt?: string }>(key)
+      .catch(() => null);
+    const at = Date.parse(loaded?.value.endedAt ?? loaded?.value.startedAt ?? "");
+    if (!Number.isNaN(at) && at < cutoff) {
+      const prefix = key.slice(0, -"state.json".length);
+      for (const k of await storage.list(prefix)) {
+        await storage.delete(k);
+        deleted.push(k);
+      }
+    }
+  }
+  for (const prefix of ["reliability/feedback/", "reliability/uploads/", "reliability/scoring/"]) {
+    for (const key of await storage.list(prefix)) {
+      const loaded = await storage.getJson<{ createdAt?: number }>(key).catch(() => null);
+      if (loaded?.value.createdAt && loaded.value.createdAt < cutoff) {
+        await storage.delete(key);
+        deleted.push(key);
+      }
+    }
+  }
+  return deleted;
+}

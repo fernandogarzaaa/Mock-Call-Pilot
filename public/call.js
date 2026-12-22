@@ -2,7 +2,9 @@ import {
   callControls,
   callCopy,
   callPhase,
+  confirmationHeard,
   createEndpointer,
+  createRecordingTimer,
   formatRemaining,
   HEARD_DB,
   initials,
@@ -15,6 +17,7 @@ import {
   PRESENCE_WORDS,
   peakDb,
   pickMimeType,
+  playInterruptibly,
   postWithRetry,
   presenceState,
   recordingExtension,
@@ -767,8 +770,10 @@ function readMeter() {
     const event = state.endpointer.feed(db, performance.now(), state.speech !== null);
     if (event === "barge_in" && state.speech) {
       state.harnessInterrupted = true;
+      // Resolve the playback promise as interrupted; pause alone fires
+      // neither ended nor error and would wedge the line forever.
+      state.speech.interrupt?.();
       stopVoice();
-      speechSeq++;
       state.speech = null;
       setSpeaking(false);
       if (!state.turn && !state.busy && !state.pending) onSpeak();
@@ -876,9 +881,15 @@ function record(stream) {
     recorder.addEventListener("stop", finish, { once: true });
     recorder.addEventListener("error", finish, { once: true });
   });
+  const timer = createRecordingTimer();
   recorder.start();
   return {
+    startedAt: timer.startedAt,
+    get durationMs() {
+      return timer.durationMs;
+    },
     stop() {
+      timer.stop();
       if (recorder.state !== "inactive") recorder.stop();
       return stopped;
     },
@@ -946,6 +957,8 @@ function resetCall() {
   state.manifest = [];
   state.endpointer = cfg.voiceHarness ? createEndpointer() : null;
   state.candidateConfirmed = false;
+  state.awaitingConfirmation = false;
+  state.harnessInterrupted = false;
   state.lines = [];
   state.status = "";
 }
@@ -1044,6 +1057,17 @@ function speakLine(text, token, turnIndex) {
   };
   setSpeaking(true);
   updateControls();
+  let interrupted = false;
+  let interruptPlayback = null;
+  let wakeInterrupt;
+  const interruptWake = new Promise((resolve) => {
+    wakeInterrupt = resolve;
+  });
+  const interrupt = () => {
+    interrupted = true;
+    interruptPlayback?.();
+    wakeInterrupt();
+  };
 
   const fetchChunk = async (index) => {
     const form = new FormData();
@@ -1062,9 +1086,7 @@ function speakLine(text, token, turnIndex) {
         continue;
       }
       if (response.ok) break;
-      break; // One retry layer only: server owns Groq backoff.
-      if (attempt === 2) break;
-      await sleep(500 * (attempt + 1));
+      break; // One retry layer only: server owns provider backoff.
     }
     if (!response?.ok) {
       const detail = await response
@@ -1096,16 +1118,15 @@ function speakLine(text, token, turnIndex) {
         if (state.prospectDest) source.connect(state.prospectDest);
       } catch (error) {
         if (error?.message === "audio_context_suspended") throw error;
-        // Plain playback below; outcome still records that it played.
+        throw new Error("recording_graph_failed");
       }
     }
     try {
-      await new Promise((resolve, reject) => {
-        audio.addEventListener("ended", resolve, { once: true });
-        audio.addEventListener("error", () => reject(new Error("playback_error")), { once: true });
-        audio.play().catch(() => reject(new Error("autoplay")));
+      return await playInterruptibly(audio, (fn) => {
+        interruptPlayback = fn;
       });
     } finally {
+      interruptPlayback = null;
       if (state.voice === audio) state.voice = null;
       state.voiceSource = null;
       URL.revokeObjectURL(url);
@@ -1118,18 +1139,31 @@ function speakLine(text, token, turnIndex) {
       // Avoid an unhandled rejection if playback of an earlier chunk fails first.
       nextFetch.catch(() => {});
       for (let index = 0; index < chunks.length; index++) {
-        const blob = await nextFetch;
+        const blob = await Promise.race([nextFetch, interruptWake.then(() => null)]);
+        if (interrupted || blob === null) {
+          interrupted = true;
+          break;
+        }
         if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
         if (index === 0) outcome.fetchMs = Math.round(performance.now() - startedAt);
         if (index + 1 < chunks.length) {
           nextFetch = fetchChunk(index + 1);
           nextFetch.catch(() => {});
         }
-        await playBlob(blob);
+        const playback = await playBlob(blob);
+        if (playback === "interrupted" || interrupted) {
+          interrupted = true;
+          break;
+        }
         if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
       }
-      outcome.status = "played";
       outcome.playMs = Math.round(performance.now() - startedAt - (outcome.fetchMs ?? 0));
+      if (interrupted) {
+        outcome.status = "interrupted";
+        outcome.reason = "barge_in";
+      } else {
+        outcome.status = "played";
+      }
     } catch (error) {
       outcome.reason = error instanceof Error ? error.message : "unknown";
       outcome.status = "failed";
@@ -1145,7 +1179,7 @@ function speakLine(text, token, turnIndex) {
         text,
         startMs: Math.round(startedAt - state.startedAt),
         endMs: Math.round(performance.now() - state.startedAt),
-        interrupted: state.harnessInterrupted || undefined,
+        interrupted: interrupted || state.harnessInterrupted || undefined,
         latency: {
           speechEndToFirstAudioMs: state.speechEndAt
             ? Math.round(startedAt + (outcome.fetchMs ?? 0) - state.speechEndAt)
@@ -1162,7 +1196,7 @@ function speakLine(text, token, turnIndex) {
     }
     return outcome;
   })();
-  state.speech = { promise: run };
+  state.speech = { promise: run, interrupt };
   return run;
 }
 
@@ -1182,6 +1216,7 @@ async function awaitSpeech() {
 }
 
 function stopVoice() {
+  state.speech?.interrupt?.();
   if (state.voice) {
     state.voice.pause();
     state.voice = null;
@@ -1282,15 +1317,29 @@ async function doDone() {
       turnIndex: state.turnIndex,
       speaker: "candidate",
       text: "",
-      startMs: Math.max(0, clientMs - 1000),
+      startMs:
+        typeof recording.startedAt === "number"
+          ? Math.max(0, Math.round(recording.startedAt - state.startedAt))
+          : Math.max(0, clientMs - Math.round(recording.durationMs ?? 0)),
       endMs: clientMs,
       latency: {},
       cost: {},
     });
     if (state.awaitingConfirmation) {
+      const heard = confirmationHeard({
+        peakDb: state.turnPeak,
+        hasAnalyser: state.analyser !== null,
+        durationMs: recording.durationMs ?? 0,
+        blobSize: blob.size,
+      });
+      state.pending = null;
+      if (!heard) {
+        setStatus("We did not hear your confirmation. Please confirm out loud, then press Done.");
+        updateControls();
+        return;
+      }
       state.candidateConfirmed = true;
       state.awaitingConfirmation = false;
-      state.pending = null;
       beginFinish("candidate_ended");
       return;
     }
@@ -1444,6 +1493,12 @@ async function upload() {
     form.append("prospectAudio", state.prospectBlob, `prospect.${recordingExtension(type)}`);
   }
 
+  try {
+    await uploadRecordingChunks(state.blob, state.id);
+  } catch {}
+  try {
+    await uploadRecordingChunks(state.blob, state.id);
+  } catch {}
   let response = null;
   try {
     response = await postWithRetry(fetch, `/api/s/${state.id}/end`, form);
@@ -1506,7 +1561,11 @@ async function uploadRecordingChunks(blob, uploadId) {
       try {
         const response = await fetch(`/api/uploads/${uploadId}/chunks/${index}`, {
           method: "POST",
-          headers: { "x-total-chunks": String(total), "x-chunk-sha256": digest },
+          headers: {
+            "x-total-chunks": String(total),
+            "x-chunk-sha256": digest,
+            "x-access-code": code,
+          },
           body: bytes,
         });
         acked = response.ok;

@@ -113,7 +113,17 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
   if (value.interview !== undefined) {
     const interview = value.interview;
     if (!isRecord(interview)) return null;
-    const { definitionId, mode, questionIndex, followUpsUsed, raisedBankIds } = interview;
+    const {
+      definitionId,
+      definitionVersion,
+      mode,
+      questionIndex,
+      followUpsUsed,
+      raisedBankIds,
+      handledBankIds,
+      emptyTurns,
+      confirmPending,
+    } = interview;
     if (typeof definitionId !== "string" || definitionId === "") return null;
     if (mode !== undefined && mode !== "interviewer" && mode !== "mock-call") return null;
     if (!Number.isInteger(questionIndex) || (questionIndex as number) < 0) return null;
@@ -123,10 +133,24 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       mode: mode as "interviewer" | "mock-call" | undefined,
       questionIndex: questionIndex as number,
       followUpsUsed: followUpsUsed as number,
+      ...(typeof definitionVersion === "number" ? { definitionVersion } : {}),
+      ...(typeof definitionVersion === "number" ? { definitionVersion } : {}),
       ...(Array.isArray(raisedBankIds) &&
       raisedBankIds.every((id) => typeof id === "string" && id.length <= 120)
         ? { raisedBankIds: raisedBankIds.slice(0, 100) as string[] }
         : {}),
+      ...(Array.isArray(handledBankIds) &&
+      handledBankIds.every((id) => typeof id === "string" && id.length <= 120)
+        ? { handledBankIds: handledBankIds.slice(0, 100) as string[] }
+        : {}),
+      ...(Number.isInteger(emptyTurns) ? { emptyTurns: emptyTurns as number } : {}),
+      ...(typeof confirmPending === "boolean" ? { confirmPending } : {}),
+      ...(Array.isArray(handledBankIds) &&
+      handledBankIds.every((id) => typeof id === "string" && id.length <= 120)
+        ? { handledBankIds: handledBankIds.slice(0, 100) as string[] }
+        : {}),
+      ...(Number.isInteger(emptyTurns) ? { emptyTurns: emptyTurns as number } : {}),
+      ...(typeof confirmPending === "boolean" ? { confirmPending } : {}),
     };
   }
   if (endReason !== undefined) {

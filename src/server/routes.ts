@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import {
@@ -6,6 +6,7 @@ import {
   enqueueScoringDurable,
   loadUpload,
   putChunkDurable,
+  recoverScoringDurable,
   runScoringDurable,
   uploadMissing,
   verifyRecordingMedia,
@@ -14,6 +15,7 @@ import { completionGate, harnessEnabled, parseManifest, splitSentences } from ".
 import { estimateManifestCost, summarizeManifest } from "../harness/metrics.ts";
 import { validateFeedback } from "../harness/patterns.ts";
 import { validateManifestEvents, verifyReviewerGrant } from "../harness/reliability.ts";
+import { lintDefinition } from "../harness/router.ts";
 
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { definitionLines } from "../interviewer/definition.ts";
@@ -244,7 +246,7 @@ function parseVoiceOutcomes(raw: unknown): VoiceOutcome[] {
     if (typeof entry !== "object" || entry === null) continue;
     const e = entry as Record<string, unknown>;
     if (!Number.isInteger(e.turnIndex) || (e.turnIndex as number) < 0) continue;
-    if (e.status !== "played" && e.status !== "failed") continue;
+    if (e.status !== "played" && e.status !== "failed" && e.status !== "interrupted") continue;
     const outcome: VoiceOutcome = {
       turnIndex: e.turnIndex as number,
       status: e.status,
@@ -334,6 +336,27 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const scorer = deps.scorer ?? new UnavailableScorer();
   const generator = deps.generator ?? new UnavailableGenerator();
   const adminCode = deps.adminCode ?? "";
+  const signPractice = (state: unknown) =>
+    ({
+      ...(state as Record<string, unknown>),
+      _sig: createHmac("sha256", speechSecret || "practice")
+        .update(JSON.stringify(state))
+        .digest("hex"),
+    }) as never;
+  const practiceSigOk = (raw: unknown): boolean => {
+    try {
+      const v = typeof raw === "string" ? JSON.parse(raw) : raw;
+      if (!v || typeof v !== "object") return false;
+      const { _sig, ...rest } = v as Record<string, unknown>;
+      if (typeof _sig !== "string") return false;
+      const exp = createHmac("sha256", speechSecret || "practice")
+        .update(JSON.stringify(rest))
+        .digest("hex");
+      return _sig.length === exp.length && timingSafeEqual(Buffer.from(_sig), Buffer.from(exp));
+    } catch {
+      return false;
+    }
+  };
 
   /** Repo definitions answer to the shared code; stored ones to their own code only. */
   const codeOpens = (resolved: ResolvedDefinition, given: unknown): boolean =>
@@ -355,12 +378,29 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const speechLimit = bodyLimit({ maxSize: SPEECH_BODY_LIMIT, onError: tooLarge });
   const adminLimit = bodyLimit({ maxSize: ADMIN_BODY_LIMIT, onError: tooLarge });
 
+  app.use("*", async (c, next) => {
+    await next();
+    c.header(
+      "content-security-policy",
+      "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; media-src 'self' blob:; connect-src 'self'; img-src 'self' data:",
+    );
+    c.header("strict-transport-security", "max-age=31536000; includeSubDomains");
+  });
   app.get("/healthz", (c) => c.text("ok"));
   app.use("*", async (c, next) => {
     await next();
     c.header("x-content-type-options", "nosniff");
     c.header("referrer-policy", "no-referrer");
     c.header("cache-control", "no-store");
+  });
+  const rateBuckets = new Map<string, { count: number; reset: number }>();
+  app.use("/api/*", async (c, next) => {
+    const key = `${c.req.header("x-forwarded-for") ?? "local"}:${c.req.path.split("/").slice(0, 3).join("/")}`;
+    const nowMs = Date.now();
+    const bucket = rateBuckets.get(key);
+    if (!bucket || bucket.reset < nowMs) rateBuckets.set(key, { count: 1, reset: nowMs + 60_000 });
+    else if (++bucket.count > 600) return c.json({ error: "rate_limited" }, 429);
+    await next();
   });
   app.get("/readyz", (c) => {
     const fakeInLive =
@@ -443,6 +483,16 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!codeOpens(resolved, fields.code)) return c.json({ error: "bad_code" }, 403);
       if (badName) return c.json({ error: "bad_name" }, 422);
       const def = resolved.definition;
+      for (const key of await storage.list("sessions/")) {
+        if (!key.endsWith("/state.json")) continue;
+        const prior = await storage.getJson<SessionState>(key).catch(() => null);
+        if (
+          prior?.value.endedAt &&
+          prior.value.name.toLowerCase() === name.toLowerCase() &&
+          prior.value.interview?.definitionId === def.id
+        )
+          return c.json({ error: "final_already_completed" }, 409);
+      }
       const state = freshInterviewState(
         def,
         id,
@@ -508,7 +558,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       );
       return c.json(
         {
-          state,
+          state: signPractice(state),
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
           progress: interviewProgress(def, asSession(state)),
@@ -520,7 +570,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const state = freshPractice(config.script, now());
     return c.json(
       {
-        state,
+        state: signPractice(state),
         maxCallMinutes: config.maxCallMinutes,
         openingText: state.turns[0]?.prospect.text ?? null,
       },
@@ -532,7 +582,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const form = await readForm(c);
     const audio = await audioBytes(form);
     const clientMs = nonNegativeNumber(form.clientMs);
-    const practice = parsePracticeState(form.state, config.script);
+    const practice = practiceSigOk(form.state)
+      ? parsePracticeState(form.state, config.script)
+      : null;
     if (audio === null || clientMs === null || practice === null) {
       return c.json({ error: "bad_request" }, 422);
     }
@@ -566,13 +618,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             input,
             clientMs,
             interviewer,
-            harnessEnabled(deps.voiceHarnessDefinitions, resolved.definition.id),
+            state.interview?.harnessEnabled ??
+              harnessEnabled(deps.voiceHarnessDefinitions, resolved.definition.id),
           )
       : await turnStep(config.script, config.maxCallMinutes, state, input, clientMs, picker, at);
     const result: TurnResult & { state: ReturnType<typeof toPractice> } = {
       text: step.displayText,
       ended: step.ended,
-      state: toPractice(step.state),
+      state: signPractice(toPractice(step.state)),
       progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
@@ -791,9 +844,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         if (state.interview) {
           const def = (await registry.get(state.interview.definitionId))?.definition;
           if (def && (!completion || completion.complete)) {
+            await recoverScoringDurable(storage).catch(() => []);
             await enqueueScoringDurable(storage, id, true);
             await runScoringDurable(storage, id, async () => {
-              const card = attachEvidenceTimestamps(await scorer.score(def, state.turns), manifest);
+              const card = attachEvidenceTimestamps(
+                await scorer.score(def, state.turns),
+                manifest.map((entry) =>
+                  entry.speaker === "candidate" && !entry.text
+                    ? { ...entry, text: state.turns[entry.turnIndex]?.candidateText ?? "" }
+                    : entry,
+                ),
+              );
               const existingCard = await storage.getJson<ScoreCard>(scoreCardKey(id));
               await storage.putJson(scoreCardKey(id), card, existingCard?.generation ?? "0");
             });
@@ -831,12 +892,26 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   });
 
   app.post("/api/uploads/:uploadId/chunks/:index", async (c) => {
+    const chunkCode = c.req.header("x-access-code");
+    if (!(codeMatches(config.accessCode, chunkCode) || (await registry.codeOpensAny(chunkCode))))
+      return c.json({ error: "bad_code" }, 403);
+    if (!(codeMatches(config.accessCode, chunkCode) || (await registry.codeOpensAny(chunkCode))))
+      return c.json({ error: "bad_code" }, 403);
     const uploadId = c.req.param("uploadId");
     const index = Number(c.req.param("index"));
     const total = Number(c.req.header("x-total-chunks") ?? "0");
     const digest = c.req.header("x-chunk-sha256") ?? "";
-    if (!Number.isInteger(index) || total <= 0) return c.json({ error: "bad_chunk" }, 422);
+    if (
+      !Number.isInteger(index) ||
+      index < 0 ||
+      total <= 0 ||
+      total > 64 ||
+      index >= total ||
+      !/^[a-zA-Z0-9_.-]{1,80}$/.test(uploadId)
+    )
+      return c.json({ error: "bad_chunk" }, 422);
     const bytes = new Uint8Array(await c.req.arrayBuffer());
+    if (bytes.byteLength > 512 * 1024) return c.json({ error: "chunk_too_large" }, 413);
     try {
       const result = await putChunkDurable(storage, uploadId, total, index, bytes, digest);
       return c.json(result);
@@ -855,10 +930,33 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     });
   });
 
+  const reviewerGate = async (c: Context) => {
+    const token = c.req.query("reviewer");
+    if (!token)
+      return process.env.REQUIRE_RECORDING_AUTH === "1"
+        ? c.json({ error: "reviewer_denied", reason: "auth_required" }, 403)
+        : null;
+    const secret = process.env.REVIEWER_GRANT_SECRET ?? "";
+    if (!secret) return c.json({ error: "reviewer_denied", reason: "secret_unset" }, 403);
+    const check = verifyReviewerGrant(token, secret, {
+      tenantId: c.req.query("tenant") ?? "",
+      sessionId: c.req.param("id") ?? "",
+      revision: c.req.query("revision") ?? "",
+    });
+    if (!check.ok) return c.json({ error: "reviewer_denied", reason: check.reason }, 403);
+    await appendAuditDurable(storage, {
+      actor: check.grant?.reviewer ?? "unknown",
+      action: "read",
+      sessionId: c.req.param("id") ?? "",
+      tenantId: check.grant?.tenantId ?? "",
+    });
+    return null;
+  };
   app.get("/r/:id", async (c) => {
     const reviewerToken = c.req.query("reviewer");
     if (reviewerToken) {
       const secret = process.env.REVIEWER_GRANT_SECRET ?? "";
+      if (!secret) return c.json({ error: "reviewer_denied", reason: "secret_unset" }, 403);
       const check = verifyReviewerGrant(reviewerToken, secret, {
         tenantId: c.req.query("tenant") ?? "",
         sessionId: c.req.param("id"),
@@ -885,6 +983,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   });
 
   app.get("/r/:id/scorecard.json", async (c) => {
+    const gate = await reviewerGate(c);
+    if (gate) return gate;
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
@@ -893,6 +993,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   });
 
   app.get("/r/:id/audio", async (c) => {
+    const gate = await reviewerGate(c);
+    if (gate) return gate;
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<SessionState>(stateKey(id));
@@ -900,7 +1002,22 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.redirect(await storage.readUrl(loaded.value.audio.key, AUDIO_URL_TTL_SEC), 302);
   });
 
+  app.get("/r/:id/prospect-audio", async (c) => {
+    const gate = await reviewerGate(c);
+    if (gate) return gate;
+    const id = c.req.param("id");
+    if (!ID_PATTERN.test(id)) return c.notFound();
+    const loaded = await storage.getJson<SessionState>(stateKey(id));
+    if (!loaded?.value.prospectAudio) return c.notFound();
+    return c.redirect(
+      await storage.readUrl(loaded.value.prospectAudio.key, AUDIO_URL_TTL_SEC),
+      302,
+    );
+  });
+
   app.get("/r/:id/transcript.json", async (c) => {
+    const gate = await reviewerGate(c);
+    if (gate) return gate;
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<Transcript>(transcriptKey(id));
@@ -921,9 +1038,16 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         503,
       );
     }
-    if (!adminOk(given)) {
+    const cookie = c.req.header("cookie") ?? "";
+    const cookieCode = cookie.match(/(?:^|; )admin_code=([^;]+)/)?.[1];
+    if (!adminOk(given) && !adminOk(cookieCode ? decodeURIComponent(cookieCode) : undefined)) {
       return c.html(await messagePage("Admin code needed", "Check the admin link.", demo), 403);
     }
+    if (adminOk(given))
+      c.header(
+        "set-cookie",
+        `admin_code=${encodeURIComponent(String(given))}; HttpOnly; SameSite=Strict; Path=/admin; Max-Age=3600`,
+      );
     return null;
   };
 
@@ -1078,6 +1202,33 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.html(await adminIngestedPage(demo, adminCode, id, candidateCode), 201);
   });
 
+  app.post("/admin/scoring/recover", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const recovered = await recoverScoringDurable(storage);
+    await appendAuditDurable(storage, {
+      actor: "admin",
+      action: "scoring_recover",
+      sessionId: recovered.join(","),
+      tenantId: "",
+    });
+    return c.json({ recovered });
+  });
+  app.post("/admin/retention/prune", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const { pruneRetention } = await import("../harness/durable.ts");
+    const deleted = await pruneRetention(storage, Date.now());
+    await appendAuditDurable(storage, {
+      actor: "admin",
+      action: "retention_prune",
+      sessionId: String(deleted.length),
+      tenantId: "",
+    });
+    return c.json({ deleted: deleted.length });
+  });
   app.get("/admin/definitions/:id", async (c) => {
     const gate = await adminGate(c, c.req.query("code"));
     if (gate) return gate;
@@ -1110,6 +1261,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const gate = await adminGate(c, form.adminCode);
     if (gate) return gate;
     const id = c.req.param("id");
+    if (status === "active" && id) {
+      const stored = await store.get(id);
+      if (stored && stored.definition.mode === "mock-call") {
+        const lint = lintDefinition(stored.definition);
+        if (lint.errors.length > 0)
+          return c.json({ error: "definition_lint", errors: lint.errors }, 422);
+      }
+    }
     const record = id ? await store.setStatus(id, status) : null;
     if (!record) return c.notFound();
     registry.invalidate();

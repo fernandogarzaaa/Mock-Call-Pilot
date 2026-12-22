@@ -42,18 +42,25 @@ export class GroqTranscriber implements Transcriber {
     form.append("temperature", "0");
 
     let res: Response;
-    try {
-      res = await fetch(ENDPOINT, {
-        method: "POST",
-        headers: { authorization: `Bearer ${this.apiKey}` },
-        body: form,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
-      });
-    } catch (err) {
-      const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
-      throw new TranscribeError(isTimeout(err) ? "stt_timeout" : "stt_error", detail);
+    for (let attempt = 0; ; attempt++) {
+      try {
+        res = await fetch(ENDPOINT, {
+          method: "POST",
+          headers: { authorization: `Bearer ${this.apiKey}` },
+          body: form,
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+      } catch (err) {
+        const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
+        throw new TranscribeError(isTimeout(err) ? "stt_timeout" : "stt_error", detail);
+      }
+      if ((res.status === 429 || res.status >= 500) && attempt === 0) {
+        const wait = Math.min(Number(res.headers.get("retry-after") ?? 1) * 1000 || 1000, 2000);
+        await new Promise((r) => setTimeout(r, wait));
+        continue;
+      }
+      break;
     }
-    // Includes 429, the free tier's rate limit: the turn falls back like any other failure.
     if (!res.ok) {
       const reason = (await res.text().catch(() => "")).slice(0, 300);
       throw new TranscribeError("stt_error", `Groq answered ${res.status}: ${reason}`);
