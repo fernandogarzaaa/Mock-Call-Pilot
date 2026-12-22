@@ -1,6 +1,6 @@
 import type { GeneratorClient } from "../prospect/claude.ts";
 import type { CallTurn } from "../types/index.ts";
-import type { InterviewDefinition } from "./definition.ts";
+import { definitionRevision, type InterviewDefinition } from "./definition.ts";
 import type { Interviewer, InterviewerInput, InterviewerReply } from "./engine.ts";
 import { InterviewerError } from "./engine.ts";
 import type { DefinitionGenerator, IngestInput } from "./generate.ts";
@@ -248,10 +248,12 @@ export class ClaudeInterviewer implements Interviewer {
   }
 
   async next(input: InterviewerInput): Promise<InterviewerReply> {
-    let systemPrompt = this.#prompts.get(`${input.def.id}@${input.def.version}`);
+    const revision = definitionRevision(input.def);
+    let systemPrompt = this.#prompts.get(revision);
     if (systemPrompt === undefined) {
       systemPrompt = interviewerSystemPrompt(input.def);
-      this.#prompts.set(`${input.def.id}@${input.def.version}`, systemPrompt);
+      if (this.#prompts.size >= 50) this.#prompts.clear();
+      this.#prompts.set(revision, systemPrompt);
     }
     const parsed = (await askJson(
       this.#client,
@@ -303,11 +305,16 @@ export class ClaudeScorer implements Scorer {
       );
     } catch (error) {
       const kind = error instanceof InterviewerError ? error.kind : "interviewer_error";
-      return unavailableScoreCard(def, turns, `Scoring failed (${kind}).`);
+      return {
+        ...unavailableScoreCard(def, turns, `Scoring failed (${kind}).`),
+        retryable: kind !== "interviewer_refusal",
+      };
     }
     return (
-      parseScoreCard(def, turns, raw) ??
-      unavailableScoreCard(def, turns, "Scoring returned an invalid scorecard.")
+      parseScoreCard(def, turns, raw) ?? {
+        ...unavailableScoreCard(def, turns, "Scoring returned an invalid scorecard."),
+        retryable: true,
+      }
     );
   }
 }

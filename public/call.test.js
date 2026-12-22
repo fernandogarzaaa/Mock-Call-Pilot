@@ -1,0 +1,555 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { FakeInterviewer } from "../src/interviewer/engine.ts";
+import { FakePicker } from "../src/picker/fake.ts";
+import { fixtureScript } from "../src/script/fixture.ts";
+import { buildApp } from "../src/server/app.ts";
+import { FsStorage } from "../src/storage/fs.ts";
+import { FakeTranscriber } from "../src/stt/fake.ts";
+import { FakeSynthesizer } from "../src/tts/fake.ts";
+import { SynthesizeError } from "../src/types/index.ts";
+
+const CODE = "open-sesame";
+const CLIENT = {
+  id: "acme-roofing-sdr",
+  version: 1,
+  client: { slug: "acme", name: "Acme" },
+  role: "SDR",
+  mode: "mock-call",
+  demo: false,
+  interviewer: { name: "Pat", tone: "busy polite", objective: "resist" },
+  candidate: { title: "t", instructions: "i", recordingNotice: "n", clientDetails: "c" },
+  maxCallMinutes: 10,
+  opening: "Hello?",
+  closing: "Okay, see you then.",
+  questions: [
+    {
+      id: "hail",
+      text: "We already had the roof looked at after the hail.",
+      competencies: ["pitch"],
+      probes: [],
+      followUpBudget: 1,
+    },
+  ],
+  competencies: [
+    {
+      id: "pitch",
+      label: "Pitch",
+      weight: 1,
+      anchors: { poor: "p", mixed: "m", good: "g", excellent: "e" },
+    },
+  ],
+};
+
+class El extends EventTarget {
+  constructor(tag) {
+    super();
+    this.tagName = tag.toUpperCase();
+    this.childNodes = [];
+    this.dataset = {};
+    this.style = {};
+    this.attributes = {};
+    Object.assign(this, { className: "", id: "", value: "", hidden: false, disabled: false });
+    Object.assign(this, { checked: false, type: "", htmlFor: "", readOnly: false, maxLength: 0 });
+    Object.assign(this, { autocomplete: "", placeholder: "", href: "", download: "" });
+    this.classList = {
+      remove: (name) => {
+        this.className = this.className
+          .split(" ")
+          .filter((part) => part !== name)
+          .join(" ");
+      },
+    };
+  }
+  append(...nodes) {
+    this.childNodes.push(...nodes);
+  }
+  replaceChildren(...nodes) {
+    this.childNodes = nodes;
+  }
+  setAttribute(name, value) {
+    this.attributes[name] = value;
+  }
+  get lastElementChild() {
+    return this.childNodes[this.childNodes.length - 1];
+  }
+  get textContent() {
+    return this.childNodes
+      .map((node) => (node instanceof El ? node.textContent : String(node)))
+      .join(" ");
+  }
+  set textContent(text) {
+    this.childNodes = [text];
+  }
+  all(test) {
+    return this.childNodes.flatMap((node) =>
+      node instanceof El ? [...(test(node) ? [node] : []), ...node.all(test)] : [],
+    );
+  }
+  querySelectorAll(selector) {
+    return this.all((node) => node.className.split(" ").includes(selector.slice(1)));
+  }
+  querySelector(selector) {
+    return this.querySelectorAll(selector)[0] ?? null;
+  }
+  focus() {}
+  scrollIntoView() {}
+  click() {
+    this.dispatchEvent(new Event("click"));
+  }
+}
+
+const cleanups = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+async function openCall({
+  speechFails,
+  trackLevel = 0.3,
+  breakUploads = false,
+  client = CLIENT,
+} = {}) {
+  const dir = await mkdtemp(join(tmpdir(), "mock-call-client-"));
+  cleanups.push(() => rm(dir, { recursive: true, force: true }));
+  const realTimeout = setTimeout;
+  vi.useFakeTimers({
+    toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "performance", "Date"],
+    now: Date.parse("2026-12-23T10:00:00Z"),
+  });
+  const storage = new FsStorage(dir, "s");
+  const fakeVoice = new FakeSynthesizer();
+  const spoken = [];
+  const app = buildApp({
+    config: {
+      mode: "live",
+      script: fixtureScript,
+      maxCallMinutes: 30,
+      maxCallMinutesIsDemo: false,
+      noticeText: "NOTICE",
+      clientDetails: "CLIENT",
+      taskInstructions: "TASK",
+      accessCode: CODE,
+    },
+    storage,
+    transcriber: new FakeTranscriber(),
+    synthesizer: {
+      synthesize: async (text, voice) => {
+        spoken.push(text);
+        if (speechFails?.(text)) throw speechFails(text);
+        return fakeVoice.synthesize(text, voice);
+      },
+    },
+    picker: new FakePicker(fixtureScript),
+    speechSecret: "test-speech-secret",
+    definitions: new Map([[client.id, client]]),
+    interviewer: new FakeInterviewer(),
+    voiceHarnessDefinitions: CLIENT.id,
+  });
+
+  const room = {
+    level: 0.0005,
+    says: "",
+    playing: 0,
+    requests: [],
+    inFlight: 0,
+    lineMs: 1500,
+    mics: 0,
+  };
+  const page = await (await app.request(`/call?code=${CODE}&definition=${CLIENT.id}`)).text();
+  const root = new El("main");
+  const cfg = new El("script");
+  cfg.textContent = /id="cfg">([\s\S]*?)<\/script>/.exec(page)[1];
+  const documentStub = new El("document");
+  Object.assign(documentStub, {
+    createElement: (tag) => new El(tag),
+    getElementById: (id) => (id === "cfg" ? cfg : root),
+    body: new El("body"),
+    hidden: false,
+  });
+
+  class Recorder extends EventTarget {
+    static isTypeSupported = (type) => type.startsWith("audio/webm");
+    state = "inactive";
+    mimeType = "audio/webm;codecs=opus";
+    constructor(stream) {
+      super();
+      this.stream = stream;
+    }
+    start() {
+      this.state = "recording";
+    }
+    stop() {
+      this.state = "inactive";
+      const bytes = new Uint8Array(this.stream.kind === "mix" ? 600_000 : 20_000).fill(7);
+      bytes.set([0x1a, 0x45, 0xdf, 0xa3]);
+      const data = new Blob([this.stream.kind === "turn" ? room.says : bytes], {
+        type: this.mimeType,
+      });
+      queueMicrotask(() => {
+        this.dispatchEvent(Object.assign(new Event("dataavailable"), { data }));
+        this.dispatchEvent(new Event("stop"));
+      });
+    }
+  }
+  const node = (extra = {}) => ({ connect: (to) => to, ...extra });
+  const kinds = ["mix", "prospect", "turn"];
+  class Context {
+    state = "running";
+    destination = {};
+    resume = async () => undefined;
+    createAnalyser = () =>
+      node({ fftSize: 64, getFloatTimeDomainData: (samples) => samples.fill(room.level) });
+    createMediaStreamSource = () => node();
+    createMediaElementSource = () => node();
+    createDelay = () => node({ delayTime: { value: 0 } });
+    createMediaStreamDestination = () => node({ stream: { kind: kinds.shift() } });
+  }
+  class Player extends EventTarget {
+    play() {
+      room.playing++;
+      setTimeout(() => this.dispatchEvent(new Event("playing")), 40);
+      this.end = setTimeout(() => {
+        room.playing--;
+        this.end = null;
+        this.dispatchEvent(new Event("ended"));
+      }, room.lineMs + 40);
+      return Promise.resolve();
+    }
+    pause() {
+      if (this.end) room.playing--;
+      clearTimeout(this.end);
+      this.end = null;
+    }
+  }
+  class Offline {
+    decodeAudioData = async () => ({
+      duration: 60,
+      getChannelData: () => new Float32Array(8000 * 60).fill(trackLevel),
+    });
+  }
+  const track = Object.assign(new EventTarget(), {
+    label: "Mic",
+    getSettings: () => ({ deviceId: "m1" }),
+    stop() {},
+  });
+  vi.stubGlobal("document", documentStub);
+  vi.stubGlobal("location", { search: `?code=${CODE}` });
+  vi.stubGlobal(
+    "window",
+    Object.assign(new EventTarget(), {
+      AudioContext: Context,
+      OfflineAudioContext: Offline,
+      confirm: () => true,
+    }),
+  );
+  vi.stubGlobal("navigator", {
+    mediaDevices: {
+      getUserMedia: async () => {
+        room.mics++;
+        return { getAudioTracks: () => [track], getTracks: () => [track] };
+      },
+      enumerateDevices: async () => [],
+    },
+  });
+  vi.stubGlobal("MediaRecorder", Recorder);
+  vi.stubGlobal("Audio", Player);
+  vi.stubGlobal("fetch", async (url, init) => {
+    room.requests.push(url);
+    if (room.hang && url.endsWith("/turn")) {
+      return new Promise((_, reject) => {
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    }
+    if (breakUploads && url.startsWith("/api/uploads/")) throw new TypeError("network");
+    room.inFlight++;
+    try {
+      return await app.request(url, init);
+    } finally {
+      room.inFlight--;
+    }
+  });
+
+  vi.resetModules();
+  await import("./call.js");
+
+  const settle = async () => {
+    for (let i = 0; i < 40; i++) {
+      await new Promise((resolve) => setImmediate(resolve));
+      if (room.inFlight > 0) await new Promise((resolve) => realTimeout(resolve, 1));
+      else if (i > 3) return;
+    }
+  };
+  const wait = async (ms) => {
+    for (let passed = 0; passed < ms; passed += 50) {
+      await vi.advanceTimersByTimeAsync(50);
+      await settle();
+    }
+  };
+  const until = async (test, label) => {
+    for (let i = 0; i < 4000; i++) {
+      if (test()) return;
+      await new Promise((resolve) => realTimeout(resolve, 1));
+      await wait(50);
+    }
+    throw new Error(`never happened: ${label}; page says: ${root.textContent}`);
+  };
+  const button = (label) =>
+    root.all((el) => el.tagName === "BUTTON" && el.textContent === label)[0];
+  const press = async (label) => {
+    const found = button(label);
+    if (!found) throw new Error(`no button "${label}"; page says: ${root.textContent}`);
+    if (found.disabled) throw new Error(`"${label}" is disabled`);
+    found.click();
+    await settle();
+  };
+  const tick = async (id) => {
+    const box = root.all((el) => el.id === id)[0];
+    box.checked = true;
+    box.dispatchEvent(new Event("change"));
+    await settle();
+  };
+  const talk = async (text, ms) => {
+    room.says = text;
+    room.level = 0.2;
+    await wait(ms);
+    room.level = 0.0005;
+  };
+  const speak = async (text, ms = 1600) => {
+    const seen = root.querySelectorAll(".prospect-lines")[0].childNodes.length;
+    await talk(text, ms);
+    await until(
+      () => root.querySelectorAll(".prospect-lines")[0]?.childNodes.length !== seen,
+      `an answer to "${text}"`,
+    );
+  };
+  const quiet = () => until(() => room.playing === 0, "the line to finish");
+
+  const name = root.all((el) => el.id === "name")[0];
+  name.value = "Ada";
+  root
+    .all((el) => el.tagName === "FORM")[0]
+    .dispatchEvent(new Event("submit", { cancelable: true }));
+  await tick("notice-tick");
+  await press("Continue");
+  await press("Allow microphone");
+  room.level = 0.2;
+  await wait(200);
+  room.level = 0.0005;
+  await press("Continue");
+  await press("Make my final call");
+  await tick("final-tick");
+  await press("Start final call");
+  await until(() => room.playing === 1, "the opening line");
+  await quiet();
+  const saved = async () => {
+    const key = (await storage.list("sessions/")).find((entry) => entry.endsWith("state.json"));
+    return (await storage.getJson(key)).value;
+  };
+  return { app, root, room, wait, until, press, talk, speak, quiet, saved, spoken, storage, track };
+}
+
+const PITCH = "Hi, this is Ada from Acme Roofing, we help owners get storm damage paid for.";
+const ANSWER = "That only covered hail, we also check the flashing and the gutters for free.";
+
+describe("a final call in the browser client", () => {
+  it("books hands free, ends on the goodbye, and saves a verified recording", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.speak(ANSWER, 2500);
+    await call.quiet();
+    await call.speak("Can we meet Thursday at 10am?");
+    await call.quiet();
+    await call.speak("Yes, that works.", 350);
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const text = call.root.textContent;
+    expect(text).toContain("Paste this link into your Paid Test document.");
+    expect(text).not.toContain("undefined");
+    expect(text).not.toContain("part of the sound is missing");
+
+    const state = await call.saved();
+    expect(state.endReason).toBe("interview_complete");
+    expect(state.harnessIncompleteReasons).toEqual([]);
+    expect(state.harnessComplete).toBe(true);
+    expect(state.recordingCheck).toMatchObject({ decodedBy: "browser", silentTurns: [] });
+    expect(state.voice.every((line) => line.status === "played")).toBe(true);
+    const audio = await call.storage.read(state.audio.key);
+    expect(audio.bytes.byteLength).toBe(600_000);
+    expect(call.room.requests.filter((url) => url.includes("/chunks/")).length).toBe(4);
+  }, 30_000);
+
+  it("measures the wait from the candidate's last sound, with each part of it", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const { manifest } = await call.saved();
+    const line = manifest.find((entry) => entry.speaker === "prospect" && entry.turnIndex === 1);
+    const heard = manifest.find((entry) => entry.speaker === "candidate");
+    expect(line.latency.endpointMs).toBeGreaterThanOrEqual(900);
+    expect(line.latency.speechEndToFirstAudioMs).toBeGreaterThanOrEqual(line.latency.endpointMs);
+    expect(line.latency).toHaveProperty("sttMs");
+    expect(line.startMs - heard.endMs).toBe(line.latency.speechEndToFirstAudioMs);
+    expect(heard.endMs - heard.startMs).toBeGreaterThan(2000);
+    expect(heard.endMs - heard.startMs).toBeLessThan(3300);
+  }, 30_000);
+
+  it("stops the prospect when the candidate talks over a line, but never over the goodbye", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.until(() => call.room.playing === 1, "the reply");
+    await call.wait(100);
+    await call.talk(ANSWER, 1200);
+    expect(call.room.playing).toBe(0);
+    await call.until(() => call.room.playing === 1, "the next reply");
+    await call.quiet();
+    await call.speak("Can we meet Thursday at 10am?");
+    await call.quiet();
+    await call.speak("Yes, that works.", 350);
+    await call.until(() => call.room.playing === 1, "the goodbye");
+    await call.talk("Bye bye now", 600);
+    expect(call.room.playing).toBe(1);
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect(state.voice.map((line) => line.status)).toEqual([
+      "played",
+      "interrupted",
+      "played",
+      "played",
+      "played",
+    ]);
+    expect(state.harnessComplete).toBe(true);
+  }, 30_000);
+
+  it("drops a cough, and does not send a silent turn", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    const turns = () => call.room.requests.filter((url) => url.endsWith("/turn")).length;
+    expect(turns()).toBe(1);
+    await call.talk("Thank you.", 250);
+    await call.wait(1500);
+    expect(turns()).toBe(1);
+    await call.press("Speak");
+    await call.wait(600);
+    await call.press("Done");
+    await call.wait(1000);
+    expect(turns()).toBe(1);
+    expect(call.root.textContent).toContain("We did not hear you in that turn");
+  }, 30_000);
+
+  it("names the voice provider's error and tells the candidate the sound is missing", async () => {
+    const call = await openCall({
+      speechFails: (text) =>
+        text.startsWith("Hello")
+          ? null
+          : new SynthesizeError("tts_error", "Deepgram answered 429: slow"),
+    });
+    await call.speak(PITCH, 2500);
+    await call.until(() => call.root.textContent.includes("deepgram_429"), "the reason");
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    expect(call.root.textContent).toContain("part of the sound is missing");
+    expect((await call.saved()).harnessIncompleteReasons).toContain("line_not_heard");
+  }, 30_000);
+
+  it("reports a prospect track that decoded as silence", async () => {
+    const call = await openCall({ trackLevel: 0 });
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect(state.harnessIncompleteReasons).toEqual(
+      expect.arrayContaining(["prospect_line_silent_in_recording", "candidate_voice_missing"]),
+    );
+  }, 30_000);
+
+  it("falls back to one upload when the pieces can't get through", async () => {
+    const call = await openCall({ breakUploads: true });
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect((await call.storage.read(state.audio.key)).bytes.byteLength).toBe(600_000);
+    expect(state.harnessComplete).toBe(true);
+  }, 30_000);
+
+  it("keeps what the candidate was saying when the call ends, and still counts it", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.until(() => call.room.playing === 1, "the reply");
+    await call.wait(400);
+    call.room.says = ANSWER;
+    call.room.level = 0.2;
+    await call.wait(900);
+    await call.press("End Call");
+    call.room.level = 0.0005;
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect(state.turns.map((turn) => turn.candidateText).slice(1)).toEqual([PITCH, ANSWER]);
+    expect(state.voice.map((line) => line.status)).toEqual(["played", "interrupted"]);
+    expect(state.harnessIncompleteReasons).toEqual([]);
+    expect(state.harnessComplete).toBe(true);
+  }, 30_000);
+
+  it("hears a very short yes to the time", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.speak(ANSWER, 2500);
+    await call.quiet();
+    await call.speak("Can we meet Thursday at 10am?");
+    await call.quiet();
+    await call.speak("Yes.", 200);
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    expect((await call.saved()).harnessComplete).toBe(true);
+  }, 30_000);
+
+  it("lets a long goodbye finish", async () => {
+    const closing = "Thanks for calling, I will look for your invite. ".repeat(9).trim();
+    const call = await openCall({ client: { ...CLIENT, closing } });
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.speak(ANSWER, 2500);
+    await call.quiet();
+    await call.speak("Can we meet Thursday at 10am?");
+    await call.quiet();
+    call.room.lineMs = 9000;
+    await call.speak("Yes, that works.");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect(state.voice[state.voice.length - 1]).toMatchObject({ status: "played" });
+    expect(state.voice[state.voice.length - 1].playMs).toBeGreaterThan(20_000);
+    expect(state.harnessComplete).toBe(true);
+  }, 60_000);
+
+  it("can still end and save when the server stops answering a turn", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.hang = true;
+    await call.talk(ANSWER, 2500);
+    await call.wait(3000);
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect((await call.storage.read(state.audio.key)).bytes.byteLength).toBe(600_000);
+  }, 60_000);
+
+  it("picks up again after the microphone is unplugged", async () => {
+    const call = await openCall();
+    const before = call.room.mics;
+    call.track.dispatchEvent(new Event("ended"));
+    await call.until(() => call.room.mics === before + 1, "a new microphone");
+    expect(call.root.textContent).toContain("Your microphone is back");
+    await call.speak(PITCH, 2500);
+  }, 30_000);
+});

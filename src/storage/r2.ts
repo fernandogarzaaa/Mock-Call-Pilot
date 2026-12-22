@@ -36,6 +36,20 @@ export class R2Storage implements Storage {
     return `${this.base}/${key.split("/").map(encodeURIComponent).join("/")}`;
   }
 
+  get mediaOrigin(): string {
+    return new URL(this.base).origin;
+  }
+
+  async read(key: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    const res = await this.signer.fetch(this.url(key), { method: "GET" });
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`${key}: R2 GET failed with ${res.status}`);
+    return {
+      bytes: new Uint8Array(await res.arrayBuffer()),
+      mime: res.headers.get("content-type") ?? "application/octet-stream",
+    };
+  }
+
   async put(key: string, bytes: Uint8Array, mime: string): Promise<void> {
     const res = await this.signer.fetch(this.url(key), {
       method: "PUT",

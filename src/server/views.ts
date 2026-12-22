@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
 import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
@@ -27,6 +28,30 @@ export interface CallPageConfig {
   /** Voice harness flag for this definition. Absent means Track 1 flow. */
   voiceHarness?: boolean;
 }
+
+const RECORDING_SCRIPT = `
+const audio = document.querySelector("audio");
+audio.addEventListener("error", () => {
+  if (audio.dataset.retried) return;
+  audio.dataset.retried = "1";
+  audio.src = audio.getAttribute("src").split("?")[0] + "?t=" + Date.now();
+});
+`;
+
+const INGEST_SCRIPT = `
+const form = document.querySelector(".ingest-form");
+form.addEventListener("submit", () => {
+  const button = form.querySelector(".submit-btn");
+  button.disabled = true;
+  button.textContent = "Generating draft…";
+  form.querySelector(".submit-note").textContent =
+    "Reading the material and drafting questions and a rubric. This can take a minute.";
+});
+`;
+
+export const INLINE_SCRIPT_HASHES = [RECORDING_SCRIPT, INGEST_SCRIPT].map(
+  (script) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+);
 
 function banner(demo: boolean) {
   if (!demo) return "";
@@ -132,40 +157,139 @@ ${list(card.gaps)}
 </section>`;
 }
 
+const INCOMPLETE_REASONS: Record<string, string> = {
+  final_line_not_played: "The prospect's last line did not play to the end.",
+  final_line_too_short: "The prospect's last line was cut short.",
+  candidate_confirmation_missing: "The candidate's spoken yes to the time was not recorded.",
+  candidate_voice_missing: "The candidate was not heard on the recording.",
+  prospect_voice_missing: "The prospect was not heard on the recording.",
+  prospect_dual_track_missing: "The separate prospect track was not saved.",
+  prospect_line_missing_outcome: "The playback report is missing for at least one line.",
+  prospect_line_missing_recording: "At least one prospect line is missing from the recording.",
+  prospect_line_silent_in_recording: "At least one prospect line is silent on the recording.",
+  line_not_heard: "At least one prospect line failed to play.",
+  media_too_small: "The recording file is too small to hold a call.",
+  media_corrupt_or_unsupported: "The recording file is damaged or in a format we don't take.",
+  media_truncated: "The recording file is cut off.",
+  duplicate_event: "The call log lists the same line twice.",
+  nonpositive_interval: "The call log has a line with no length.",
+};
+
+function incompleteView(state: SessionState) {
+  if (state.harnessComplete !== false) return "";
+  const reasons = state.harnessIncompleteReasons ?? [];
+  const lines = reasons.length > 0 ? reasons : ["verification failed"];
+  return html`<section class="voice voice-failed" role="status">
+<h2>Recording incomplete</h2>
+<p>This call does not count as the candidate's final and was not scored.</p>
+<ul>${lines.map((reason) => html`<li>${INCOMPLETE_REASONS[reason] ?? reason} <code>${reason}</code></li>`)}</ul>
+</section>`;
+}
+
+function trackCheckView(state: SessionState) {
+  const check = state.recordingCheck;
+  if (check === undefined) return "";
+  const text =
+    check.decodedBy === "server"
+      ? "The server decoded the recording."
+      : check.decodedBy === "browser"
+        ? "The candidate's browser decoded the recording. The server did not."
+        : "Nobody has decoded the recording. Listen before relying on it.";
+  return html`<p class="field-hint">Audio check: ${text}</p>`;
+}
+
+function overrideView(card: ScoreCard | null) {
+  const history = card?.overrideHistory ?? (card?.humanOverride ? [card.humanOverride] : []);
+  if (history.length === 0) return "";
+  return html`<section class="override">
+<h3>Human override</h3>
+<ol>${history.map((entry) => html`<li><strong>${entry.recommendation}</strong> by ${entry.by}${entry.at ? `, ${humanDate(entry.at)}` : ""}: ${entry.note}</li>`)}</ol>
+</section>`;
+}
+
+function reviewerTools(state: SessionState, card: ScoreCard | null) {
+  const nameAndNote = (
+    prefix: string,
+    note: string,
+  ) => html`<label for="${prefix}-by">Your name</label>
+<input id="${prefix}-by" name="by" required maxlength="80">
+<label for="${prefix}-note">${note}</label>
+<input id="${prefix}-note" name="note" required maxlength="500">`;
+  return html`<section class="reviewer-tools">
+<h2>Reviewer actions</h2>
+${
+  card === null
+    ? ""
+    : html`<form method="post" action="/admin/sessions/${state.id}/override">
+<h3>Override the recommendation</h3>
+<label for="ov-rec">Recommendation</label>
+<select id="ov-rec" name="recommendation"><option value="advance">Advance</option><option value="hold">Hold</option><option value="pass">Not recommended</option></select>
+${nameAndNote("ov", "Reason")}
+<button type="submit">Save override</button>
+</form>`
+}
+${
+  state.interview && card?.status !== "scored"
+    ? html`<form method="post" action="/admin/sessions/${state.id}/score"><button type="submit">Score this call</button></form>`
+    : ""
+}
+<form method="post" action="/admin/sessions/${state.id}/retake">
+<h3>Allow a retake</h3>
+${nameAndNote("rt", "Reason")}
+<button type="submit">Allow retake</button>
+</form>
+<form method="post" action="/admin/sessions/${state.id}/grant">
+<h3>Make a review link</h3>
+<label for="gr-by">Reviewer</label>
+<input id="gr-by" name="by" required maxlength="80">
+<label for="gr-days">Days it works</label>
+<input id="gr-days" name="days" type="number" min="1" max="30" value="7">
+<button type="submit">Make link</button>
+</form>
+</section>`;
+}
+
 export async function recordingPage(
   state: SessionState,
   demo: boolean,
   scoreCard: ScoreCard | null = null,
+  admin = false,
 ): Promise<string> {
   const voiceByTurn = new Map((state.voice ?? []).map((outcome) => [outcome.turnIndex, outcome]));
   const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index)));
-  // Resets src once so a page left open past the signed URL's lifetime can still play.
   const body = html`<main class="recording">
 <h1>${state.interview ? "Interview recording" : "Mock call recording"}</h1>
 <dl>
 <dt>Candidate</dt><dd>${state.name}</dd>
 <dt>Started</dt><dd>${humanDate(state.startedAt)}</dd>
 <dt>End reason</dt><dd>${state.endReason ?? ""}</dd>
+${state.attempt && state.attempt > 1 ? html`<dt>Attempt</dt><dd>${String(state.attempt)}, counting finals started and left</dd>` : ""}
 </dl>
-<audio controls src="/r/${state.id}/audio"></audio>
-${state.harnessComplete === false ? html`<p class="voice voice-failed">Recording incomplete: ${(state.harnessIncompleteReasons ?? []).join(", ") || "verification failed"}</p>` : ""}
-${state.prospectAudio ? html`<p>Prospect track: <a href="/r/${state.id}/prospect-audio">prospect audio</a></p>` : ""}
-${scoreCard?.humanOverride ? html`<p>Human override: ${scoreCard.humanOverride.recommendation} by ${scoreCard.humanOverride.by}</p>` : ""}
+<div role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>
+${state.prospectAudio ? html`<p>Prospect track only</p><audio class="prospect-track" controls preload="none" src="/r/${state.id}/prospect-audio" aria-label="Prospect track only"></audio>` : ""}
+${trackCheckView(state)}
+${incompleteView(state)}
+${state.duplicateFinal ? html`<p class="voice voice-failed">This candidate already had a completed final. This one was kept but not scored.</p>` : ""}
+${overrideView(scoreCard)}
 ${scoreCardView(scoreCard)}
+${admin ? reviewerTools(state, scoreCard) : ""}
 <ol class="turns">${turns}</ol>
-<script>
-const audio = document.querySelector("audio");
-audio.addEventListener("error", () => {
-  if (audio.dataset.retried) return;
-  audio.dataset.retried = "1";
-  audio.src = audio.getAttribute("src").split("?")[0] + "?t=" + Date.now();
-});
-</script>
+<script>${raw(RECORDING_SCRIPT)}</script>
 </main>`;
   return String(await page("Mock call recording", demo, body));
 }
 
-/** One row of the reviewer dashboard session list. */
+export async function adminLoginPage(demo: boolean, wrong = false): Promise<string> {
+  const body = html`<h1>Admin sign in</h1>
+${wrong ? html`<p class="problems" role="alert">That code did not work.</p>` : ""}
+<form method="post" action="/admin/login">
+<label for="adminCode">Admin code</label>
+<input id="adminCode" name="adminCode" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form>`;
+  return String(await adminPage("Admin sign in", demo, body));
+}
+
 export interface SessionSummary {
   id: string;
   name: string;
@@ -267,7 +391,6 @@ ${sessions.map(
 
 export async function adminDashboardPage(
   demo: boolean,
-  adminCode: string,
   definitions: DefinitionSummary[],
   broken: { id: string; problems: string[] }[],
   sessions: SessionSummary[],
@@ -277,7 +400,8 @@ export async function adminDashboardPage(
 <h1>Agency dashboard</h1>
 <p class="admin-sub">Every client's interviewer and mock calls, and how candidates scored.</p>
 </div>
-<a class="button-link" href="/admin/new?code=${adminCode}">Ingest a new client</a>
+<a class="button-link" href="/admin/new">Ingest a new client</a>
+<form method="post" action="/admin/logout"><button type="submit" class="button-quiet">Sign out</button></form>
 </div>
 <h2>Clients</h2>
 <table>
@@ -285,7 +409,7 @@ export async function adminDashboardPage(
 <tbody>
 ${definitions.map(
   (d) => html`<tr>
-<td><a class="cell-main" href="/admin/definitions/${d.id}?code=${adminCode}">${d.clientName}</a>
+<td><a class="cell-main" href="/admin/definitions/${d.id}">${d.clientName}</a>
 <span class="cell-sub">${d.role} · ${d.id}</span></td>
 <td>${modeChip(d.mode)}</td><td>${statusPill(d.status)}</td><td class="cell-muted">${d.source}</td>
 </tr>`,
@@ -301,18 +425,13 @@ ${sessionRows(sessions)}`;
   return String(await adminPage("Agency dashboard", demo, body));
 }
 
-export async function adminNewPage(
-  demo: boolean,
-  adminCode: string,
-  problems: string[] = [],
-): Promise<string> {
-  const body = html`<p><a href="/admin?code=${adminCode}">Back to dashboard</a></p>
+export async function adminNewPage(demo: boolean, problems: string[] = []): Promise<string> {
+  const body = html`<p><a href="/admin">Back to dashboard</a></p>
 <h1>Ingest a client</h1>
 <p class="admin-sub">Paste the client material. The platform generates a draft definition;
 nothing is candidate-facing until you review and activate it.</p>
 ${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was rejected. Nothing was stored.</strong><ul>${problems.map((p) => html`<li>${p}</li>`)}</ul></div>`}
 <form method="post" action="/admin/definitions" class="ingest-form">
-<input type="hidden" name="adminCode" value="${adminCode}">
 <div class="form-grid">
 <div>
 <label for="clientName">Client name</label>
@@ -347,23 +466,13 @@ ${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was
 <button type="submit" class="submit-btn">Generate draft definition</button>
 <p class="field-hint submit-note" role="status"></p>
 </form>
-<script>
-const form = document.querySelector(".ingest-form");
-form.addEventListener("submit", () => {
-  const button = form.querySelector(".submit-btn");
-  button.disabled = true;
-  button.textContent = "Generating draft…";
-  form.querySelector(".submit-note").textContent =
-    "Reading the material and drafting questions and a rubric. This can take a minute.";
-});
-</script>
+<script>${raw(INGEST_SCRIPT)}</script>
 `;
   return String(await adminPage("Ingest a client", demo, body));
 }
 
 export async function adminDefinitionPage(
   demo: boolean,
-  adminCode: string,
   summary: DefinitionSummary,
   definitionJson: string,
   candidateLink: string | null,
@@ -373,11 +482,10 @@ export async function adminDefinitionPage(
   const toggle =
     summary.source === "storage"
       ? html`<form method="post" action="/admin/definitions/${summary.id}/${summary.status === "active" ? "deactivate" : "activate"}">
-<input type="hidden" name="adminCode" value="${adminCode}">
 <button type="submit">${summary.status === "active" ? "Deactivate" : "Activate"} definition</button>
 </form>`
       : html`<p>Repo definition. It is always active and uses the shared access code.</p>`;
-  const body = html`<p><a href="/admin?code=${adminCode}">Back to dashboard</a></p>
+  const body = html`<p><a href="/admin">Back to dashboard</a></p>
 <h1>${summary.clientName}</h1>
 <p class="admin-sub">${summary.role} · ${summary.id}</p>
 <p>${modeChip(summary.mode)} ${statusPill(summary.status)}</p>
@@ -395,7 +503,6 @@ ${sessionRows(sessions)}
 
 export async function adminIngestedPage(
   demo: boolean,
-  adminCode: string,
   id: string,
   candidateCode: string,
 ): Promise<string> {
@@ -407,6 +514,6 @@ before sending candidates the link.</p>
 <span>Candidate access code, shown once</span>
 <strong>${candidateCode}</strong>
 </div>
-<p><a class="button-link" href="/admin/definitions/${id}?code=${adminCode}">Review the draft</a></p>`;
+<p><a class="button-link" href="/admin/definitions/${id}">Review the draft</a></p>`;
   return String(await adminPage("Draft created", demo, body));
 }

@@ -89,3 +89,12 @@ describe("spoken-line validation", () => {
     expect(() => parseDefinition("demo-va", long)).toThrow(/spoken-line cap/);
   });
 });
+
+describe("the README's mock-call example", () => {
+  it("is accepted as written", () => {
+    const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+    const block = /```json\n("harness": \{[\s\S]*?\n\})\n```/.exec(readme)?.[1];
+    const example = { ...demoRaw, mode: "mock-call", ...JSON.parse(`{${block}}`) };
+    expect(parseDefinition("demo-va", example).harness?.objections).toHaveLength(1);
+  });
+});

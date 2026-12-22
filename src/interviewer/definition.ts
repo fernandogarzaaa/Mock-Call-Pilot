@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -52,6 +53,15 @@ export interface CandidateTexts {
   clientDetails: string;
 }
 
+export interface HarnessConfig {
+  maxWords: number;
+  strictFigures: boolean;
+  meeting: string;
+  objections: { topic: string; label: string; line: string; keywords: string[] }[];
+  onTopicWords: string[];
+  offTopicWords: string[];
+}
+
 export interface InterviewDefinition {
   /** File name without .json. Also the link slug: /call?code=...&definition=<id>. */
   id: string;
@@ -69,6 +79,7 @@ export interface InterviewDefinition {
   closing: string;
   questions: InterviewQuestion[];
   competencies: Competency[];
+  harness?: HarnessConfig;
 }
 
 const slug = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "lowercase slug");
@@ -111,6 +122,25 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
       }),
     )
     .min(1),
+  harness: z
+    .strictObject({
+      maxWords: z.number().int().min(10).max(80),
+      strictFigures: z.boolean(),
+      meeting: text.max(60),
+      objections: z
+        .array(
+          z.strictObject({
+            topic: slug,
+            label: text.max(80),
+            line: text.max(300),
+            keywords: z.array(text.max(60)).min(1),
+          }),
+        )
+        .min(1),
+      onTopicWords: z.array(text.max(60)),
+      offTopicWords: z.array(text.max(60)),
+    })
+    .optional(),
 });
 
 /** Cross-field rules the schema cannot state. Returns every problem, never just the first. */
@@ -164,6 +194,11 @@ export function definitionProblems(id: string, def: Omit<InterviewDefinition, "i
     if (/placeholder|not client-approved/i.test(line)) {
       problems.push(`${id}: ${where} is placeholder text and cannot go live`);
     }
+  }
+  const objectionTopics = new Set<string>();
+  for (const { topic } of def.harness?.objections ?? []) {
+    if (objectionTopics.has(topic)) problems.push(`${id}: duplicate objection topic "${topic}"`);
+    objectionTopics.add(topic);
   }
   for (const competencyId of competencyIds) {
     if (!covered.has(competencyId)) {
@@ -227,5 +262,18 @@ export function definitionLines(def: InterviewDefinition): string[] {
     def.opening,
     def.closing,
     ...def.questions.flatMap((question) => [question.text, ...question.probes]),
+    ...(def.harness?.objections.map((objection) => objection.line) ?? []),
   ];
+}
+
+const revisions = new WeakMap<InterviewDefinition, string>();
+
+export function definitionRevision(def: InterviewDefinition): string {
+  let revision = revisions.get(def);
+  if (revision === undefined) {
+    const digest = createHash("sha256").update(JSON.stringify(def)).digest("hex").slice(0, 12);
+    revision = `${def.id}@${digest}`;
+    revisions.set(def, revision);
+  }
+  return revision;
 }

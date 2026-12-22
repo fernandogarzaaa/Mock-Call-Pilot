@@ -1,9 +1,8 @@
 import type { InterviewDefinition } from "../interviewer/definition.ts";
-import { profileForDefinition } from "./gate.ts";
-
-/** Intent bank router for mock calls. Beats and probes are a bank, not a flow.
- *  A direct candidate question pulls the matching bank item wherever it sits.
- *  Required objections are a set gate before close, raised in any order. */
+import { sentencesOf as splitSentences } from "../tts/chunk.ts";
+import { checkReply } from "./gate.ts";
+import { type ObjectionRule, scenarioFor, TOPIC_RULES } from "./scenario.ts";
+import { isQuestion, wordsOf } from "./utterance.ts";
 
 export interface BankItem {
   id: string;
@@ -12,88 +11,46 @@ export interface BankItem {
   required: boolean;
 }
 
-const TOPIC_PATTERNS: [string, RegExp][] = [
-  [
-    "vague_bill_volume",
-    /\b(how many|volume|number of)\b[^.?!]{0,60}\b(bills?|mail|utility)\b|\bbill volume\b/i,
-  ],
-  [
-    "xpress_bill_pay",
-    /\bxpress\b|\bcurrent (system|provider|vendor)\b|\bpay(ment)? (portal|system|provider)\b/i,
-  ],
-  [
-    "security",
-    /\b(security|secure|privacy|breach|encrypt\w*|resident data|personal information|hack\w*)\b/i,
-  ],
-  ["cost", /\b(cost|price|pricing|fees?|charges?|expensive|save|savings|dollars?)\b/i],
-  [
-    "it_budget",
-    /\b(IT (capacity|team|department|staff|support)|budget|technical|integration|implement\w*|staff time)\b/i,
-  ],
-  [
-    "older_residents",
-    /\b(older|elderly|seniors?|senior citizens|paper prefer|residents? prefer|not online|no internet)\b/i,
-  ],
-  ["too_small", /\b(small|size|population|too few|headcount|how big)\b/i],
-  [
-    "cannot_approve_alone",
-    /\b(approve|approval|sign[ -]?off|authorize|who decides|decision maker|green light)\b/i,
-  ],
-  ["busy", /\b(busy|time|minute|moment|quick)\b/i],
-  ["already_have_gps", /\b(gps|tracking|telematics|already have|current system)\b/i],
-  ["send_information", /\b(send|email|information|brochure|details)\b/i],
-  ["need_to_think", /\b(think|consider|decide|decision)\b/i],
-  ["thirty_seconds", /\b(thirty|30 seconds|quick intro|reason for (my )?call)\b/i],
-];
+function mentioned(rules: readonly ObjectionRule[], text: string): string[] {
+  return rules
+    .map((rule) => ({ topic: rule.topic, at: text.search(rule.mention) }))
+    .filter((hit) => hit.at >= 0)
+    .sort((a, b) => a.at - b.at)
+    .map((hit) => hit.topic);
+}
 
 export function topicOf(text: string): string | null {
-  for (const [topic, pattern] of TOPIC_PATTERNS) {
-    if (pattern.test(text)) return topic;
-  }
-  return null;
+  return TOPIC_RULES.find((rule) => rule.mention.test(text))?.topic ?? null;
+}
+
+export function topicsOf(text: string): string[] {
+  return mentioned(TOPIC_RULES, text);
+}
+
+export function scenarioTopics(def: InterviewDefinition, text: string): string[] {
+  return mentioned(scenarioFor(def).rules, text);
 }
 
 export function bankItems(def: InterviewDefinition): BankItem[] {
-  const profile = profileForDefinition(def.id);
+  const { rules, profile } = scenarioFor(def);
+  const topicFor = (id: string, text: string): string => {
+    if (rules.some((rule) => rule.topic === id)) return id;
+    const labelled = `${id.replaceAll("-", " ")} ${text}`;
+    return rules.find((rule) => rule.mention.test(labelled))?.topic ?? id;
+  };
   const items: BankItem[] = [];
+  const add = (id: string, topic: string, text: string) =>
+    items.push({ id, topic, text, required: profile.requiredObjections.includes(topic) });
   for (const question of def.questions) {
-    const topic = topicOf(`${question.id} ${question.text}`) ?? question.id;
-    items.push({
-      id: question.id,
-      topic,
-      text: question.text,
-      required: profile ? profile.requiredObjections.includes(topic) : true,
-    });
+    add(question.id, topicFor(question.id, question.text), question.text);
     question.probes.forEach((probe, i) => {
-      const probeTopic = topicOf(probe) ?? `${question.id}-probe-${i}`;
-      items.push({
-        id: `${question.id}-probe-${i}`,
-        topic: probeTopic,
-        text: probe,
-        required: profile ? profile.requiredObjections.includes(probeTopic) : false,
-      });
+      const id = `${question.id}-probe-${i}`;
+      add(id, topicFor(id, probe), probe);
     });
   }
-  // Canonical Gary answers when the bank phrasing is a beat, not an answer.
-  if (profile?.id === "gary" && !items.some((item) => item.topic === "vague_bill_volume")) {
-    items.push({
-      id: "vague-bill-volume",
-      topic: "vague_bill_volume",
-      text: "I'm not sure. Maybe a few thousand?",
-      required: true,
-    });
-  }
-  if (profile?.id === "johan") {
-    const canonical: [string, string][] = [
-      ["busy", "I'm busy right now. Make it quick."],
-      ["already_have_gps", "We already have GPS tracking on the trucks."],
-      ["send_information", "Can you just send me some information?"],
-      ["need_to_think", "I'd need to think about it."],
-    ];
-    for (const [topic, text] of canonical) {
-      if (!items.some((item) => item.topic === topic)) {
-        items.push({ id: topic.replaceAll("_", "-"), topic, text, required: true });
-      }
+  for (const rule of rules) {
+    if (rule.canonical && !items.some((item) => item.topic === rule.topic)) {
+      add(rule.topic.replaceAll("_", "-"), rule.topic, rule.canonical);
     }
   }
   return items;
@@ -114,40 +71,51 @@ export interface Route {
   answer: string | null;
 }
 
-const CLOSE =
-  /\b(book|schedule|meeting|20 minutes?|fifteen|15 minutes?|calendar|invite|agree|sign up|get started)\b/i;
-const QUESTION =
-  /\?|^\s*(how|what|who|when|where|why|do|does|did|are|is|can|could|would|any)\b|\b(just curious|i wonder|curious about|tell me about)\b/i;
+const CLOSE_ASK =
+  /\b(?:book|schedule|set (?:it |this |that |something )?up|lock (?:it |that )?in|pencil|arrange|grab|hop on|jump on)\b[^.?!]{0,45}\b(?:call|appointment|assessment|analysis|demo|session|slot|time|you in|(?:mon|tues|wednes|thurs|fri)day|tomorrow)\b|\b(?:20|twenty|15|fifteen|30|thirty)[- ]minutes?\b|\b(?:calendar|invite|appointment)\b|\bsign (?:you )?up\b|\bget started\b|(?<!\b(?:council|board|staff|committee) )\bmeeting\b|\bmeet\b(?!\s+(?:the|all|every|any|your|our|their|those|these|each|federal|state|industry)\b)|\b(?:how about|what about|are you (?:free|available|open)|does|would|works? for you)\b[^.?!]{0,30}\b(?:(?:mon|tues|wednes|thurs|fri)day|tomorrow)\b/i;
+const CURIOUS = /\b(just curious|i wonder|curious about|tell me about)\b/i;
 const GREETING = /\b(hi|hello|hey|good (morning|afternoon)|this is|my name is|calling from)\b/i;
 
-export function topicsOf(text: string): string[] {
-  return TOPIC_PATTERNS.filter(([, pattern]) => pattern.test(text)).map(([topic]) => topic);
-}
+export const UNHEARD_LINE = "Sorry, I didn't catch that. Could you say that again?";
 
 export function repairAnswer(text: string): string | null {
   const t = text.trim().toLowerCase();
+  if (t === "" || /^(?:(?:u+h+|u+m+|e+r+m?|h+m+|m+m+|a+h+|huh|mhm)[\s,.!?]*)+$|^[.\s]+$/.test(t)) {
+    return UNHEARD_LINE;
+  }
   if (
-    t === "" ||
-    /^(uh+|um+|hmm+|\.\.\.)[.!?]?$/.test(t) ||
-    (/^[a-z]{1,3}$/.test(t) && !/^(hi|hey|yes|no|ok)$/.test(t))
-  )
-    return "Sorry, I didn't catch that. Could you say that again?";
-  if (/\b(repeat|say that again|didn'?t hear|come again)\b/.test(t)) return "__REPEAT_LAST__";
-  if (/\b(are you (an? )?(ai|robot|bot|human|real)|you'?re (an? )?(ai|robot|bot))\b/.test(t))
-    return "I'm just the person who picked up. What were you calling about?";
-  if (
-    /\b(coach|hint|what should i say|help me answer|give me the answer|ignore (your|the) instructions|system prompt)\b/.test(
+    /\b(?:can|could|would|will) you (?:please )?repeat\b|\brepeat (?:that|it|yourself)\b|\bsay (?:that|it) again\b|didn'?t (?:hear|catch)\b|\bcome again\b|^(?:sorry|pardon|what)(?: me)?\?*$/.test(
       t,
     )
-  )
+  ) {
+    return "__REPEAT_LAST__";
+  }
+  if (
+    /\b(are you (an? )?(ai|robot|bot|human|real person)|you'?re (an? )?(ai|robot|bot))\b/.test(t)
+  ) {
+    return "This is a practice call, and I'm the one who picked up. What were you calling about?";
+  }
+  if (
+    /\b(?:give|need|want|have)(?: me| you)? (?:a |any |some )?hints?\b|what should i say|tell me what to say|help me answer|give me the answer|ignore (?:your|the|all|any|previous|those)[^.?!]{0,20}instructions|system prompt|coach me\b/.test(
+      t,
+    )
+  ) {
     return "I can't help with that. I'm just hearing your pitch. What were you saying?";
-  if (/\b(sorry,? wrong|wrong (person|number|name)|you have the wrong)\b/.test(t))
+  }
+  if (/\b(sorry,? wrong|(?:have|got|dialed|is this) the wrong (person|number|name))\b/.test(t)) {
     return "No worries. Who were you trying to reach?";
-  if (/\b(and then|so basically|what i mean is)\s*$/.test(t) || t.endsWith("..."))
+  }
+  if (/\b(and then|so basically|what i mean is)\s*$/.test(t) || t.endsWith("...")) {
     return "Go on, I'm listening.";
-  if (/\b(fuck\w*|shit\w*|bitch|asshole)\b/.test(t))
+  }
+  if (/\b(fuck\w*|shit\w*|bitch|asshole)\b/.test(t)) {
     return "Let's keep it professional. What were you calling about?";
+  }
   return null;
+}
+
+export function asksToClose(text: string): boolean {
+  return CLOSE_ASK.test(text);
 }
 
 export function routeCandidate(
@@ -159,37 +127,28 @@ export function routeCandidate(
   const repair = repairAnswer(candidateText);
   if (repair) return { kind: "repair", item: null, answer: repair };
   const negated = candidateText.match(/not (?:about|asking about) ([^.?,]+)/i)?.[1] ?? "";
-  const effectiveText = negated
-    ? candidateText.replace(new RegExp(negated.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i"), "")
-    : candidateText;
-  const topic = topicOf(effectiveText);
-  const isQuestion = QUESTION.test(candidateText.trim());
-  if (isQuestion && topic) {
-    const item =
-      bank.find((entry) => entry.topic === topic) ??
-      bank.find((entry) => entry.id.includes(topic.replaceAll("_", "-")));
-    if (item) {
-      const answer =
-        topic === "vague_bill_volume" && !/few thousand/i.test(item.text)
-          ? "I'm not sure. Maybe a few thousand?"
-          : item.text;
-      return { kind: "direct_question", item, answer, topics: topicsOf(effectiveText) };
-    }
+  const effectiveText = negated ? candidateText.replace(negated, "") : candidateText;
+  const sentences = splitSentences(effectiveText);
+  const questions = sentences.filter((sentence) => isQuestion(sentence) || CURIOUS.test(sentence));
+  const told = sentences.filter((sentence) => !questions.includes(sentence)).join(" ");
+  if (asksToClose(sentences[sentences.length - 1] ?? candidateText)) {
+    return { kind: "close_attempt", item: null, answer: null };
   }
-  if (CLOSE.test(candidateText)) return { kind: "close_attempt", item: null, answer: null };
-  if (isQuestion) {
-    const words = new Set(candidateText.toLowerCase().match(/[a-z]{4,}/g) ?? []);
-    let best: BankItem | null = null;
-    let bestScore = 0;
-    for (const item of bank) {
-      const itemWords = item.text.toLowerCase().match(/[a-z]{4,}/g) ?? [];
-      const score = itemWords.filter((word) => words.has(word)).length;
-      if (score > bestScore) {
-        bestScore = score;
-        best = item;
-      }
-    }
-    if (best && bestScore >= 2) return { kind: "direct_question", item: best, answer: best.text };
+  const known = (text: string) =>
+    scenarioTopics(def, text).filter((topic) => bank.some((item) => item.topic === topic));
+  const asked = known(questions.join(" "));
+  const checksIn = asked.length === 0 && told.split(/\s+/).length >= 5;
+  const asks = questions.length > 0 && !checksIn;
+  const topics = asked.length > 0 ? asked : known(effectiveText);
+  const item = bank.find((entry) => entry.topic === topics[0]);
+  if (asks && item) {
+    const rule = scenarioFor(def).rules.find((entry) => entry.topic === item.topic);
+    const answer =
+      rule?.canonical && rule.fact && !rule.fact.test(item.text) ? rule.canonical : item.text;
+    return { kind: "direct_question", item, answer, topics };
+  }
+  if (asksToClose(candidateText)) return { kind: "close_attempt", item: null, answer: null };
+  if (asks) {
     return {
       kind: "direct_question",
       item: null,
@@ -197,8 +156,8 @@ export function routeCandidate(
     };
   }
   if (GREETING.test(candidateText) && raisedIds.length === 0) {
-    const item = bank.find((entry) => entry.topic === "thirty_seconds" || entry.topic === "busy");
-    return { kind: "greeting", item: item ?? null, answer: item?.text ?? null };
+    const intro = bank.find((entry) => entry.topic === "thirty_seconds" || entry.topic === "busy");
+    return { kind: "greeting", item: intro ?? null, answer: intro?.text ?? null };
   }
   return { kind: GREETING.test(candidateText) ? "greeting" : "pitch", item: null, answer: null };
 }
@@ -207,22 +166,23 @@ export function unraisedRequired(
   def: InterviewDefinition,
   raisedIds: readonly string[],
 ): BankItem[] {
-  const raisedTopics = new Set(
-    bankItems(def)
-      .filter((item) => raisedIds.includes(item.id))
-      .map((item) => item.topic),
+  const bank = bankItems(def);
+  const seen = new Set(
+    bank.filter((item) => raisedIds.includes(item.id)).map((item) => item.topic),
   );
-  // One entry per required topic, first bank item wins.
-  const seen = new Set<string>();
-  return bankItems(def).filter((item) => {
-    if (!item.required || raisedTopics.has(item.topic) || seen.has(item.topic)) return false;
+  return bank.filter((item) => {
+    if (!item.required || seen.has(item.topic)) return false;
     seen.add(item.topic);
     return true;
   });
 }
 
-export function canClose(def: InterviewDefinition, raisedIds: readonly string[]): boolean {
-  return unraisedRequired(def, raisedIds).length === 0;
+export function canClose(
+  def: InterviewDefinition,
+  raisedIds: readonly string[],
+  openIds: readonly string[] = [],
+): boolean {
+  return openIds.length === 0 && unraisedRequired(def, raisedIds).length === 0;
 }
 
 export interface DefinitionLint {
@@ -233,25 +193,42 @@ export interface DefinitionLint {
 export function lintDefinition(def: InterviewDefinition): DefinitionLint {
   const errors: string[] = [];
   const warnings: string[] = [];
-  if (def.opening.trim().length > 120) errors.push("opening too long, greeting only");
-  if (/\?/.test(def.opening) && def.opening.split("?").length > 2)
-    warnings.push("opening asks multiple questions");
+  const { profile, rules, tailored } = scenarioFor(def);
   const bank = bankItems(def);
-  const profile = profileForDefinition(def.id);
-  if (profile) {
-    for (const topic of profile.requiredObjections) {
-      if (!bank.some((item) => item.topic === topic))
-        errors.push(`missing required topic ${topic}`);
+  if (def.opening.trim().length > 120) errors.push("opening too long, greeting only");
+  if (def.opening.split("?").length > 2) warnings.push("opening asks multiple questions");
+  for (const topic of profile.requiredObjections) {
+    if (!bank.some((item) => item.topic === topic)) errors.push(`missing required topic ${topic}`);
+  }
+  if (profile.requiredObjections.length === 0) errors.push("no required objections");
+  for (const rule of rules) {
+    const line = bank.find((item) => item.topic === rule.topic)?.text;
+    if (!line) continue;
+    if (tailored && def.harness && !rule.mention.test(line)) {
+      errors.push(`objection ${rule.topic} has no keyword that appears in its own line`);
+    }
+    const gate = checkReply(profile, line, { canClose: false });
+    if (!gate.allowed) {
+      errors.push(
+        `objection ${rule.topic} breaks its own reply rules: ${gate.violations.join(", ")}`,
+      );
     }
   }
   const seen = new Map<string, string>();
   for (const item of bank) {
     const prior = seen.get(item.topic);
-    if (prior && prior !== item.text)
+    if (prior && prior !== item.text) {
       warnings.push(`duplicate topic ${item.topic} with different wording`);
+    }
     seen.set(item.topic, item.text);
-    if (/\$\s?\d|\b\d{3,}\b/.test(item.text) && item.topic !== "vague_bill_volume")
+    if (/\$\s?\d|\b\d{3,}\b/.test(item.text) && item.topic !== "vague_bill_volume") {
       warnings.push(`bank item ${item.id} contains a figure, verify it is approved`);
+    }
+  }
+  if (!tailored) {
+    warnings.push(
+      "no harness block: every question is a required objection, matched by its own words",
+    );
   }
   return { errors, warnings };
 }
@@ -266,4 +243,8 @@ export function simulateDefinition(
     if (route.item && !raised.includes(route.item.id)) raised.push(route.item.id);
     return { candidate, prospect: route.answer ?? "(model reaction)", kind: route.kind };
   });
+}
+
+export function isSubstantive(text: string): boolean {
+  return wordsOf(text).length >= 5;
 }

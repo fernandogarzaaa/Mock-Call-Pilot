@@ -1,74 +1,42 @@
-// Evidence intake: owner evidence closes external gaps without more code.
-// Usage: node scripts/evidence-intake.mjs evidence.json [--write]
-// Validates shape, rejects synthetic/unapproved markers, updates release report.
 import { readFileSync, writeFileSync } from "node:fs";
+import { SCENARIOS, scenarioBlockers, unsupported } from "./release-lib.ts";
 
-const inputPath = process.argv[2];
+const [inputPath, collectedPath] = process.argv.slice(2).filter((arg) => !arg.startsWith("--"));
 const write = process.argv.includes("--write");
-if (!inputPath) {
-  console.error("usage: node scripts/evidence-intake.mjs <evidence.json> [--write]");
+if (!inputPath || !collectedPath) {
+  console.error(
+    "usage: node scripts/evidence-intake.mjs <evidence.json> <collected.json> [--write]",
+  );
   process.exit(2);
 }
+
 const evidence = JSON.parse(readFileSync(inputPath, "utf8"));
-const errors = [];
-for (const scenario of ["johan", "gary"]) {
-  const entry = evidence.scenarios?.[scenario];
-  if (!entry) {
-    errors.push(`${scenario}: missing`);
-    continue;
+const collected = JSON.parse(readFileSync(collectedPath, "utf8"));
+const report = JSON.parse(readFileSync("docs/release-report.json", "utf8"));
+const NOT_YET = /^(live finals|measured turns|signoff)/;
+const rejected = [];
+for (const name of SCENARIOS) {
+  const given = evidence.scenarios?.[name];
+  const merged = given ? { ...report.scenarios[name], ...given } : null;
+  const blockers = scenarioBlockers(merged);
+  for (const blocker of blockers.filter((text) => !NOT_YET.test(text))) {
+    rejected.push(`${name}: ${blocker}`);
   }
-  for (const field of [
-    "revision",
-    "rubricVersion",
-    "approvedBy",
-    "approvedAt",
-    "commit",
-    "calibration",
-  ]) {
-    if (!entry[field]) errors.push(`${scenario}: missing ${field}`);
-    if (
-      String(entry[field] ?? "").includes("synthetic") ||
-      String(entry[field] ?? "").includes("unapproved") ||
-      String(entry[field] ?? "").includes("REPLACE")
-    ) {
-      errors.push(`${scenario}: ${field} is synthetic/unapproved`);
-    }
-  }
-  if (!Number.isInteger(entry.liveFinals) || entry.liveFinals < 0)
-    errors.push(`${scenario}: liveFinals invalid`);
-  if (!Array.isArray(entry.sessionIds) || entry.sessionIds.length < (entry.liveFinals ?? 0))
-    errors.push(`${scenario}: sessionIds must cover liveFinals`);
-  if (!Number.isInteger(entry.measuredTurns) || entry.measuredTurns < 0)
-    errors.push(`${scenario}: measuredTurns invalid`);
-  for (const signoff of ["conversation", "audio", "rubric"]) {
-    if (typeof entry.signoffs?.[signoff] !== "boolean")
-      errors.push(`${scenario}: signoff ${signoff} must be boolean`);
-  }
-  if (
-    entry.liveFinals >= 20 &&
-    entry.measuredTurns >= 200 &&
-    entry.signoffs?.conversation &&
-    entry.signoffs?.audio &&
-    entry.signoffs?.rubric
-  ) {
-    entry.verdict = "PASS";
-  } else {
-    entry.verdict = "HOLD";
+  if (merged) {
+    for (const problem of unsupported(merged, collected[name]))
+      rejected.push(`${name}: ${problem}`);
+    merged.verdict = blockers.length === 0 ? "PASS" : "HOLD";
+    report.scenarios[name] = merged;
   }
 }
-if (errors.length > 0) {
+if (rejected.length > 0) {
   console.error("EVIDENCE REJECTED");
-  for (const error of errors) console.error(`- ${error}`);
+  for (const line of rejected) console.error(`- ${line}`);
   process.exit(1);
 }
-const report = JSON.parse(readFileSync("docs/release-report.json", "utf8"));
-for (const scenario of ["johan", "gary"]) {
-  Object.assign(report.scenarios[scenario], evidence.scenarios[scenario]);
-}
-report.jointVerdict =
-  report.scenarios.johan.verdict === "PASS" && report.scenarios.gary.verdict === "PASS"
-    ? "PASS BOTH"
-    : "HOLD BOTH";
+report.jointVerdict = SCENARIOS.every((name) => report.scenarios[name].verdict === "PASS")
+  ? "PASS BOTH"
+  : "HOLD BOTH";
 if (write) {
   writeFileSync("docs/release-report.json", `${JSON.stringify(report, null, 2)}\n`);
   console.log(`release report updated: ${report.jointVerdict}`);

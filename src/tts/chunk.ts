@@ -8,13 +8,48 @@
  */
 export const MAX_SPEECH_CHUNK_CHARS = 200;
 
-export function splitSpeechText(text: string, maxChars: number = MAX_SPEECH_CHUNK_CHARS): string[] {
+const ALWAYS_JOINED = /(?:^|\s)(?:mr|mrs|ms|dr|st|jr|sr)\.$/i;
+const MAYBE_JOINED = /(?:^|\s|\d)(?:[ap]\.m|e\.g|i\.e|u\.s|etc|vs|no)\.$/i;
+
+export function sentencesOf(text: string): string[] {
+  const clean = text.trim().replace(/\s+/g, " ");
+  const sentences: string[] = [];
+  let start = 0;
+  for (const match of clean.matchAll(/[.!?…]+["')\]]*(?=\s|$)/g)) {
+    const end = match.index + match[0].length;
+    const sentence = clean.slice(start, end).trim();
+    const rest = clean.slice(end).trim();
+    if (rest !== "" && ALWAYS_JOINED.test(sentence)) continue;
+    if (/^[a-z]/.test(rest) && MAYBE_JOINED.test(sentence)) continue;
+    if (sentence !== "") sentences.push(sentence);
+    start = end;
+  }
+  const tail = clean.slice(start).trim();
+  if (tail !== "") sentences.push(tail);
+  return sentences;
+}
+
+const LEAD_MIN_CHARS = 25;
+
+export function splitSpeechText(
+  text: string,
+  maxChars: number = MAX_SPEECH_CHUNK_CHARS,
+  lead = false,
+): string[] {
+  if (lead) {
+    const sentences = sentencesOf(text);
+    let first = sentences.shift() ?? "";
+    while (first.length < LEAD_MIN_CHARS && sentences.length > 0) {
+      first = `${first} ${sentences.shift()}`;
+    }
+    return [first, sentences.join(" ")].flatMap((part) => splitSpeechText(part, maxChars));
+  }
   const clean = text.trim().replace(/\s+/g, " ");
   if (clean === "") return [];
   if (clean.length <= maxChars) return [clean];
 
   // Sentence pieces first: keep the terminator with its sentence.
-  const sentences = clean.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [clean];
+  const sentences = sentencesOf(clean);
   const pieces: string[] = [];
   for (const sentence of sentences) {
     const trimmed = sentence.trim();

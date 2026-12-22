@@ -4,16 +4,20 @@ import {
   callPhase,
   confirmationHeard,
   createEndpointer,
+  createNoiseFloor,
   createRecordingTimer,
+  fetchWithin,
   formatRemaining,
   HEARD_DB,
   initials,
+  lineWaitCapMs,
   meterFraction,
   micCheck,
   micConstraints,
   NAME_MAX,
   nextScreen,
   onTurnError,
+  PREROLL_MS,
   PRESENCE_WORDS,
   peakDb,
   pickMimeType,
@@ -21,10 +25,16 @@ import {
   postWithRetry,
   presenceState,
   recordingExtension,
+  sessionErrorText,
+  silentTurns,
   splitSpeechText,
   stepFor,
+  tailWaitMs,
   tooLargeToUpload,
+  turnAfterSpeech,
   typedTurnBytes,
+  uploadTrack,
+  voiceErrorCode,
 } from "./call-core.js";
 
 const AUDIO_BITS_PER_SECOND = 32000;
@@ -32,7 +42,9 @@ const AUDIO_BITS_PER_SECOND = 32000;
 const SPEECH_TAIL_MS = 350;
 // Hard cap on waiting for a line to fetch and play before finishing anyway. A hung
 // vendor must not trap the candidate; the outcome is recorded as failed/timeout.
-const SPEECH_WAIT_CAP_MS = 20000;
+const TURN_TIMEOUT_MS = 40_000;
+const SAVE_TIMEOUT_MS = 120_000;
+const BUSY_WAIT_MS = 20_000;
 const QUIET_TURN = "We did not hear you in that turn. Check that your microphone is not muted.";
 const LOST_PRACTICE = "Connection lost. Press Done to send that turn again, or Redo to start over.";
 const LOST_TYPED = "Connection lost. Press Send to send that turn again, or Redo to start over.";
@@ -104,13 +116,16 @@ const state = {
   voiceLog: [],
   manifest: [],
   endpointer: null,
-  candidateConfirmed: false,
-  speechEndAt: 0,
+  timing: null,
+  noise: createNoiseFloor(),
+  turnStream: null,
+  micTargets: [],
+  warning: "",
   harnessInterrupted: false,
-  awaitingConfirmation: false,
   prospectDest: null,
   prospectFull: null,
   prospectBlob: null,
+  trackCheck: null,
 };
 let ui = {};
 
@@ -327,7 +342,9 @@ const views = {
         "p",
         {},
         hasMic
-          ? "Press Speak to talk and Done when you finish each turn."
+          ? cfg.voiceHarness
+            ? "Talk as you would on the phone. Pause when you finish, or use Speak and Done."
+            : "Press Speak to talk and Done when you finish each turn."
           : "Typed test: type each turn and press Send. Nothing is recorded.",
       ),
       h("p", {}, `Time limit: ${limitLabel()}.`),
@@ -518,9 +535,9 @@ const views = {
       value: state.link,
       "aria-label": "Recording link",
     });
-    const copy = h(
+    const copyButton = h(
       "button",
-      { type: "button", className: "primary", onclick: () => copyLink(copy, link) },
+      { type: "button", className: "primary", onclick: () => copyLink(copyButton, link) },
       "Copy",
     );
     return h(
@@ -529,7 +546,8 @@ const views = {
       h("div", { className: "tick-mark", "aria-hidden": "true" }),
       h("h1", {}, copy.doneHeading),
       h("p", {}, copy.doneLine),
-      h("div", { className: "link-row" }, link, copy),
+      ...(state.warning ? [h("p", { className: "error", role: "alert" }, state.warning)] : []),
+      h("div", { className: "link-row" }, link, copyButton),
     );
   },
 };
@@ -545,7 +563,11 @@ function callView(screen) {
   ui.lines = h("ol", { className: "prospect-lines", "aria-live": "polite" });
   ui.empty = h("p", { className: "opening" }, typed ? copy.typedHint : copy.openingHint);
   ui.status = h("p", { className: "status", role: "status" }, state.status);
-  ui.speak = h("button", { type: "button", className: "speak-btn", onclick: onSpeak }, "Speak");
+  ui.speak = h(
+    "button",
+    { type: "button", className: "speak-btn", onclick: () => onSpeak() },
+    "Speak",
+  );
   ui.done = h("button", { type: "button", className: "done-btn", onclick: onDone }, "Done");
   ui.redo = h("button", { type: "button", className: "quiet", onclick: onRedo }, "Redo");
   ui.end = h(
@@ -671,7 +693,7 @@ function callView(screen) {
 function updateProgress() {
   if (!ui.progressLabel || copy.kind !== "interviewer") return;
   const p = state.progress;
-  if (!p || !p.total) {
+  if (!p?.total) {
     ui.progressLabel.textContent = "";
     ui.progressFill.style.width = "0%";
     return;
@@ -762,34 +784,9 @@ function readMeter() {
   state.analyser.getFloatTimeDomainData(samples);
   const db = peakDb(samples);
   if (state.turn && db > state.turnPeak) state.turnPeak = db;
-  if (
-    cfg.voiceHarness &&
-    state.endpointer &&
-    (state.screen === "practice" || state.screen === "call")
-  ) {
-    const event = state.endpointer.feed(db, performance.now(), state.speech !== null);
-    if (event === "barge_in" && state.speech) {
-      state.harnessInterrupted = true;
-      // Resolve the playback promise as interrupted; pause alone fires
-      // neither ended nor error and would wedge the line forever.
-      state.speech.interrupt?.();
-      stopVoice();
-      state.speech = null;
-      setSpeaking(false);
-      if (!state.turn && !state.busy && !state.pending) onSpeak();
-    } else if (event === "speech_end" && state.turn && !state.busy) {
-      state.speechEndAt = performance.now();
-      onDone();
-    } else if (
-      event === "speech_start" &&
-      !state.turn &&
-      !state.busy &&
-      !state.pending &&
-      !state.speech
-    ) {
-      onSpeak();
-    }
-  }
+  const inCall = state.screen === "practice" || state.screen === "call";
+  if (cfg.voiceHarness && state.endpointer && inCall) hearCandidate(db);
+  else state.noise.feed(db, performance.now());
   if (ui.meterFill) ui.meterFill.style.width = `${Math.round(meterFraction(db) * 100)}%`;
   if (state.screen !== "mic" || state.micPhase !== "check") return;
   if (db >= HEARD_DB) state.heard = true;
@@ -802,10 +799,64 @@ function readMeter() {
   if (ui.micContinue) ui.micContinue.disabled = !state.heard;
 }
 
+function hearCandidate(db) {
+  const event = state.endpointer.feed(db, performance.now(), state.speech !== null);
+  if (state.finishing) return;
+  if (event === "barge_in" && state.speech) {
+    state.harnessInterrupted = true;
+    stopVoice();
+    state.speech = null;
+    setSpeaking(false);
+    onSpeak(db);
+    return;
+  }
+  if (event === "speech_start") {
+    onSpeak(db);
+    return;
+  }
+  if (!state.turn || state.busy) return;
+  const next = turnAfterSpeech(event, state.lines[state.lines.length - 1]);
+  if (next === "send") onDone();
+  else if (next === "discard") {
+    state.turn.stop();
+    state.turn = null;
+    setStatus("");
+    updateControls();
+  }
+}
+
 function stopMic() {
   clearInterval(state.meterTimer);
   state.meterTimer = null;
   if (state.stream) for (const track of state.stream.getTracks()) track.stop();
+}
+
+function connectMic(stream) {
+  const mic = state.audioCtx.createMediaStreamSource(stream);
+  for (const target of state.micTargets) mic.connect(target);
+}
+
+function watchMic(stream) {
+  stream.getAudioTracks()[0]?.addEventListener("ended", () => {
+    if (state.stream !== stream || !state.audioCtx) return;
+    setStatus("Your microphone was disconnected. Plug it back in, or we'll use another one.");
+    reopenMic(stream);
+  });
+}
+
+async function reopenMic(lost) {
+  while (state.stream === lost && ["ready", "confirm", "practice", "call"].includes(state.screen)) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia(micConstraints());
+      state.stream = stream;
+      connectMic(stream);
+      watchMic(stream);
+      setStatus("Your microphone is back. Go on.");
+      return;
+    } catch {
+      await sleep(2000);
+    }
+  }
 }
 
 async function requestMic(deviceId) {
@@ -834,6 +885,7 @@ async function requestMic(deviceId) {
   state.stream = stream;
   state.mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type));
   const track = stream.getAudioTracks()[0];
+  watchMic(stream);
   state.micLabel = track?.label || "Microphone";
   state.micId = track?.getSettings?.().deviceId ?? "";
   try {
@@ -851,13 +903,18 @@ async function requestMic(deviceId) {
   } else {
     await state.audioCtx.resume().catch(() => {});
     state.analyser = state.audioCtx.createAnalyser();
-    state.audioCtx.createMediaStreamSource(stream).connect(state.analyser);
     // Mix the mic into the full-call recording. The prospect's voice joins the same
     // destination in speakLine, so the recording has both voices on one track.
     state.mixDest = state.audioCtx.createMediaStreamDestination();
-    state.audioCtx.createMediaStreamSource(stream).connect(state.mixDest);
     state.mixStream = state.mixDest.stream;
     state.prospectDest = state.audioCtx.createMediaStreamDestination();
+    const preroll = state.audioCtx.createDelay(1);
+    preroll.delayTime.value = PREROLL_MS / 1000;
+    const turnDest = state.audioCtx.createMediaStreamDestination();
+    preroll.connect(turnDest);
+    state.turnStream = turnDest.stream;
+    state.micTargets = [state.analyser, state.mixDest, preroll];
+    connectMic(stream);
     state.meterTimer = setInterval(readMeter, 100);
   }
   render();
@@ -867,7 +924,7 @@ async function requestMic(deviceId) {
 // The stream defaults to the microphone. The final call passes the mixed stream
 // (mic plus prospect voice) so the recording has both voices; a turn passes nothing
 // and stays mic-only, so the prospect's voice never reaches the transcriber.
-function record(stream) {
+function record(stream, timesliceMs) {
   const options = { audioBitsPerSecond: AUDIO_BITS_PER_SECOND };
   if (state.mimeType) options.mimeType = state.mimeType;
   const recorder = new MediaRecorder(stream ?? state.stream, options);
@@ -882,7 +939,7 @@ function record(stream) {
     recorder.addEventListener("error", finish, { once: true });
   });
   const timer = createRecordingTimer();
-  recorder.start();
+  recorder.start(timesliceMs);
   return {
     startedAt: timer.startedAt,
     get durationMs() {
@@ -910,9 +967,8 @@ async function startCall() {
     state.error = "Could not reach the server. Try again.";
   }
   if (response && !response.ok) {
-    if (response.status === 403) state.error = "The access code in this link was not accepted.";
-    else if (response.status === 422) state.error = "Your name must be 1 to 80 characters.";
-    else state.error = "Could not start the call. Try again.";
+    const { error } = await response.json().catch(() => ({}));
+    state.error = sessionErrorText(response.status, error);
   }
   const session = response?.ok ? await response.json().catch(() => null) : null;
   if (!session?.id) {
@@ -924,9 +980,9 @@ async function startCall() {
   state.limitMs = session.maxCallMinutes * 60000;
   resetCall();
   state.progress = session.progress ?? null;
-  state.full = record(state.mixStream ?? state.stream);
+  state.full = record(state.mixStream ?? state.stream, 5000);
   state.prospectFull =
-    cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream) : null;
+    cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
   go({ type: "start", confirmed: state.confirmTicked });
@@ -955,9 +1011,9 @@ function resetCall() {
   state.speech = null;
   state.voiceLog = [];
   state.manifest = [];
-  state.endpointer = cfg.voiceHarness ? createEndpointer() : null;
-  state.candidateConfirmed = false;
-  state.awaitingConfirmation = false;
+  state.endpointer = cfg.voiceHarness ? createEndpointer({ noise: state.noise }) : null;
+  state.timing = null;
+  state.warning = "";
   state.harnessInterrupted = false;
   state.lines = [];
   state.status = "";
@@ -973,8 +1029,8 @@ async function startPractice() {
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ code, definitionId: cfg.definitionId }),
     });
-    if (response.status === 403) state.error = "The access code in this link was not accepted.";
-    body = response.ok ? await response.json().catch(() => null) : null;
+    body = await response.json().catch(() => null);
+    if (!response.ok) state.error = sessionErrorText(response.status, body?.error);
   } catch {
     state.error = "Could not reach the server. Try again.";
   }
@@ -1003,6 +1059,8 @@ async function startPractice() {
 
 const REASON_WORDS = {
   booked: "the prospect booked the meeting",
+  interview_complete:
+    copy.kind === "interviewer" ? "you reached the end" : "the prospect booked the meeting",
   prospect_ended: "the call was ended for you",
   limit_reached: "the time ran out",
   candidate_ended: "you ended it",
@@ -1048,15 +1106,19 @@ function speakLine(text, token, turnIndex) {
   if (!text) return Promise.resolve(null);
   const gen = state.callGen;
   const seq = ++speechSeq;
-  const chunks = splitSpeechText(text);
+  const chunks = splitSpeechText(text, undefined, Boolean(cfg.voiceHarness));
   const startedAt = performance.now();
   const outcome = {
     turnIndex: turnIndex ?? state.turnIndex,
     status: "failed",
     chunks: chunks.length,
   };
+  state.endpointer?.reset();
   setSpeaking(true);
   updateControls();
+  const timing = state.timing;
+  state.timing = null;
+  let firstAudioAt = null;
   let interrupted = false;
   let interruptPlayback = null;
   let wakeInterrupt;
@@ -1076,25 +1138,23 @@ function speakLine(text, token, turnIndex) {
     if (token) form.append("token", token);
     form.append("voice", state.voiceChoice);
     form.append("chunk", String(index));
+    if (state.screen === "call" && state.id) form.append("session", state.id);
+    if (cfg.voiceHarness) form.append("lead", "1");
     let response;
-    for (let attempt = 0; attempt < 3; attempt++) {
+    for (let attempt = 0; !response; attempt++) {
       try {
-        response = await fetch("/api/speech", { method: "POST", body: form });
+        response = await fetchWithin(TURN_TIMEOUT_MS)("/api/speech", {
+          method: "POST",
+          body: form,
+        });
       } catch {
         if (attempt === 2) throw new Error("network");
         await sleep(500 * (attempt + 1));
-        continue;
       }
-      if (response.ok) break;
-      break; // One retry layer only: server owns provider backoff.
     }
-    if (!response?.ok) {
-      const detail = await response
-        ?.json()
-        .then((body) => body.detail ?? "")
-        .catch(() => "");
-      const match = /Groq answered (\d+)/.exec(detail ?? "");
-      throw new Error(match ? `groq_${match[1]}` : `tts_${response?.status ?? "network"}`);
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      throw new Error(voiceErrorCode(response.status, body?.detail));
     }
     const blob = await response.blob().catch(() => null);
     if (!blob || blob.size === 0) throw new Error("empty_audio");
@@ -1105,6 +1165,9 @@ function speakLine(text, token, turnIndex) {
     const url = URL.createObjectURL(blob);
     const audio = new Audio(url);
     state.voice = audio;
+    audio.addEventListener("playing", () => {
+      firstAudioAt ??= performance.now();
+    });
     // Route through the audio graph when one exists: speakers plus the mix
     // destination, so the final-call recording has the prospect's voice.
     if (state.audioCtx && state.mixDest) {
@@ -1157,7 +1220,7 @@ function speakLine(text, token, turnIndex) {
         }
         if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
       }
-      outcome.playMs = Math.round(performance.now() - startedAt - (outcome.fetchMs ?? 0));
+      outcome.playMs = firstAudioAt === null ? 0 : Math.round(performance.now() - firstAudioAt);
       if (interrupted) {
         outcome.status = "interrupted";
         outcome.reason = "barge_in";
@@ -1177,13 +1240,15 @@ function speakLine(text, token, turnIndex) {
         turnIndex: outcome.turnIndex,
         speaker: "prospect",
         text,
-        startMs: Math.round(startedAt - state.startedAt),
+        startMs: Math.round((firstAudioAt ?? startedAt) - state.startedAt),
         endMs: Math.round(performance.now() - state.startedAt),
         interrupted: interrupted || state.harnessInterrupted || undefined,
         latency: {
-          speechEndToFirstAudioMs: state.speechEndAt
-            ? Math.round(startedAt + (outcome.fetchMs ?? 0) - state.speechEndAt)
-            : outcome.fetchMs,
+          ...(timing ? timing.parts : {}),
+          ...(firstAudioAt === null ? {} : { voiceMs: Math.round(firstAudioAt - startedAt) }),
+          ...(timing && firstAudioAt !== null
+            ? { speechEndToFirstAudioMs: Math.round(firstAudioAt - timing.speechEndAt) }
+            : {}),
         },
         cost: {},
       });
@@ -1206,7 +1271,10 @@ function speakLine(text, token, turnIndex) {
 async function awaitSpeech() {
   const current = state.speech;
   if (!current) return;
-  const outcome = await Promise.race([current.promise, sleep(SPEECH_WAIT_CAP_MS).then(() => null)]);
+  const outcome = await Promise.race([
+    current.promise,
+    sleep(lineWaitCapMs(state.lines[state.lines.length - 1])).then(() => null),
+  ]);
   if (outcome === null) {
     stopVoice();
     state.speech = null;
@@ -1249,7 +1317,7 @@ function updateControls() {
   ui.send.disabled = speechLocked;
   ui.speak.disabled = speechLocked || state.turn !== null || state.pending !== null;
   ui.done.disabled = locked || (state.turn === null && state.pending === null);
-  ui.end.disabled = locked;
+  ui.end.disabled = state.finishing;
   ui.redo.disabled = state.finishing || state.speech !== null;
   updatePresence();
 }
@@ -1266,11 +1334,15 @@ function addLine(text) {
   ui.lines.lastElementChild.scrollIntoView?.({ block: "nearest" });
 }
 
-function onSpeak() {
+function onSpeak(heardDb = Number.NEGATIVE_INFINITY) {
   if (state.finishing || state.busy || state.speech || state.turn || state.pending) return;
-  state.turnPeak = Number.NEGATIVE_INFINITY;
-  state.turn = record();
-  setStatus("Listening. Press Done when you finish.");
+  state.turnPeak = heardDb;
+  state.turn = record(state.turnStream);
+  setStatus(
+    cfg.voiceHarness
+      ? "Listening. Pause when you finish, or press Done."
+      : "Listening. Press Done when you finish.",
+  );
   updateControls();
 }
 
@@ -1305,48 +1377,71 @@ function onDone() {
   updateControls();
 }
 
+async function takeTurn() {
+  const doneAt = performance.now();
+  const clientMs = Math.round(doneAt - state.startedAt);
+  const voicedAt = state.endpointer?.lastVoicedAt ?? null;
+  if (state.turnStream) await sleep(tailWaitMs(voicedAt, doneAt));
+  const recording = state.turn;
+  const blob = await recording.stop();
+  state.turn = null;
+  const quiet = state.analyser !== null && state.turnPeak < HEARD_DB;
+  const heard = confirmationHeard({
+    peakDb: state.turnPeak,
+    hasAnalyser: state.analyser !== null,
+    durationMs: recording.durationMs ?? 0,
+    blobSize: blob.size,
+  });
+  if (cfg.voiceHarness && !heard) return null;
+  const lead = state.turnStream ? PREROLL_MS : 0;
+  const startMs = Math.max(0, Math.round(recording.startedAt - state.startedAt - lead));
+  const spokeUntil = voicedAt !== null && voicedAt > recording.startedAt ? voicedAt : doneAt;
+  state.manifest.push({
+    turnIndex: state.turnIndex,
+    speaker: "candidate",
+    text: "",
+    startMs,
+    endMs: Math.max(startMs + 1, Math.round(spokeUntil - state.startedAt)),
+    latency: {},
+    cost: {},
+  });
+  return { index: state.turnIndex, clientMs, blob, resent: false, quiet, spokeUntil };
+}
+
+function turnForm(turn) {
+  const form = new FormData();
+  const type = turn.blob.type;
+  form.append("audio", turn.blob, `turn-${turn.index}.${recordingExtension(type)}`);
+  form.append("mime", type);
+  form.append("turnIndex", String(turn.index));
+  form.append("clientMs", String(turn.clientMs));
+  return form;
+}
+
 async function doDone() {
   if (state.turn) {
-    const clientMs = Math.round(performance.now() - state.startedAt);
-    const recording = state.turn;
-    const blob = await recording.stop();
-    state.turn = null;
-    const quiet = state.analyser !== null && state.turnPeak < HEARD_DB;
-    state.pending = { index: state.turnIndex, clientMs, blob, resent: false, quiet };
-    state.manifest.push({
-      turnIndex: state.turnIndex,
-      speaker: "candidate",
-      text: "",
-      startMs:
-        typeof recording.startedAt === "number"
-          ? Math.max(0, Math.round(recording.startedAt - state.startedAt))
-          : Math.max(0, clientMs - Math.round(recording.durationMs ?? 0)),
-      endMs: clientMs,
-      latency: {},
-      cost: {},
-    });
-    if (state.awaitingConfirmation) {
-      const heard = confirmationHeard({
-        peakDb: state.turnPeak,
-        hasAnalyser: state.analyser !== null,
-        durationMs: recording.durationMs ?? 0,
-        blobSize: blob.size,
-      });
-      state.pending = null;
-      if (!heard) {
-        setStatus("We did not hear your confirmation. Please confirm out loud, then press Done.");
-        updateControls();
-        return;
-      }
-      state.candidateConfirmed = true;
-      state.awaitingConfirmation = false;
-      beginFinish("candidate_ended");
+    state.pending = await takeTurn();
+    if (!state.pending) {
+      setStatus(QUIET_TURN);
+      updateControls();
       return;
     }
   }
   if (state.pending && !state.finishing) {
     await (state.screen === "practice" ? submitPractice() : submitPending());
   }
+}
+
+function noteTiming(turn, sentAt, server) {
+  if (typeof turn.spokeUntil !== "number") return;
+  state.timing = {
+    speechEndAt: turn.spokeUntil,
+    parts: {
+      endpointMs: Math.round(sentAt - turn.spokeUntil),
+      turnMs: Math.round(performance.now() - sentAt),
+      ...(server ?? {}),
+    },
+  };
 }
 
 async function submitPractice() {
@@ -1361,16 +1456,20 @@ async function submitPractice() {
   form.append("code", code);
   form.append("state", JSON.stringify(state.practiceState));
 
+  const sentAt = performance.now();
   let body = null;
+  let status = 0;
   try {
-    const response = await postWithRetry(fetch, "/api/practice/turn", form);
-    body = response.ok ? await response.json().catch(() => null) : null;
+    const response = await postWithRetry(fetchWithin(TURN_TIMEOUT_MS), "/api/practice/turn", form);
+    status = response.status;
+    body = await response.json().catch(() => null);
   } catch {
     // Reported below.
   }
   if (gen !== state.callGen) return;
   if (typeof body?.text !== "string" || !body.state) {
-    setStatus(state.stream === null ? LOST_TYPED : LOST_PRACTICE);
+    if (status === 429) setStatus(sessionErrorText(status, body?.error));
+    else setStatus(state.stream === null ? LOST_TYPED : LOST_PRACTICE);
     return;
   }
   state.pending = null;
@@ -1382,6 +1481,7 @@ async function submitPractice() {
     state.lines.push(body.text);
     addLine(body.text);
   }
+  noteTiming(turn, sentAt, body.timing);
   speakLine(body.text, body.speechToken, turn.index);
   if (turn.quiet) setStatus(QUIET_TURN);
   if (body.ended) finishPractice(body.endReason);
@@ -1390,17 +1490,16 @@ async function submitPractice() {
 async function submitPending() {
   const turn = state.pending;
   setStatus("Sending.");
-  const form = new FormData();
-  const type = turn.blob.type;
-  form.append("audio", turn.blob, `turn-${turn.index}.${recordingExtension(type)}`);
-  form.append("mime", type);
-  form.append("turnIndex", String(turn.index));
-  form.append("clientMs", String(turn.clientMs));
-
+  const form = turnForm(turn);
+  const sentAt = performance.now();
   let status = 0;
   let body = null;
   try {
-    const response = await postWithRetry(fetch, `/api/s/${state.id}/turn`, form);
+    const response = await postWithRetry(
+      fetchWithin(TURN_TIMEOUT_MS),
+      `/api/s/${state.id}/turn`,
+      form,
+    );
     status = response.status;
     body = await response.json().catch(() => null);
   } catch {
@@ -1412,16 +1511,14 @@ async function submitPending() {
     if (body.progress) state.progress = body.progress;
     updateProgress();
     state.turnIndex = turn.index + 1;
-    state.lines.push(body.text);
-    addLine(body.text);
+    if (body.text !== "") {
+      state.lines.push(body.text);
+      addLine(body.text);
+    }
+    noteTiming(turn, sentAt, body.timing);
     speakLine(body.text, body.speechToken, turn.index);
     if (turn.quiet) setStatus(QUIET_TURN);
-    if (body.ended && cfg.voiceHarness && !state.candidateConfirmed) {
-      state.awaitingConfirmation = true;
-      await awaitSpeech();
-      setStatus("Please confirm the appointment and invite out loud, then press Done.");
-      updateControls();
-    } else if (body.ended) beginFinish("candidate_ended");
+    if (body.ended) beginFinish("candidate_ended");
     return;
   }
   const next = onTurnError(status, body, turn.resent);
@@ -1456,58 +1553,119 @@ function onRedo() {
 }
 
 // The first caller wins; later ones (timer, button, last line) are ignored.
+async function sendLastWords() {
+  const turn = state.pending ?? (await takeTurn());
+  state.pending = null;
+  if (!turn || !cfg.voiceHarness) return;
+  const form = turnForm(turn);
+  form.append("last", "1");
+  await postWithRetry(fetchWithin(TURN_TIMEOUT_MS), `/api/s/${state.id}/turn`, form, 2).catch(
+    () => null,
+  );
+}
+
 async function beginFinish(reason) {
   if (state.finishing) return;
   state.finishing = true;
   state.reason = reason;
   clearInterval(state.timer);
   updateControls();
-  if (state.busy) await state.busy;
+  if (state.busy) await Promise.race([state.busy, sleep(BUSY_WAIT_MS)]);
   await awaitSpeech();
-  if (state.turn) {
-    await state.turn.stop();
-    state.turn = null;
-  }
+  if (state.turn || state.pending) await sendLastWords();
   state.blob = await state.full.stop();
   if (state.prospectFull) state.prospectBlob = await state.prospectFull.stop();
   stopMic();
   if (go({ type: "end" })) await upload();
 }
 
-async function upload() {
-  state.error = "";
-  state.tooLarge = tooLargeToUpload(state.blob.size);
-  if (state.tooLarge) {
-    go({ type: "failed" });
-    return;
+async function decodeTrack(blob) {
+  const Offline = window.OfflineAudioContext ?? window.webkitOfflineAudioContext;
+  const decoder = new Offline(1, 1, 8000);
+  const audio = await decoder.decodeAudioData(await blob.arrayBuffer());
+  return { samples: audio.getChannelData(0), durationMs: Math.round(audio.duration * 1000) };
+}
+
+async function checkRecording() {
+  try {
+    const lines = (speaker) =>
+      state.manifest.filter((entry) => entry.speaker === speaker && !entry.interrupted);
+    const offset = state.full.startedAt - state.startedAt;
+    const track = await decodeTrack(state.prospectBlob);
+    const silent = silentTurns(track.samples, 8000, lines("prospect"), offset);
+    const mix = await decodeTrack(state.blob);
+    const unheard = silentTurns(mix.samples, 8000, lines("candidate"), offset);
+    return {
+      decoded: true,
+      durationMs: mix.durationMs,
+      silentTurns: silent,
+      silentCandidateTurns: unheard,
+    };
+  } catch (error) {
+    return { decoded: false, reason: error instanceof Error ? error.name : "unknown" };
   }
+}
+
+async function sendTracksInChunks() {
+  try {
+    await uploadTrack(fetchWithin(TURN_TIMEOUT_MS), state.blob, state.id, code);
+    if (state.prospectBlob) {
+      await uploadTrack(
+        fetchWithin(TURN_TIMEOUT_MS),
+        state.prospectBlob,
+        `${state.id}.prospect`,
+        code,
+      );
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function endForm(chunked) {
   const type = state.blob.type;
   const form = new FormData();
-  form.append("audio", state.blob, `call.${recordingExtension(type)}`);
   form.append("mime", type);
   form.append("reason", state.reason);
   form.append("voice", JSON.stringify(state.voiceLog));
   form.append("manifest", JSON.stringify(state.manifest));
-  form.append("candidateConfirmed", String(state.candidateConfirmed));
+  if (state.trackCheck) form.append("trackCheck", JSON.stringify(state.trackCheck));
+  if (chunked) {
+    form.append("chunked", "true");
+    return form;
+  }
+  form.append("audio", state.blob, `call.${recordingExtension(type)}`);
   if (state.prospectBlob) {
     form.append("prospectAudio", state.prospectBlob, `prospect.${recordingExtension(type)}`);
   }
+  return form;
+}
 
-  try {
-    await uploadRecordingChunks(state.blob, state.id);
-  } catch {}
-  try {
-    await uploadRecordingChunks(state.blob, state.id);
-  } catch {}
-  let response = null;
-  try {
-    response = await postWithRetry(fetch, `/api/s/${state.id}/end`, form);
-  } catch {
-    // Reported below as a failed upload.
+async function upload() {
+  state.error = "";
+  if (cfg.voiceHarness && state.prospectBlob) state.trackCheck ??= await checkRecording();
+  const chunked = Boolean(cfg.voiceHarness) && (await sendTracksInChunks());
+  state.tooLarge = !chunked && tooLargeToUpload(state.blob.size);
+  if (state.tooLarge) {
+    go({ type: "failed" });
+    return;
+  }
+  const send = (inChunks) =>
+    postWithRetry(fetchWithin(SAVE_TIMEOUT_MS), `/api/s/${state.id}/end`, endForm(inChunks)).catch(
+      () => null,
+    );
+  let response = await send(chunked);
+  if (chunked && response && !response.ok && !tooLargeToUpload(state.blob.size)) {
+    response = await send(false);
   }
   const result = response?.ok ? await response.json().catch(() => null) : null;
   if (typeof result?.url === "string") {
     state.link = result.url;
+    state.warning =
+      result.receipt === "incomplete"
+        ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
+        : "";
     go({ type: "uploaded" });
     return;
   }
@@ -1539,45 +1697,6 @@ render();
 // Resumable chunked upload. Acknowledged chunks persist server-side, so reload,
 // network loss or backgrounding resumes from the missing list. Duplicate End
 // is safe because chunk puts are idempotent by digest.
-async function uploadRecordingChunks(blob, uploadId) {
-  const chunkSize = 256 * 1024;
-  const total = Math.max(1, Math.ceil(blob.size / chunkSize));
-  let missing = Array.from({ length: total }, (_, i) => i);
-  try {
-    const status = await fetch(`/api/uploads/${uploadId}`);
-    if (status.ok) missing = (await status.json()).missing;
-  } catch {
-    // Offline at start: attempt all chunks, server acks what lands.
-  }
-  for (const index of missing) {
-    const slice = blob.slice(index * chunkSize, (index + 1) * chunkSize);
-    const bytes = await slice.arrayBuffer();
-    const digestBuffer = await crypto.subtle.digest("SHA-256", bytes);
-    const digest = [...new Uint8Array(digestBuffer)]
-      .map((byte) => byte.toString(16).padStart(2, "0"))
-      .join("");
-    let acked = false;
-    for (let attempt = 0; attempt < 3 && !acked; attempt++) {
-      try {
-        const response = await fetch(`/api/uploads/${uploadId}/chunks/${index}`, {
-          method: "POST",
-          headers: {
-            "x-total-chunks": String(total),
-            "x-chunk-sha256": digest,
-            "x-access-code": code,
-          },
-          body: bytes,
-        });
-        acked = response.ok;
-      } catch {
-        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
-      }
-    }
-    if (!acked) throw new Error("chunk_upload_failed");
-  }
-  return { total, uploadId };
-}
-window.uploadRecordingChunks = uploadRecordingChunks;
 
 // Tab-switch integrity signal. Disclosed in preflight copy. Count only,
 // never a competence proxy.

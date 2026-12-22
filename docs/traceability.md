@@ -2,24 +2,24 @@
 
 | ID | Status | Code/test/evidence | Remaining dependency |
 |---|---|---|---|
-| C1 | FIXED-LOCAL | completionGate final outcome, audible confirmation, dual-track; gold test | WAV decoded, WebM/MP4/Ogg container seam decoded=false labelled |
-| C2 | FIXED-LOCAL | empty repair, candidate mention no credit, multi-topic delivered-clause marking, think/IT fix; stress tests | live Claude proposals |
-| C3 | PARTIAL | whole-reply word limit, fact preservation, gate; router.test | approved fact sheet signoff |
-| H1 | PARTIAL | confirmation after final line, audible gate | final turn transcription wiring live |
+| C1 | FIXED-LOCAL | server-side yes from the transcript, final line outcome, both tracks, silent-line check; finals.test, call.test | live recording heard by a person; server does not decode WebM/MP4 |
+| C2 | FIXED-LOCAL | one state per objection: raised, open, handled; conversation.test | live Claude replies; handled is a wording check, not a judgement |
+| C3 | PARTIAL | reply repair, word limit, figures, no premature close; conversation.test | approved fact sheet signoff |
+| H1 | FIXED-LOCAL | the confirming yes is a transcribed turn before the goodbye; conversation.test, finals.test | live rehearsal |
 | H2 | FIXED-LOCAL | 32 variants, negation, multi-part, parity test | held-out human labels |
-| H3 | FIXED-LOCAL | flag rollback opening+engine+state test | active-session rollback live |
-| H4 | PARTIAL | zero-coverage unavailable, coverage cap, negated evidence reject, override endpoint | pilot scoring, calibration |
-| H5 | PARTIAL | manifest latency p50/p95, cost estimate labelled | real audio measurement |
-| H6 | PARTIAL | echo guard sustained barge, adaptive endpoint | device testing |
-| H7 | FIXED-LOCAL | admin override gated; recording link unchanged | signed reviewer grant + audit log in reliability.ts, wired on /r/:id reviewer grant, legacy preserved |
-| H8 | FIXED-LOCAL | concurrent sessions proof, retry upload existing | ChunkedUpload integrity/resume tested, wired /api/uploads chunk routes, client uploadRecordingChunks in call.js |
-| H9 | FIXED-LOCAL | conditional writes existing, completion gate | ScoringQueue idempotent/recovery tested, wired in /end scoring path, durable in storage reliability/scoring, restart tested |
-| H10 | PARTIAL | lintDefinition, simulateDefinition, canonical topics | admin activation wiring, approved revisions |
-| M1 | OPEN/PARTIAL | documented in release report blockers | evidence intake scripts/evidence-intake.mjs, owner evidence pending |
-| M2 | OPEN/PARTIAL | documented in release report blockers | evidence intake scripts/evidence-intake.mjs, owner evidence pending |
-| M3 | OPEN/PARTIAL | documented in release report blockers | evidence intake scripts/evidence-intake.mjs, owner evidence pending |
-| M4 | OPEN/PARTIAL | documented in release report blockers | evidence intake scripts/evidence-intake.mjs, owner evidence pending |
-| M5 | OPEN/PARTIAL | documented in release report blockers | evidence intake scripts/evidence-intake.mjs, owner evidence pending |
+| H3 | FIXED-LOCAL | flag, definition and rules pinned per call; finals.test | rollback on the live service |
+| H4 | PARTIAL | leased, retried, restart-safe scoring, logged overrides; finals.test | calibration; Johan has no rubric |
+| H5 | PARTIAL | wait measured from the last sound, split by stage; call.test | real audio measurement |
+| H6 | PARTIAL | noise floor, pre-roll, short answers, barge-in; call-core.test, call.test | device testing |
+| H7 | FIXED-LOCAL | signed-in review, one-call links, audit; finals.test | reviewer secret set on the server |
+| H8 | FIXED-LOCAL | resumable pieces bound to a call and assembled at the end; finals.test, call.test | slow mobile network |
+| H9 | FIXED-LOCAL | leases, backoff, one final claim, retention for every class; finals.test | R2 lifecycle rule as a backstop |
+| H10 | PARTIAL | lint on activation, harness block, general clients; conversation.test | approved revisions |
+| M1 | OPEN/PARTIAL | release gate checks call ids, commit and calibration; evidence.test | owner evidence pending |
+| M2 | OPEN/PARTIAL | release gate checks call ids, commit and calibration; evidence.test | owner evidence pending |
+| M3 | OPEN/PARTIAL | release gate checks call ids, commit and calibration; evidence.test | owner evidence pending |
+| M4 | OPEN/PARTIAL | release gate checks call ids, commit and calibration; evidence.test | owner evidence pending |
+| M5 | OPEN/PARTIAL | release gate checks call ids, commit and calibration; evidence.test | owner evidence pending |
 | L1 | OPEN | lint exit 0 warnings only | CSS specificity cleanup |
 | L2 | OPEN | lint exit 0 warnings only | CSS specificity cleanup |
 | T01 | LOCAL-COVERED | router/gate/score tests, gold corpus docs/off-script-eval.json | human reviewer labels, live audio |

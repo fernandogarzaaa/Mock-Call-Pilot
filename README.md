@@ -2,7 +2,8 @@
 
 A browser page where a sales candidate runs one mock cold call against a scripted AI prospect.
 The prospect's lines appear as text. The candidate speaks. The call is recorded and transcribed,
-and the candidate gets a public recording link at the end.
+and the candidate gets a link to keep at the end. In live mode only a signed-in admin or a reviewer
+with a review link can open the recording, transcript and scorecard.
 
 This is a pilot, not a production system. The design and its review are in
 [docs/designs/mock-call-pilot.md](docs/designs/mock-call-pilot.md). What still blocks real
@@ -27,7 +28,8 @@ pnpm dev
 ```
 
 Open <http://localhost:3000/call?code=demo>. `pnpm dev` uses fake speech-to-text and a fake
-prospect, so it needs no API keys. To use the real ElevenLabs and Claude services on placeholder
+prospect, so it needs no API keys. `pnpm acceptance` starts that same server, books one call end to
+end and checks the recording, the review sign-in and the one-final rule. To use the real ElevenLabs and Claude services on placeholder
 content, set `ANTHROPIC_API_KEY` and `ELEVENLABS_API_KEY` in `.env` and run `pnpm dev:real`.
 
 ## Modes
@@ -52,7 +54,7 @@ unavailable with the reason shown. Everything else works.
 ### Add a client end to end
 
 1. Set `ADMIN_CODE` (and `ANTHROPIC_API_KEY`) on the server. Open
-   `/admin?code=<ADMIN_CODE>` and choose "Ingest a new client".
+   `/admin`, sign in with the admin code and choose "Ingest a new client".
 2. Paste the client material: job description, brief, existing questions, candidate
    texts. Give the client slug, name, role, mode, and optionally a candidate access
    code; blank generates one and shows it once. Only its hash is stored.
@@ -68,6 +70,41 @@ unavailable with the reason shown. Everything else works.
 6. Read results on the dashboard: sessions per definition with candidate, date, mode,
    ScoreCard summary, and a link to the recording and full ScoreCard. Deactivating a
    definition kills its candidate link at once; sessions and scorecards stay readable.
+
+### Mock-call rules for a new client
+
+A mock-call definition works from its questions alone: each one is a concern the prospect raises
+once and the candidate has to answer before a booking counts. Add an optional `harness` block when
+the wording needs help:
+
+```json
+"harness": {
+  "maxWords": 30,
+  "strictFigures": true,
+  "meeting": "a 20 minute call with Gary",
+  "objections": [
+    {
+      "topic": "cost",
+      "label": "what it costs",
+      "line": "What would this cost us?",
+      "keywords": ["price", "fee", "cost"]
+    }
+  ],
+  "onTopicWords": ["bills", "postage"],
+  "offTopicWords": ["permits"]
+}
+```
+
+Activation runs a lint and refuses a definition with no concerns to raise, a required one missing, an
+opening over 120 characters, or a concern whose keywords never appear in its own line.
+
+### Reviewing a call
+
+Sign in at `/admin` and open the call. The page plays the full call and the prospect track, says who
+decoded the audio, and lists why a recording is incomplete. From there a reviewer can override the
+recommendation, score again, allow a retake or make a review link for one call. Each of those is
+logged with a name and a reason. Everything a candidate leaves is deleted after
+`gaps.retentionDays`; the server checks when it starts and every six hours.
 
 ### Synthetic separation gate
 
@@ -109,19 +146,28 @@ Names only. Values go in the Render dashboard, never in the repo.
 | `R2_ACCESS_KEY_ID`      | demo and live                   | R2 API token with Object Read & Write on that bucket                                                  |
 | `R2_SECRET_ACCESS_KEY`  | demo and live                   | from the same R2 API token                                                                            |
 | `ACCESS_CODE`           | demo and live                   | shared code for the mock-call link and repo definitions; stored client definitions use their own code |
-| `ADMIN_CODE`            | admin dashboard                 | gates ingestion, activation and the dashboard (`/admin?code=...`); unset disables admin routes        |
+| `ADMIN_CODE`            | admin dashboard                 | sign-in for `/admin`, eight hours at a time; unset disables admin routes                              |
 | `GROQ_API_KEY`          | when `STT=groq` or `TTS=groq`   | Whisper transcription and Orpheus text-to-speech on Groq's free tier (about 8 hours of audio a day)   |
 | `ELEVENLABS_API_KEY`    | when `STT` is unset or `scribe` | Scribe transcription (paid)                                                                           |
 | `ANTHROPIC_API_KEY`     | live only                       | picker, interviewer, scorer and definition generator (`claude-opus-5-5`, effort `low`)                |
 | `MODE`                  | set in render.yaml              | `demo` now; `live` once every gap is filled                                                           |
 | `STT`                   | set in render.yaml              | `fake`, `groq` (free) or `scribe`; `fake` is refused in live mode                                     |
-| `TTS`                   | set in render.yaml              | `fake` or `groq` (free); `fake` is the default and answers silence, so the page stays text only       |
+| `TTS`                   | set in render.yaml              | `deepgram`, `groq` or `fake`; `/readyz` refuses `fake` in live mode                                   |
 | `GROQ_TTS_MODEL`        | when `TTS=groq`                 | Orpheus model, default `canopylabs/orpheus-v1-english`                                                |
 | `GROQ_TTS_VOICE`        | when `TTS=groq`                 | Orpheus male voice, default `troy`                                                                    |
 | `GROQ_TTS_VOICE_FEMALE` | when `TTS=groq`                 | Orpheus female voice, default `autumn` (chosen by Inan 2026-11-26)                                    |
 | `PICKER`                | set in render.yaml              | `fake` in demo; delete it for live                                                                    |
 
-No public R2 URL is needed: audio is served through presigned links that need no login.
+| `DEEPGRAM_API_KEY` | when `TTS=deepgram` | Aura text-to-speech |
+| `SPEECH_SECRET` | live | signs spoken lines and practice state; without it a restart breaks calls in progress |
+| `REVIEWER_GRANT_SECRET` | live with the voice harness | signs review links |
+| `VOICE_HARNESS_DEFINITIONS` | voice harness | `pilot` and client ids, comma separated; clear it to roll back new calls |
+| `REQUIRE_RECORDING_AUTH` | optional | `0` opens recordings to anyone with the link; on by default in live mode |
+| `PRACTICE_TURNS_PER_DAY` | optional | practice turns a day for the whole server, default 5000 |
+
+`/healthz` says the process is up. `/readyz` answers 503 and names what is missing, never its value.
+
+No public R2 URL is needed: a signed-in reviewer is sent to a presigned link that lasts an hour.
 Demo mode needs only the R2 variables and `ACCESS_CODE`. Recordings need R2 even in demo
 mode, because Render's free disk is wiped on every restart and sleep.
 

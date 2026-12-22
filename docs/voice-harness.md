@@ -1,21 +1,39 @@
-# Voice harness acceptance and enablement
+# Voice harness: enabling, proving, rolling back
 
-Flag: VOICE_HARNESS_DEFINITIONS, comma list of definition ids. Use pilot for the script Johan call and gary-stringham-outreach-and-appointment-setter-sdr for Gary. Empty means Track 1 flow. Rollback is clearing the env var and redeploying or restarting. No new keys. Anthropic and Groq stay in Render env only.
+`VOICE_HARNESS_DEFINITIONS` is a comma list. Use `pilot` for the Johan call and
+`gary-stringham-outreach-and-appointment-setter-sdr` for Gary. Empty means the earlier flow.
 
-Enablement plan:
-1. Preview deploy with flag set for Johan and Gary only.
-2. Scripted internal practice and recorded final rehearsal for both. Chrome and Safari, headphones and speakers, Philippine network.
-3. Measure speech end to first prospect audio p50 and p95 from manifest, false endpoints, barge-in stop, gate violations, recording completeness, final confirmation, estimated cost.
-4. Both pass or neither touches candidate traffic. Slack update only after proof.
+## Status
 
-Known partials, not claimed as done:
-- Claude reply is structured full response server-side. Sentence to Groq TTS pipelining, chunk prefetch, and cache are real. Token streaming to page is not yet SSE.
-- Groq Whisper is batch and Orpheus is one-shot. No true partial transcripts. VAD endpointing is the latency win available.
-- Natural voice and live latency cannot be proven from mocks. Live rehearsal decides.
-- Cost is estimated from unit rates in src/harness/metrics.ts. Provider invoices are source of truth.
+HOLD BOTH. Neither scenario may take candidates until `node scripts/release-check.mjs` exits 0.
 
-Proof:
-- npx vitest run
-- npx tsc --noEmit
-- biome check on changed files
-- Demo server plus node scripts/voice-harness-acceptance.mjs
+## Preview
+
+1. Set every name that `render.yaml` lists for `mock-call-pilot-preview`. Use a bucket that only
+   the preview uses.
+2. Deploy, then open `/readyz`. It must say `"ready": true`. If not, it names what is missing.
+3. Rehearse Gary, then Johan: one practice and one final each, in Chrome and Safari, on headphones
+   and on speakers, from a Philippine network.
+4. Run `node scripts/evidence-collect.ts` and read the waits and the incomplete reasons.
+
+## Roll back
+
+- New calls: clear `VOICE_HARNESS_DEFINITIONS` and restart. A call keeps the rules it started with.
+- Preview build: redeploy `f99f526c7efb077bbfb7fda6faef6f6d5a126324`.
+- Candidate service: redeploy `c403917`, the last merge to `main` before this work. It does not
+  read the new cookies, claims or upload pieces, and it leaves them alone.
+
+## What is measured
+
+Each prospect line stores the wait from the candidate's last sound to the first audio, split into
+`endpointMs` (deciding the candidate has finished), `sttMs`, `replyMs`, `turnMs` (round trip) and
+`voiceMs` (asking for speech until it plays). Costs in `src/harness/metrics.ts` are unit-rate
+estimates; the provider invoice is the record.
+
+## Limits
+
+- Speech-to-text is a batch call after the candidate stops. There are no partial transcripts, so
+  the pause that ends a turn (0.7 to 1.15 s) is part of every wait.
+- Words said while the prospect is thinking are on the recording but are not transcribed.
+- The server does not decode WebM or MP4. The candidate's browser does, and the page says so.
+- A voice that sounds natural, and the waits on a real network, can only be judged live.

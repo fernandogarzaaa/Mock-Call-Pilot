@@ -115,7 +115,7 @@ describe("dynamic mock call", () => {
     expect(step.ended).toBe(false);
     expect(step.displayText).toContain("What time");
     state = step.state;
-    step = await say(gary, state, "Can we book 20 minutes Thursday?");
+    step = await say(gary, state, "Can we book 20 minutes Thursday at 10am?");
     expect(step.ended).toBe(false);
     expect(step.displayText).toContain("confirm");
     state = step.state;
@@ -515,7 +515,7 @@ describe("followup stress regressions", () => {
     const close = await interviewTurnStep(
       gary,
       state,
-      { text: "Can we book 20 minutes Thursday?" },
+      { text: "Can we book 20 minutes Thursday at 10am?" },
       1000,
       new FakeInterviewer(),
     );

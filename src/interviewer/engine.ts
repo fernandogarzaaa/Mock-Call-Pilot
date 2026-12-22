@@ -1,13 +1,5 @@
-import { checkReply, profileForDefinition } from "../harness/gate.ts";
-import {
-  bankItems,
-  canClose,
-  repairAnswer,
-  routeCandidate,
-  topicOf,
-  topicsOf,
-  unraisedRequired,
-} from "../harness/router.ts";
+import { mockTurn, type Phrase, unheardLine } from "../harness/conversation.ts";
+import { isEchoOf } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
 
@@ -171,36 +163,23 @@ export async function interviewTurnStep(
   };
 
   if (def.mode === "mock-call" && (!("text" in input) || input.text.trim() === "")) {
-    const emptyTurns = (progress.emptyTurns ?? 0) + 1;
-    const cause = "text" in input ? "empty" : input.sttError;
-    if (emptyTurns >= 3) {
-      const text = "I still can't hear you, so I'll let you go. Thanks for calling.";
-      const turn: CallTurn = {
-        ...turnBase,
-        prospect: { lineId: null, text },
-        fallbackCause: cause,
-      };
-      return {
-        state: {
-          ...state,
-          turns: [...state.turns, turn],
-          endReason: "prospect_ended",
-          interview: { ...progress, emptyTurns },
-        },
-        displayText: text,
-        ended: true,
-      };
-    }
-    const text = "Sorry, I didn't catch that. Could you say that again?";
+    const heardNothing = "text" in input;
+    const emptyTurns = (progress.emptyTurns ?? 0) + (heardNothing ? 1 : 0);
+    const cause = heardNothing ? "empty" : input.sttError;
+    const ending = heardNothing && emptyTurns >= 3;
+    const text = ending
+      ? "I still can't hear you, so I'll let you go. Thanks for calling."
+      : unheardLine(state);
     const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, fallbackCause: cause };
     return {
       state: {
         ...state,
         turns: [...state.turns, turn],
+        ...(ending ? { endReason: "prospect_ended" as const } : {}),
         interview: { ...progress, emptyTurns },
       },
       displayText: text,
-      ended: false,
+      ended: ending,
     };
   }
   if (!("text" in input) || input.text.trim() === "") {
@@ -216,36 +195,32 @@ export async function interviewTurnStep(
   turnBase.candidateText = input.text;
 
   if (def.mode === "mock-call" && harness) {
-    // Echo guard: prospect audio picked up by the mic and transcribed back
-    // must not advance topics. Silence and echo wait for the candidate.
-    const lastProspect = [...state.turns].reverse().find((turn) => turn.prospect?.text)
-      ?.prospect?.text;
-    if (lastProspect) {
-      const words = (value: string) =>
-        new Set(
-          value
-            .toLowerCase()
-            .replace(/[^a-z0-9 ]/g, " ")
-            .split(/\s+/)
-            .filter((w) => w.length > 2),
-        );
-      const candidateWords = words(input.text);
-      const prospectWords = words(lastProspect);
-      const overlap = [...candidateWords].filter((w) => prospectWords.has(w)).length;
-      if (candidateWords.size >= 2 && overlap / candidateWords.size >= 0.6) {
-        const text = "Sorry, I didn't catch that. Could you say that again?";
-        const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text } };
-        return {
-          state: { ...state, turns: [...state.turns, turn], interview: { ...progress } },
-          displayText: text,
-          ended: false,
-        };
-      }
+    const spoken = [...state.turns].reverse().find((turn) => turn.prospect.text)?.prospect.text;
+    if (spoken && isEchoOf(input.text, spoken)) {
+      const text = unheardLine(state);
+      const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, echo: true };
+      return {
+        state: { ...state, turns: [...state.turns, turn], interview: { ...progress } },
+        displayText: text,
+        ended: false,
+      };
     }
-  }
-
-  if (def.mode === "mock-call" && harness) {
-    return dynamicMockTurn(def, state, progress, turnBase, input.text, interviewer);
+    const phrase: Phrase | null =
+      interviewer instanceof FakeInterviewer
+        ? null
+        : (grounding) =>
+            withDeadline(
+              interviewer.next({
+                def,
+                questionIndex: progress.questionIndex,
+                followUpsUsed: progress.followUpsUsed,
+                recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
+                candidateText: input.text,
+                grounding,
+              }),
+              PHRASE_DEADLINE_MS,
+            );
+    return mockTurn(def, state, progress, turnBase, input.text, phrase);
   }
 
   let reply: InterviewerReply;
@@ -286,268 +261,16 @@ export async function interviewTurnStep(
   return advance(reply.action === "next_question" ? reply.text : nextQuestion.text);
 }
 
-/** Dynamic mock-call turn. Direct questions pull the matching bank item in any
- *  order. Close is blocked until the required set is raised. Pitch or stall
- *  introduces one unraised objection. Model phrases only when router has no
- *  direct answer, and gate checks every model sentence before speech. */
-async function dynamicMockTurn(
-  def: InterviewDefinition,
-  state: SessionState,
-  progress: NonNullable<SessionState["interview"]>,
-  turnBase: TurnBase,
-  candidateText: string,
-  interviewer: Interviewer,
-): Promise<{ state: SessionState; displayText: string; ended: boolean }> {
-  const raised = progress.raisedBankIds ?? [];
-  const handled = progress.handledBankIds ?? [];
-  const route = routeCandidate(def, candidateText, raised);
-  const candidateTopics = topicsOf(candidateText);
-  // Off-script exclusion vetoes every relevance clause below: a permit
-  // question mentioning the city or residents is still off-script.
-  const excludedTopic = /\b(permit|parking|restaurant|lunch|mayor|building|forms?|desk)\b/i.test(
-    candidateText,
-  );
-  const newlyHandled = excludedTopic
-    ? []
-    : bankItems(def)
-        .filter(
-          (item) =>
-            item.required && candidateTopics.includes(item.topic) && !raised.includes(item.id),
-        )
-        .map((item) => item.id);
-  const nextHandled = [...handled, ...newlyHandled.filter((id) => !handled.includes(id))];
-  const covered = raised; // candidate mentions never mark handled
-  const profile = profileForDefinition(def.id);
-  const isGary = def.id.includes("gary");
-  const scenarioWords = isGary
-    ? /\b(cubby|paperless|bills?|mail|utility|utilities|city|residents?|xpress|gary|centerville|farmington|approve|security|budget|older|paper)\b/i
-    : /\b(can-am|telematics|gps|fleet|trucks?|tracking|john|busy|information)\b/i;
-  const shortAck =
-    /^(yes\b.*|yes|yeah|yep|ok|okay|sure|right|got it|understood|exactly|absolutely)[.!]?$/i.test(
-      candidateText.trim(),
-    );
-  const relevantEarly =
-    !excludedTopic &&
-    (shortAck ||
-      candidateTopics.length > 0 ||
-      scenarioWords.test(candidateText) ||
-      /\b(book|schedule|meeting|minutes|invite|calendar|hi|hello|hey|this is|my name|calling from|repeat|say that again)\b/i.test(
-        candidateText,
-      ));
-  const hasExplicitTime =
-    /\b\d{1,2}:\d{2}\s*(am|pm)?\b|\b\d{1,2}\s*(am|pm)\b|tomorrow|thursday|tuesday|wednesday|monday|friday/i.test(
-      candidateText,
-    );
-  const speak = (
-    text: string,
-    itemId?: string | string[],
-    extra?: { confirmPending?: boolean },
-  ) => {
-    const ids = itemId === undefined ? [] : Array.isArray(itemId) ? itemId : [itemId];
-    const nextRaised = [...raised, ...ids.filter((id) => !raised.includes(id))];
-    const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text } };
-    return {
-      state: {
-        ...state,
-        turns: [...state.turns, turn],
-        interview: {
-          ...progress,
-          questionIndex: nextRaised.length,
-          followUpsUsed: 0,
-          raisedBankIds: nextRaised,
-          handledBankIds: nextHandled,
-          emptyTurns: 0,
-          ...(extra ?? {}),
-        },
-      },
-      displayText: text,
-      ended: false,
-    };
-  };
-  const closeNow = () => {
-    const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text: def.closing } };
-    return {
-      state: {
-        ...state,
-        turns: [...state.turns, turn],
-        endReason: "interview_complete" as const,
-        interview: { ...progress, questionIndex: def.questions.length, raisedBankIds: raised },
-      },
-      displayText: def.closing,
-      ended: true,
-    };
-  };
+export const PHRASE_DEADLINE_MS = 4000;
 
-  if (!relevantEarly && route.kind !== "repair") {
-    return speak("Sorry, who did you say you're with? What is this about?");
-  }
-  if (progress.confirmPending) {
-    // A correction after a yes-prefix is not a confirmation: "Yes, but not
-    // Thursday. Friday instead." re-confirms the new time, never closes.
-    const correction =
-      /\bbut\b[^.]*\b(not|no|instead|change|different)\b/i.test(candidateText) ||
-      /\binstead\b/i.test(candidateText) ||
-      /\bnot\s+(thursday|tuesday|wednesday|monday|friday|tomorrow|\d)/i.test(candidateText) ||
-      /\b(change|move|reschedule)\b/i.test(candidateText);
-    if (correction || /^(no|nope|not)\b/i.test(candidateText.trim())) {
-      if (hasExplicitTime)
-        return speak("Just to confirm, that new time works instead?", undefined, {
-          confirmPending: true,
-        });
-      return speak("No problem. What time would work instead?", undefined, {
-        confirmPending: false,
-      });
-    }
-    if (/^(yes|yeah|yep|sure|ok|okay|correct|confirmed)\b/i.test(candidateText.trim()))
-      return closeNow();
-  }
-  const modelPhrase = async (grounding: string | undefined, fallback: string) => {
-    if (interviewer instanceof FakeInterviewer) return fallback;
-    try {
-      const reply = await Promise.race([
-        interviewer.next({
-          def,
-          questionIndex: progress.questionIndex,
-          followUpsUsed: progress.followUpsUsed,
-          recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
-          candidateText,
-          grounding: `${grounding ?? ""} Conversation state: already raised topics ${raised.join(", ") || "none"}. Never repeat an objection or earlier wording. Acknowledge what the candidate just said specifically, raise at most one new concern, then wait.`,
-        }),
-        new Promise<never>((_, reject) =>
-          setTimeout(() => reject(new Error("model timeout")), 4000),
-        ),
-      ]);
-      const gate = profile
-        ? checkReply(profile, reply.text, { canClose: canClose(def, covered) })
-        : { allowed: !/\$\s?\d/.test(reply.text), violations: [] as string[] };
-      if (
-        gate.allowed &&
-        reply.action !== "close" &&
-        reply.text.trim() !== "" &&
-        preservesFact(route.item?.topic, reply.text) &&
-        !state.turns.some(
-          (t) => t.prospect.text.trim().toLowerCase() === reply.text.trim().toLowerCase(),
-        )
-      ) {
-        return reply.text;
-      }
-    } catch {
-      // Deterministic bank fallback below.
-    }
-    return fallback;
-  };
-
-  if (route.kind === "repair" && route.answer) {
-    const last = [...state.turns].reverse().find((turn) => turn.prospect.text)?.prospect.text;
-    return speak(route.answer === "__REPEAT_LAST__" ? (last ?? def.opening) : route.answer);
-  }
-  if (route.kind === "direct_question" && route.answer) {
-    if (route.item?.topic === "vague_bill_volume" && (route.topics ?? []).length <= 1)
-      return speak("I'm not sure. Maybe a few thousand?", route.item.id);
-    const grounding = route.item
-      ? `Matched bank item [${route.item.id}] topic ${route.item.topic}: ${route.answer}. Phrase this in your own natural words, preserve the fact exactly, short, in character.`
-      : "Off-script question. Improvise a plausible human reaction in character, noncommittal, no invented figures, prices, contracts, or named contacts, then steer back naturally.";
-    const extraTopics = (route.topics ?? []).filter((topic) => topic !== route.item?.topic);
-    const fullGrounding =
-      extraTopics.length > 0
-        ? `${grounding} Candidate also asked about ${extraTopics.join(", ")}. Address both briefly if you can without inventing facts. Already raised: ${raised.join(", ") || "none"}. Do not repeat earlier wording.`
-        : `${grounding} Already raised: ${raised.join(", ") || "none"}. Do not repeat earlier wording.`;
-    const extraItems = bankItems(def).filter((item) => extraTopics.includes(item.topic));
-    const fallback =
-      extraItems.length > 0
-        ? [route.answer, ...extraItems.map((item) => item.text)].join(" ")
-        : route.answer;
-    const spoken = await modelPhrase(fullGrounding, fallback);
-    const ids = [
-      ...(route.item && preservesFact(route.item.topic, spoken) ? [route.item.id] : []),
-      ...extraItems.filter((item) => preservesFact(item.topic, spoken)).map((item) => item.id),
-    ];
-    return speak(spoken, ids);
-  }
-  if (route.kind === "close_attempt") {
-    if (
-      /\b(not|no|never|don'?t|do not)\b[^.]*\b(book|schedule|meeting|invite)\b/i.test(candidateText)
-    )
-      return speak("Understood, no meeting. What else did you want to cover?");
-    // Both scenarios confirm before closing; Johan never closes on the ask.
-    if (canClose(def, covered) && hasExplicitTime)
-      return speak(
-        isGary
-          ? "Just to confirm, that time works for 20 minutes with Gary?"
-          : "Just to confirm, that time works for the meeting?",
-        undefined,
-        { confirmPending: true },
-      );
-    if (canClose(def, covered)) return speak("What time works for that 20 minutes?");
-    const next = unraisedRequired(def, covered)[0];
-    if (next) return speak(next.text, next.id);
-    return closeNow();
-  }
-  if (route.kind === "greeting" && route.answer) {
-    const grounding = `Matched bank item topic ${route.item?.topic}: ${route.answer}. Phrase naturally in your own words, preserve the time limit fact.`;
-    return speak(await modelPhrase(grounding, route.answer), route.item?.id);
-  }
-  // Pitch, stall, or unknown: let the model react, gate-checked. A model line
-  // that agrees early or breaks guardrails is replaced by an unraised objection.
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("model timeout")), ms);
+  });
   try {
-    const reply = await Promise.race([
-      interviewer.next({
-        def,
-        questionIndex: progress.questionIndex,
-        followUpsUsed: progress.followUpsUsed,
-        recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
-        candidateText,
-        grounding: `Already raised topics: ${raised.join(", ") || "none"}. Never repeat an objection or earlier wording. Acknowledge the candidate answer specifically first. Raise at most one new concern, then wait for their answer. Do not close or mention an invite unless they explicitly agreed to a time.`,
-      }),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("model timeout")), 4000)),
-    ]);
-    const gate = profile
-      ? checkReply(profile, reply.text, { canClose: canClose(def, covered) })
-      : { allowed: true, violations: [] as string[] };
-    const priorLines = state.turns.map((turn) => turn.prospect.text.toLowerCase());
-    const repeatedLine = priorLines.includes(reply.text.trim().toLowerCase());
-    const replyTopic = topicOf(reply.text);
-    const repeatedTopic =
-      replyTopic !== undefined &&
-      bankItems(def).some((item) => item.topic === replyTopic && raised.includes(item.id));
-    if (
-      gate.allowed &&
-      reply.action !== "close" &&
-      reply.text.trim() !== "" &&
-      !repeatedLine &&
-      !repeatedTopic &&
-      !/keep an eye out for that invite/i.test(reply.text)
-    ) {
-      const topic = topicOf(reply.text);
-      const item = unraisedRequired(def, covered).find((entry) => entry.topic === topic);
-      return speak(reply.text, item?.id);
-    }
-  } catch {
-    // Fall through to deterministic objection below.
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
-  const next = unraisedRequired(def, covered)[0];
-  if (next) return speak(next.text, next.id);
-  return speak("Alright. What would the next step look like?");
-}
-
-const FACT_PATTERNS: Record<string, RegExp> = {
-  vague_bill_volume: /few thousand|not sure|don't know|do not know/i,
-  xpress_bill_pay: /xpress/i,
-  security: /secur|privacy|resident data/i,
-  cost: /cost|price|pricing/i,
-  older_residents: /older|elderly|senior|paper/i,
-  too_small: /small/i,
-  cannot_approve_alone: /approve|alone|decision/i,
-  it_budget: /\bIT\b|budget/i,
-  busy: /busy|30 seconds|thirty/i,
-  thirty_seconds: /30 seconds|thirty|busy|quick/i,
-  already_have_gps: /gps|tracking|telematics/i,
-  send_information: /send|email|information/i,
-  need_to_think: /think|consider/i,
-};
-
-function preservesFact(topic: string | undefined, text: string): boolean {
-  if (!topic) return true;
-  const pattern = FACT_PATTERNS[topic];
-  return pattern ? pattern.test(text) : true;
 }

@@ -1,6 +1,3 @@
-# Render Blueprint for the mock-call pilot (decision D2, 2026-11-21).
-# Free plan only: no paid plan, no credit card. Secrets are entered in the Render dashboard
-# (sync: false) and never stored here.
 services:
   - type: web
     name: mock-call-pilot
@@ -9,31 +6,24 @@ services:
     region: oregon
     branch: main
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /healthz
-    autoDeploy: true
+    healthCheckPath: /readyz
+    # Held until both live rehearsals pass. A person deploys, not a merge.
+    autoDeploy: false
     envVars:
-      # Demo mode: placeholder content, banner on every page, fake line picker.
-      # For live mode see "Render environment variables" in README.md.
       - key: MODE
         value: live
-      # Free Whisper speech-to-text on Groq (decision D8). The key is entered in the dashboard.
       - key: STT
         value: groq
-      - key: GROQ_API_KEY
-        sync: false
-      # Free Orpheus text-to-speech on Groq (decision D9). Same key as STT.
       - key: TTS
         value: groq
-      # Generative prospect (decision D10): John answers in his own words instead of picking
-      # a script line. Switched on 2026-12-09 after Harold asked for direct answers;
-      # ANTHROPIC_API_KEY is entered in the dashboard.
       - key: PROSPECT
         value: generative
-      - key: ANTHROPIC_API_KEY
-        sync: false
-      # Render's free disk is wiped on every restart and sleep, so recordings live in R2.
       - key: STORAGE
         value: r2
+      - key: GROQ_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
       - key: R2_ACCOUNT_ID
         sync: false
       - key: R2_BUCKET
@@ -44,13 +34,11 @@ services:
         sync: false
       - key: ACCESS_CODE
         sync: false
-      # Gates client ingestion, activation and the reviewer dashboard (/admin).
-      # Unset disables the admin routes. Entered in the dashboard, never in the repo.
       - key: ADMIN_CODE
         sync: false
-      # Stable secret for generated-line speech tokens. Without it, tokens break on
-      # every restart and generated lines go text-only. Entered in the dashboard.
       - key: SPEECH_SECRET
+        sync: false
+      - key: REVIEWER_GRANT_SECRET
         sync: false
   - type: web
     name: mock-call-pilot-preview
@@ -59,7 +47,7 @@ services:
     region: oregon
     branch: feat/voice-harness
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /healthz
+    healthCheckPath: /readyz
     autoDeploy: false
     envVars:
       - key: MODE
@@ -68,13 +56,32 @@ services:
         value: groq
       - key: TTS
         value: deepgram
+      - key: PROSPECT
+        value: generative
+      - key: STORAGE
+        value: r2
+      - key: VOICE_HARNESS_DEFINITIONS
+        value: pilot,gary-stringham-outreach-and-appointment-setter-sdr
       - key: DEEPGRAM_API_KEY
         sync: false
       - key: GROQ_API_KEY
         sync: false
       - key: ANTHROPIC_API_KEY
         sync: false
-      - key: VOICE_HARNESS_DEFINITIONS
-        value: pilot,gary-stringham-outreach-and-appointment-setter-sdr
+      - key: R2_ACCOUNT_ID
+        sync: false
+      # A bucket of its own, so rehearsals never mix with candidates' calls.
+      - key: R2_BUCKET
+        sync: false
+      - key: R2_ACCESS_KEY_ID
+        sync: false
+      - key: R2_SECRET_ACCESS_KEY
+        sync: false
+      - key: ACCESS_CODE
+        sync: false
+      - key: ADMIN_CODE
+        sync: false
+      - key: SPEECH_SECRET
+        sync: false
       - key: REVIEWER_GRANT_SECRET
         sync: false

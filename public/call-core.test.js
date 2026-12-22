@@ -674,3 +674,113 @@ describe("verification fixes Dec 23", () => {
     await expect(ended).resolves.toBe("ended");
   });
 });
+
+describe("hearing the candidate", async () => {
+  const core = await import("./call-core.js");
+  const { createEndpointer, createNoiseFloor, turnAfterSpeech, tailWaitMs } = core;
+
+  function run(endpointer, frames, from = 0) {
+    const events = [];
+    frames.forEach((db, i) => {
+      const event = endpointer.feed(db, from + i * 100);
+      if (event) events.push([event, from + i * 100]);
+    });
+    return events;
+  }
+  const hold = (db, seconds) => Array(Math.round(seconds * 10)).fill(db);
+  const speech = (db, seconds) =>
+    Array.from({ length: Math.round(seconds * 10) }, (_, i) => (i % 5 === 4 ? db - 22 : db));
+
+  it("hears a quiet speaker in a quiet room", () => {
+    const events = run(createEndpointer(), [...hold(-72, 2), ...speech(-47, 2), ...hold(-72, 2)]);
+    expect(events.map(([event]) => event)).toEqual(["speech_start", "speech_end"]);
+  });
+
+  it("learns a noisy room before the call and does not take the noise for speech", () => {
+    const noise = createNoiseFloor();
+    hold(-38, 5).forEach((db, i) => {
+      noise.feed(db, i * 100);
+    });
+    const endpointer = createEndpointer({ noise });
+    const events = run(endpointer, [...hold(-38, 3), ...speech(-14, 2), ...hold(-38, 2)], 5000);
+    expect(events.map(([event]) => event)).toEqual(["speech_start", "speech_end"]);
+    expect(events[0][1]).toBeGreaterThanOrEqual(8000);
+  });
+
+  it("waits less after a short answer and longer after a long one", () => {
+    const pause = (seconds) => {
+      const endpointer = createEndpointer();
+      const events = run(endpointer, [...speech(-20, seconds), ...hold(-70, 3)]);
+      return events[1][1] - endpointer.lastVoicedAt;
+    };
+    expect(pause(0.9)).toBe(700);
+    expect(pause(3)).toBe(900);
+    expect(pause(8)).toBe(1200);
+  });
+
+  it("sends a one-word yes only when the prospect asked something", () => {
+    const [, short] = run(createEndpointer(), [
+      ...hold(-70, 1),
+      ...hold(-20, 0.3),
+      ...hold(-70, 2),
+    ]);
+    expect(short[0]).toBe("too_short");
+    expect(turnAfterSpeech("too_short", "Just to confirm, Thursday at 10am?")).toBe("send");
+    expect(turnAfterSpeech("too_short", "We already use Xpress.")).toBe("discard");
+    expect(turnAfterSpeech("speech_end", "Okay.")).toBe("send");
+    expect(turnAfterSpeech(null, "Who is this?")).toBeNull();
+  });
+
+  it("waits out the pre-roll after a fast Done, and not after a pause", () => {
+    expect(tailWaitMs(1000, 1000)).toBe(550);
+    expect(tailWaitMs(1000, 1900)).toBe(0);
+    expect(tailWaitMs(null, 1900)).toBe(0);
+  });
+});
+
+describe("speaking the prospect's lines", async () => {
+  const { splitSpeechText, voiceErrorCode, sessionErrorText, silentTurns } = await import(
+    "./call-core.js"
+  );
+  const server = await import("../src/tts/chunk.ts");
+
+  it("splits a line the same way on both sides, first sentence first", () => {
+    const lines = [
+      "Okay. Go ahead.",
+      "We can meet Thursday at 10 a.m. if that works. Who is this?",
+      "It costs $5.50 a month. Dr. Lee said so. Is that right?",
+      `${"We already use Xpress Bill Pay and residents like it, ".repeat(6)}so why change?`,
+      "",
+    ];
+    for (const line of lines) {
+      for (const lead of [true, false]) {
+        const parts = splitSpeechText(line, undefined, lead);
+        expect(parts).toEqual(server.splitSpeechText(line, undefined, lead));
+        expect(parts.join(" ")).toBe(line.trim());
+      }
+    }
+    expect(splitSpeechText(lines[1], undefined, true)).toEqual([
+      "We can meet Thursday at 10 a.m. if that works.",
+      "Who is this?",
+    ]);
+  });
+
+  it("names the provider and status, and gives a plain reason a call can't start", () => {
+    expect(voiceErrorCode(502, "Deepgram answered 401: no")).toBe("deepgram_401");
+    expect(voiceErrorCode(502, "Groq answered 429: slow")).toBe("groq_429");
+    expect(voiceErrorCode(502, "TimeoutError")).toBe("tts_502");
+    expect(sessionErrorText(409, "final_already_completed")).toContain("already saved");
+    expect(sessionErrorText(429, "rate_limited")).toContain("Wait");
+  });
+
+  it("finds a line with no sound under it", () => {
+    const samples = new Float32Array(8000 * 10);
+    samples.fill(0.2, 8000, 8000 * 3);
+    const lines = [
+      { turnIndex: 0, startMs: 1000, endMs: 3000 },
+      { turnIndex: 1, startMs: 6000, endMs: 8000 },
+      { turnIndex: 2, startMs: 9000, endMs: 9100 },
+    ];
+    expect(silentTurns(samples, 8000, lines)).toEqual([1]);
+  });
+});

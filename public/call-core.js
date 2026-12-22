@@ -3,6 +3,7 @@
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const NAME_MAX = 80;
 export const LOST_MESSAGE = "Connection lost. Check your connection and press Done again";
+export const BUSY_MESSAGE = "Too many turns at once. Wait a moment, then press Done again.";
 export const NOT_SAVED_MESSAGE = "That turn could not be saved. Press Done to try again.";
 
 // Chrome and Safari record MP4 and its duration is readable; Chrome's WebM has none.
@@ -113,6 +114,7 @@ export function onTurnError(status, body, resent = false) {
   const retryable = body?.error === "gap" || body?.error === "conflict";
   if (status === 409 && retryable && !resent) return { action: "resend" };
   // The server answered, so the connection is fine: say the turn was not saved.
+  if (status === 429) return { action: "lost", message: BUSY_MESSAGE };
   if (status >= 400 && status < 500) return { action: "lost", message: NOT_SAVED_MESSAGE };
   return { action: "lost", message: LOST_MESSAGE };
 }
@@ -327,13 +329,46 @@ export const PRESENCE_WORDS = {
  */
 export const MAX_SPEECH_CHUNK_CHARS = 200;
 
-export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
+const ALWAYS_JOINED = /(?:^|\s)(?:mr|mrs|ms|dr|st|jr|sr)\.$/i;
+const MAYBE_JOINED = /(?:^|\s|\d)(?:[ap]\.m|e\.g|i\.e|u\.s|etc|vs|no)\.$/i;
+
+export function splitSentences(text) {
+  const clean = String(text ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
+  const sentences = [];
+  let start = 0;
+  for (const match of clean.matchAll(/[.!?…]+["')\]]*(?=\s|$)/g)) {
+    const end = match.index + match[0].length;
+    const sentence = clean.slice(start, end).trim();
+    const rest = clean.slice(end).trim();
+    if (rest !== "" && ALWAYS_JOINED.test(sentence)) continue;
+    if (/^[a-z]/.test(rest) && MAYBE_JOINED.test(sentence)) continue;
+    if (sentence !== "") sentences.push(sentence);
+    start = end;
+  }
+  const tail = clean.slice(start).trim();
+  if (tail !== "") sentences.push(tail);
+  return sentences;
+}
+
+const LEAD_MIN_CHARS = 25;
+
+export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS, lead = false) {
+  if (lead) {
+    const sentences = splitSentences(text);
+    let first = sentences.shift() ?? "";
+    while (first.length < LEAD_MIN_CHARS && sentences.length > 0) {
+      first = `${first} ${sentences.shift()}`;
+    }
+    return [first, sentences.join(" ")].flatMap((part) => splitSpeechText(part, maxChars));
+  }
   const clean = String(text ?? "")
     .trim()
     .replace(/\s+/g, " ");
   if (clean === "") return [];
   if (clean.length <= maxChars) return [clean];
-  const sentences = clean.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [clean];
+  const sentences = splitSentences(clean);
   const pieces = [];
   for (const sentence of sentences) {
     const trimmed = sentence.trim();
@@ -378,63 +413,189 @@ export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
 /** Voice harness: energy VAD endpointer. Pure state machine fed peak dB samples.
  *  Speech start while prospect speaks is barge-in. Silence after speech is endpoint.
  *  Push-to-talk remains the fallback when harness is off or VAD never fires. */
-export function createEndpointer({ thresholdDb = -42, silenceMs = 900, minSpeechMs = 400 } = {}) {
+export const QUIET_THRESHOLD_DB = -50;
+export const LOUD_THRESHOLD_DB = -30;
+export const PREROLL_MS = 500;
+
+export function createNoiseFloor(startDb = -52) {
+  const mins = Array(6).fill(startDb);
+  let current = startDb;
+  let bucketEnd = null;
+  return {
+    feed(db, nowMs) {
+      bucketEnd ??= nowMs + 500;
+      if (nowMs >= bucketEnd) {
+        mins.shift();
+        mins.push(current);
+        current = Number.isFinite(db) ? db : -100;
+        bucketEnd = nowMs + 500;
+      } else current = Math.min(current, Number.isFinite(db) ? db : -100);
+    },
+    get db() {
+      return Math.min(...mins, Math.max(current, startDb));
+    },
+  };
+}
+
+export function createEndpointer({
+  marginDb = 10,
+  silenceMs = 900,
+  minSpeechMs = 400,
+  noise = createNoiseFloor(),
+} = {}) {
   let inSpeech = false;
   let bargeMs = 0;
   let speechMs = 0;
   let silenceMsRun = 0;
   let lastAt = null;
+  let lastVoicedAt = null;
+  const pauseFor = (spokenMs) => {
+    if (spokenMs > 4000) return silenceMs + 250;
+    return spokenMs < 1500 ? Math.min(silenceMs, 700) : silenceMs;
+  };
   return {
+    get lastVoicedAt() {
+      return lastVoicedAt;
+    },
+    get thresholdDb() {
+      return Math.min(LOUD_THRESHOLD_DB, Math.max(QUIET_THRESHOLD_DB, noise.db + marginDb));
+    },
+    reset() {
+      inSpeech = false;
+      bargeMs = 0;
+      speechMs = 0;
+      silenceMsRun = 0;
+    },
     feed(db, nowMs, prospectSpeaking = false) {
       const dt = lastAt === null ? 100 : Math.max(0, nowMs - lastAt);
       lastAt = nowMs;
-      // Echo guard: prospect audio through speakers must not self-trigger.
-      // Barge-in needs louder, sustained candidate speech.
+      noise.feed(db, nowMs);
+      const threshold = this.thresholdDb;
       if (prospectSpeaking && !inSpeech) {
-        if (db >= thresholdDb + 7) {
-          bargeMs += dt;
-          if (bargeMs >= 300) {
-            inSpeech = true;
-            speechMs = bargeMs;
-            silenceMsRun = 0;
-            bargeMs = 0;
-            return "barge_in";
-          }
-        } else bargeMs = 0;
-        return null;
+        if (db < threshold + 7) {
+          bargeMs = 0;
+          return null;
+        }
+        bargeMs += dt;
+        if (bargeMs < 300) return null;
+        inSpeech = true;
+        lastVoicedAt = nowMs;
+        speechMs = bargeMs;
+        silenceMsRun = 0;
+        bargeMs = 0;
+        return "barge_in";
       }
-      if (db >= thresholdDb) {
-        // Sustained speech only. A click, echo tail, or room noise must not
-        // auto-start a turn. Prospect waits for the candidate.
+      if (db >= threshold) {
+        lastVoicedAt = nowMs;
         speechMs += dt;
         silenceMsRun = 0;
-        if (!inSpeech && speechMs >= 200) {
-          inSpeech = true;
-          return "speech_start";
-        }
+        if (inSpeech || speechMs < 200) return null;
+        inSpeech = true;
+        return "speech_start";
+      }
+      if (!inSpeech) {
+        speechMs = 0;
         return null;
       }
-      if (!inSpeech) speechMs = 0;
-      if (inSpeech) {
-        silenceMsRun += dt;
-        const adaptiveSilence = speechMs > 4000 ? silenceMs + 250 : silenceMs;
-        if (silenceMsRun >= adaptiveSilence) {
-          const was = speechMs;
-          inSpeech = false;
-          speechMs = 0;
-          silenceMsRun = 0;
-          return was >= minSpeechMs ? "speech_end" : "too_short";
-        }
-      }
-      return null;
+      silenceMsRun += dt;
+      if (silenceMsRun < pauseFor(speechMs)) return null;
+      const spokenMs = speechMs;
+      this.reset();
+      return spokenMs >= minSpeechMs ? "speech_end" : "too_short";
     },
   };
 }
 
-export function splitSentences(text) {
-  return (String(text ?? "").match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [])
-    .map((sentence) => sentence.trim())
-    .filter(Boolean);
+export function lineWaitCapMs(text) {
+  return 15_000 + 100 * String(text ?? "").length;
+}
+
+export function fetchWithin(ms, fetchFn = (url, init) => fetch(url, init)) {
+  return async (url, init) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), ms);
+    try {
+      return await fetchFn(url, { ...init, signal: abort.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+export function turnAfterSpeech(event, prospectLine) {
+  if (event === "speech_end") return "send";
+  if (event !== "too_short") return null;
+  return /\?["')\]]*\s*$/.test(prospectLine ?? "") ? "send" : "discard";
+}
+
+export function tailWaitMs(lastVoicedAt, nowMs) {
+  if (lastVoicedAt === null) return 0;
+  return Math.max(0, Math.min(PREROLL_MS, PREROLL_MS - (nowMs - lastVoicedAt)) + 50);
+}
+
+export function voiceErrorCode(status, detail) {
+  const vendor = /\b(Groq|Deepgram) answered (\d+)/.exec(String(detail ?? ""));
+  if (vendor) return `${vendor[1].toLowerCase()}_${vendor[2]}`;
+  return `tts_${status || "network"}`;
+}
+
+export function sessionErrorText(status, error) {
+  if (error === "final_already_completed") {
+    return "A final under this name is already saved. Ask the hiring team if you need another try.";
+  }
+  if (status === 403) return "The access code in this link was not accepted.";
+  if (status === 422) return "Your name must be 1 to 80 characters.";
+  if (error === "practice_paused") return "Practice is paused for today. Try again later.";
+  if (status === 429)
+    return "Too many tries from this connection. Wait ten minutes, then try again.";
+  return "Could not start the call. Try again.";
+}
+
+export function silentTurns(samples, sampleRate, entries, offsetMs = 0) {
+  const silent = [];
+  for (const entry of entries) {
+    if (entry.endMs - entry.startMs < 300) continue;
+    const from = Math.max(0, Math.floor(((entry.startMs - offsetMs - 400) / 1000) * sampleRate));
+    const to = Math.ceil(((entry.endMs - offsetMs + 400) / 1000) * sampleRate);
+    if (peakDb(samples.subarray(from, to)) < QUIET_THRESHOLD_DB) silent.push(entry.turnIndex);
+  }
+  return silent;
+}
+
+const CHUNK_BYTES = 256 * 1024;
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function uploadTrack(fetchFn, blob, uploadId, code, sleep = defaultSleep) {
+  const url = `/api/uploads/${uploadId}`;
+  const total = Math.max(1, Math.ceil(blob.size / CHUNK_BYTES));
+  let missing = Array.from({ length: total }, (_, index) => index);
+  const known = await fetchFn(url, { headers: { "x-access-code": code } }).catch(() => null);
+  if (known?.ok) missing = (await known.json()).missing;
+  for (const index of missing) {
+    const slice = blob.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
+    const bytes = await slice.arrayBuffer();
+    const headers = {
+      "x-access-code": code,
+      "x-total-chunks": String(total),
+      "x-chunk-sha256": await sha256Hex(bytes),
+    };
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetchFn(`${url}/chunks/${index}`, {
+        method: "POST",
+        headers,
+        body: bytes,
+      }).catch(() => null);
+      if (response?.ok) break;
+      const lasting = response && response.status < 500 && response.status !== 429;
+      if (lasting || attempt >= 4) throw new Error(`chunk_${response?.status ?? "network"}`);
+      await sleep(1000 * 2 ** (attempt - 1));
+    }
+  }
+  return total;
 }
 
 export function harnessCompletion({

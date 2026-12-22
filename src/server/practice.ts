@@ -113,44 +113,50 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
   if (value.interview !== undefined) {
     const interview = value.interview;
     if (!isRecord(interview)) return null;
-    const {
-      definitionId,
-      definitionVersion,
-      mode,
-      questionIndex,
-      followUpsUsed,
-      raisedBankIds,
-      handledBankIds,
-      emptyTurns,
-      confirmPending,
-    } = interview;
+    const { definitionId, mode, questionIndex, followUpsUsed } = interview;
     if (typeof definitionId !== "string" || definitionId === "") return null;
     if (mode !== undefined && mode !== "interviewer" && mode !== "mock-call") return null;
     if (!Number.isInteger(questionIndex) || (questionIndex as number) < 0) return null;
     if (!Number.isInteger(followUpsUsed) || (followUpsUsed as number) < 0) return null;
+    const ids = (value: unknown): value is string[] =>
+      Array.isArray(value) &&
+      value.length <= 100 &&
+      value.every((id) => typeof id === "string" && id.length <= 120);
+    const short = (value: unknown): value is string =>
+      typeof value === "string" && value.length <= 120;
+    const count = (value: unknown): value is number =>
+      Number.isInteger(value) && (value as number) >= 0;
+    const flag = (value: unknown): value is boolean => typeof value === "boolean";
+    const keep = <T>(field: string, valid: (value: unknown) => value is T): Record<string, T> => {
+      const value = interview[field];
+      return valid(value) ? { [field]: value } : {};
+    };
+    const slot = isRecord(interview.slot) ? interview.slot : null;
     state.interview = {
       definitionId,
       mode: mode as "interviewer" | "mock-call" | undefined,
       questionIndex: questionIndex as number,
       followUpsUsed: followUpsUsed as number,
-      ...(typeof definitionVersion === "number" ? { definitionVersion } : {}),
-      ...(typeof definitionVersion === "number" ? { definitionVersion } : {}),
-      ...(Array.isArray(raisedBankIds) &&
-      raisedBankIds.every((id) => typeof id === "string" && id.length <= 120)
-        ? { raisedBankIds: raisedBankIds.slice(0, 100) as string[] }
+      ...keep("definitionVersion", count),
+      ...keep("raisedBankIds", ids),
+      ...keep("handledBankIds", ids),
+      ...keep("openBankIds", ids),
+      ...keep("reaskedBankIds", ids),
+      ...keep("currentBankId", short),
+      ...keep("emptyTurns", count),
+      ...keep("weakTurns", count),
+      ...keep("confirmedTurnIndex", count),
+      ...keep("confirmPending", flag),
+      ...keep("awaitingSlot", flag),
+      ...keep("harnessEnabled", flag),
+      ...(slot
+        ? {
+            slot: {
+              ...(short(slot.day) ? { day: slot.day } : {}),
+              ...(short(slot.time) ? { time: slot.time } : {}),
+            },
+          }
         : {}),
-      ...(Array.isArray(handledBankIds) &&
-      handledBankIds.every((id) => typeof id === "string" && id.length <= 120)
-        ? { handledBankIds: handledBankIds.slice(0, 100) as string[] }
-        : {}),
-      ...(Number.isInteger(emptyTurns) ? { emptyTurns: emptyTurns as number } : {}),
-      ...(typeof confirmPending === "boolean" ? { confirmPending } : {}),
-      ...(Array.isArray(handledBankIds) &&
-      handledBankIds.every((id) => typeof id === "string" && id.length <= 120)
-        ? { handledBankIds: handledBankIds.slice(0, 100) as string[] }
-        : {}),
-      ...(Number.isInteger(emptyTurns) ? { emptyTurns: emptyTurns as number } : {}),
-      ...(typeof confirmPending === "boolean" ? { confirmPending } : {}),
     };
   }
   if (endReason !== undefined) {

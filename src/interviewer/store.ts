@@ -188,6 +188,7 @@ export class DefinitionRegistry {
   readonly #repo: Map<string, InterviewDefinition>;
   readonly #store: DefinitionStore | null;
   readonly #now: () => number;
+  readonly #opened = new Set<string>();
   #cache: { at: number; active: Map<string, ResolvedDefinition> } | null = null;
 
   constructor(
@@ -228,12 +229,27 @@ export class DefinitionRegistry {
 
   /** True when the code opens any active stored definition. Speech uses this: the page
    *  sends the link's code, and any live client code may speak approved lines. */
-  async codeOpensAny(given: unknown): Promise<boolean> {
-    for (const resolved of (await this.active()).values()) {
-      if (resolved.accessCodeHash && accessCodeMatchesHash(resolved.accessCodeHash, given)) {
-        return true;
-      }
-    }
-    return false;
+  codeOpens(hash: string, given: unknown): boolean {
+    if (typeof given !== "string" || given === "" || given.length > 200) return false;
+    if (this.#opened.has(openedKey(hash, given))) return true;
+    if (!accessCodeMatchesHash(hash, given)) return false;
+    if (this.#opened.size >= 1000) this.#opened.clear();
+    this.#opened.add(openedKey(hash, given));
+    return true;
   }
+
+  async codeOpensAny(given: unknown): Promise<boolean> {
+    if (typeof given !== "string") return false;
+    const hashes = [...(await this.active()).values()].flatMap((resolved) =>
+      resolved.accessCodeHash ? [resolved.accessCodeHash] : [],
+    );
+    return (
+      hashes.some((hash) => this.#opened.has(openedKey(hash, given))) ||
+      hashes.some((hash) => this.codeOpens(hash, given))
+    );
+  }
+}
+
+function openedKey(hash: string, given: string): string {
+  return createHash("sha256").update(`${hash}\n${given}`).digest("hex");
 }

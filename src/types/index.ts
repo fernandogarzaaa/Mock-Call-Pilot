@@ -82,6 +82,7 @@ export interface ResolvedConfig {
   /** {callerCompanyName} filled. */
   taskInstructions: string;
   accessCode: string;
+  retentionDays?: number;
 }
 
 export interface CallTurn {
@@ -92,6 +93,7 @@ export interface CallTurn {
   /** "" when not understood. */
   candidateText: string;
   fallbackCause?: FallbackCause;
+  echo?: boolean;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
@@ -109,6 +111,13 @@ export interface InterviewProgress {
   handledBankIds?: string[];
   emptyTurns?: number;
   confirmPending?: boolean;
+  openBankIds?: string[];
+  reaskedBankIds?: string[];
+  currentBankId?: string;
+  slot?: { day?: string; time?: string };
+  awaitingSlot?: boolean;
+  weakTurns?: number;
+  confirmedTurnIndex?: number;
   harnessEnabled?: boolean;
 }
 
@@ -135,8 +144,31 @@ export interface TurnManifestEntry {
   startMs: number;
   endMs: number;
   interrupted?: boolean;
-  latency?: { speechEndToFirstAudioMs?: number; falseEndpoint?: boolean; bargeInStopMs?: number };
+  latency?: {
+    speechEndToFirstAudioMs?: number;
+    endpointMs?: number;
+    turnMs?: number;
+    sttMs?: number;
+    replyMs?: number;
+    voiceMs?: number;
+    falseEndpoint?: boolean;
+    bargeInStopMs?: number;
+  };
   cost?: { sttUsd?: number; brainUsd?: number; ttsUsd?: number };
+}
+
+export interface RecordingCheck {
+  decodedBy: "server" | "browser" | "none";
+  durationMs?: number;
+  silentTurns?: number[];
+  silentCandidateTurns?: number[];
+}
+
+export interface BuildStamp {
+  commit: string | null;
+  stt: string;
+  tts: string;
+  prospect: string;
 }
 
 export interface SessionState {
@@ -166,6 +198,12 @@ export interface SessionState {
     recordingComplete: boolean;
   };
   prospectAudio?: { key: string; mime: string };
+  harness?: boolean;
+  confirmedTurnIndex?: number;
+  recordingCheck?: RecordingCheck;
+  duplicateFinal?: boolean;
+  attempt?: number;
+  build?: BuildStamp;
 }
 
 /** Served at GET /r/:id/transcript.json. */
@@ -192,6 +230,8 @@ export interface Transcript {
     recordingComplete: boolean;
   };
   prospectAudio?: { key: string; mime: string };
+  confirmedTurnIndex?: number;
+  recordingCheck?: RecordingCheck;
 }
 export type TurnBase = Pick<CallTurn, "index" | "clientMs" | "candidateText">;
 
@@ -204,6 +244,8 @@ export interface Storage {
   /** Every key under a prefix, sorted. Dashboard and definition listing read through this. */
   list(prefix: string): Promise<string[]>;
   delete?(key: string): Promise<void>;
+  read?(key: string): Promise<{ bytes: Uint8Array; mime: string } | null>;
+  mediaOrigin?: string;
 }
 
 export type TurnInput = { text: string } | { sttError: "stt_error" | "stt_timeout" };

@@ -63,6 +63,15 @@ async function harness(generator?: DefinitionGenerator, adminCode: string | null
   return { app, storage };
 }
 
+async function signIn(app: { request: ReturnType<typeof buildApp>["request"] }) {
+  const form = new FormData();
+  form.append("adminCode", ADMIN);
+  const res = await app.request("/admin/login", { method: "POST", body: form });
+  expect(res.status).toBe(303);
+  const cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  return { headers: { cookie } };
+}
+
 function ingestForm(overrides: Record<string, string> = {}): FormData {
   const form = new FormData();
   const fields: Record<string, string> = {
@@ -84,7 +93,8 @@ describe("admin ingestion and activation", () => {
     const { app } = await harness();
     expect((await app.request("/admin")).status).toBe(403);
     expect((await app.request("/admin?code=wrong")).status).toBe(403);
-    const ok = await app.request(`/admin?code=${ADMIN}`);
+    expect((await app.request(`/admin?code=${ADMIN}`)).status).toBe(403);
+    const ok = await app.request("/admin", await signIn(app));
     expect(ok.status).toBe(200);
     expect(await ok.text()).toContain("demo-va");
 
@@ -142,7 +152,7 @@ describe("admin ingestion and activation", () => {
     expect(demo.status).toBe(200);
 
     // Dashboard lists it active.
-    const dashboard = await app.request(`/admin?code=${ADMIN}`);
+    const dashboard = await app.request("/admin", await signIn(app));
     const html = await dashboard.text();
     expect(html).toContain("acme-virtual-assistant");
     expect(html).toContain("active");
@@ -183,7 +193,7 @@ describe("admin ingestion and activation", () => {
       body: JSON.stringify({ code: CODE, name: "Ada Candidate", definitionId: "demo-va" }),
     });
     expect(created.status).toBe(201);
-    const dashboard = await app.request(`/admin?code=${ADMIN}`);
+    const dashboard = await app.request("/admin", await signIn(app));
     const html = await dashboard.text();
     expect(html).toContain("Ada Candidate");
     expect(html).toContain("demo-va");
@@ -192,7 +202,7 @@ describe("admin ingestion and activation", () => {
 
   it("dashboard renders pills, chips and human dates; call page carries definition identity", async () => {
     const { app } = await harness();
-    const dashboard = await app.request(`/admin?code=${ADMIN}`);
+    const dashboard = await app.request("/admin", await signIn(app));
     const html = await dashboard.text();
     expect(html).toContain('class="pill pill-active"');
     expect(html).toContain("AI interviewer");

@@ -57,6 +57,18 @@ export class GcsStorage implements Storage {
     this.now = now;
   }
 
+  readonly mediaOrigin = "https://storage.googleapis.com";
+
+  async read(key: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    try {
+      const [bytes] = await this.bucket.file(key).download();
+      return { bytes: new Uint8Array(bytes), mime: "application/octet-stream" };
+    } catch (error) {
+      if (httpStatus(error) === 404) return null;
+      throw error;
+    }
+  }
+
   async put(key: string, bytes: Uint8Array, mime: string): Promise<void> {
     await this.bucket.file(key).save(bytes, { resumable: false, contentType: mime });
   }

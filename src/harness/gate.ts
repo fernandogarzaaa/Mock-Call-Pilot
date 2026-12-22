@@ -1,3 +1,5 @@
+import { sentencesOf } from "../tts/chunk.ts";
+import type { TurnManifestEntry } from "../types/index.ts";
 /**
  * Deterministic voice-harness gate. The model phrases, code decides what may be
  * spoken. Every prospect sentence is checked before TTS: no early agreement,
@@ -43,15 +45,14 @@ export function profileForDefinition(definitionId: string | undefined): HarnessP
 }
 
 const AGREE =
-  /\b(book|booked|agree|agreed|schedule|scheduled|20 minutes?|meeting|that works|works for me|sounds good|let'?s do it|i can do that)\b/i;
-const FIGURE = /\$\s?\d|\b\d{3,}\b[^.]{0,24}\b(bills|dollars|residents|customers)\b/i;
+  /\b(booked|agree|agreed|scheduled|that works|works for me|sounds good|let'?s do it|i can do that)\b/i;
+const MEETING_TALK = /\b(book|schedule|20 minutes?|twenty minutes?|meeting|invite)\b/i;
+const DECLINES = /\b(not|no|never|before|until|without|\w+n'?t)\b/i;
+const FIGURE =
+  /\$\s?\d|\b\d{3,}\b[^.]{0,24}\b(bills|dollars|residents|customers)\b|(?<!\b(?:few|couple|couple of|several) )\b(hundred|thousand|million)\b[^.]{0,24}\b(bills|dollars|residents|customers)\b/i;
 const COACHING = /\b(you should|try saying|good answer|well done|as a candidate|your score)\b/i;
 
-export function splitSentences(text: string): string[] {
-  return (text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? [])
-    .map((sentence) => sentence.trim())
-    .filter((sentence) => sentence !== "");
-}
+export const splitSentences = sentencesOf;
 
 export interface GateResult {
   allowed: boolean;
@@ -67,7 +68,15 @@ export function checkSentence(
   if (sentence.split(/\s+/).filter(Boolean).length > profile.maxWords) {
     violations.push("reply_too_long");
   }
-  if (!opts.canClose && AGREE.test(sentence)) violations.push("early_agreement");
+  const declines = DECLINES.test(sentence);
+  const asks = sentence.trim().endsWith("?");
+  if (
+    !opts.canClose &&
+    !declines &&
+    (AGREE.test(sentence) || (MEETING_TALK.test(sentence) && !asks))
+  ) {
+    violations.push("early_agreement");
+  }
   if (profile.strictFigures && FIGURE.test(sentence)) violations.push("invented_figure");
   if (COACHING.test(sentence)) violations.push("coaching");
   return { allowed: violations.length === 0, violations };
@@ -105,20 +114,7 @@ export function harnessEnabled(
   return enabled.includes(definitionId ?? "pilot");
 }
 
-export interface TurnManifestEntry {
-  turnIndex: number;
-  speaker: "candidate" | "prospect";
-  text: string;
-  startMs: number;
-  endMs: number;
-  interrupted?: boolean;
-  latency?: {
-    speechEndToFirstAudioMs?: number;
-    falseEndpoint?: boolean;
-    bargeInStopMs?: number;
-  };
-  cost?: { sttUsd?: number; brainUsd?: number; ttsUsd?: number };
-}
+export type { TurnManifestEntry };
 
 export interface CompletionCheck {
   complete: boolean;
@@ -134,45 +130,85 @@ export function completionGate(input: {
   voiceOutcomes?: { turnIndex: number; status: string; playMs?: number }[];
   finalTurnIndex?: number;
   dualTrackPresent?: boolean;
+  confirmedTurnIndex?: number | null;
+  booked?: boolean;
+  prospectClosed?: boolean;
+  spokenTurns?: number[];
+  silentTurns?: number[];
+  silentCandidateTurns?: number[];
 }): CompletionCheck {
   const reasons: string[] = [];
   const finalOutcome =
     input.finalTurnIndex === undefined
       ? undefined
       : input.voiceOutcomes?.find((outcome) => outcome.turnIndex === input.finalTurnIndex);
-  if (!input.finalLinePlayed || (finalOutcome && finalOutcome.status !== "played")) {
-    reasons.push("final_line_not_played");
+  if (input.prospectClosed ?? true) {
+    if (!input.finalLinePlayed || (finalOutcome && finalOutcome.status !== "played")) {
+      reasons.push("final_line_not_played");
+    }
+    if (finalOutcome && (finalOutcome.playMs ?? 0) < 300) reasons.push("final_line_too_short");
   }
-  if (finalOutcome && (finalOutcome.playMs ?? 0) < 300) reasons.push("final_line_too_short");
   const prospect = input.manifest.filter(
-    (entry) => entry.speaker === "prospect" && entry.endMs - entry.startMs >= 400,
+    (entry) => entry.speaker === "prospect" && entry.endMs - entry.startMs >= 200,
   );
   const candidate = input.manifest.filter(
     (entry) => entry.speaker === "candidate" && entry.endMs - entry.startMs >= 400,
   );
   const lastProspectEnd = prospect.reduce((max, entry) => Math.max(max, entry.endMs), 0);
-  const audibleConfirmation = candidate.some((entry) => entry.startMs >= lastProspectEnd - 500);
-  if (!input.candidateConfirmed || !audibleConfirmation) {
+  const audibleConfirmation =
+    input.confirmedTurnIndex === undefined
+      ? candidate.some((entry) => entry.startMs >= lastProspectEnd - 500)
+      : candidate.some((entry) => entry.turnIndex === input.confirmedTurnIndex);
+  if ((input.booked ?? true) && !(input.candidateConfirmed && audibleConfirmation)) {
     reasons.push("candidate_confirmation_missing");
   }
-  if (candidate.length === 0) reasons.push("candidate_voice_missing");
+  const silentCandidate = new Set(input.silentCandidateTurns ?? []);
+  if (candidate.every((entry) => silentCandidate.has(entry.turnIndex))) {
+    reasons.push("candidate_voice_missing");
+  }
   if (prospect.length === 0) reasons.push("prospect_voice_missing");
   if (input.dualTrackPresent === false) reasons.push("prospect_dual_track_missing");
-  if ((input.voiceOutcomes ?? []).some((o) => o.status !== "played"))
+  if ((input.voiceOutcomes ?? []).some((o) => o.status === "failed"))
     reasons.push("line_not_heard");
   // Every prospect turn needs a voice outcome. A fabricated manifest with no
   // outcomes, or outcomes for other turns, never completes.
   const outcomes = input.voiceOutcomes ?? [];
-  const prospectTurns = input.manifest
-    .filter((entry) => entry.speaker === "prospect")
-    .map((entry) => entry.turnIndex);
+  const prospectTurns =
+    input.spokenTurns ??
+    input.manifest.filter((entry) => entry.speaker === "prospect").map((entry) => entry.turnIndex);
   if (
     outcomes.length < prospectTurns.length ||
     prospectTurns.some((turnIndex) => !outcomes.some((o) => o.turnIndex === turnIndex))
   )
     reasons.push("prospect_line_missing_outcome");
-  if (outcomes.length > prospect.length) reasons.push("prospect_line_missing_recording");
+  const played = outcomes.filter((outcome) => outcome.status === "played");
+  if (played.length > prospect.length) reasons.push("prospect_line_missing_recording");
+  if (played.some((outcome) => input.silentTurns?.includes(outcome.turnIndex))) {
+    reasons.push("prospect_line_silent_in_recording");
+  }
   return { complete: reasons.length === 0, reasons };
+}
+
+const LATENCY_FIELDS = [
+  "speechEndToFirstAudioMs",
+  "endpointMs",
+  "turnMs",
+  "sttMs",
+  "replyMs",
+  "voiceMs",
+  "bargeInStopMs",
+] as const;
+
+function parseLatency(raw: Record<string, unknown>): NonNullable<TurnManifestEntry["latency"]> {
+  const latency: NonNullable<TurnManifestEntry["latency"]> = {};
+  for (const field of LATENCY_FIELDS) {
+    const value = raw[field];
+    if (typeof value === "number" && value >= 0 && value < 120_000) {
+      latency[field] = Math.round(value);
+    }
+  }
+  if (raw.falseEndpoint === true) latency.falseEndpoint = true;
+  return latency;
 }
 
 export function parseManifest(raw: unknown): TurnManifestEntry[] {
@@ -200,7 +236,7 @@ export function parseManifest(raw: unknown): TurnManifestEntry[] {
       endMs,
       ...(entry.interrupted === true ? { interrupted: true } : {}),
       ...(typeof entry.latency === "object" && entry.latency !== null
-        ? { latency: entry.latency as TurnManifestEntry["latency"] }
+        ? { latency: parseLatency(entry.latency as Record<string, unknown>) }
         : {}),
       ...(typeof entry.cost === "object" && entry.cost !== null
         ? { cost: entry.cost as TurnManifestEntry["cost"] }

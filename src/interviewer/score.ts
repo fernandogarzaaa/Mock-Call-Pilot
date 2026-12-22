@@ -32,6 +32,13 @@ export interface CompetencyScore {
   notObserved?: boolean;
 }
 
+export interface HumanOverride {
+  recommendation: "advance" | "hold" | "pass";
+  note: string;
+  by: string;
+  at?: string;
+}
+
 export interface ScoreCard {
   status: "scored" | "unavailable";
   definitionId: string;
@@ -46,8 +53,11 @@ export interface ScoreCard {
   summary: string;
   /** Why scoring is unavailable. Present only when status is unavailable. */
   unavailableReason?: string;
+  retryable?: boolean;
   /** Human reviewer override. Wins over model recommendation in display. */
-  humanOverride?: { recommendation: "advance" | "hold" | "pass"; note: string; by: string };
+  humanOverride?: HumanOverride;
+  overrideHistory?: HumanOverride[];
+  definitionRevision?: string;
   transcriptConfidence?: number | null;
 }
 
@@ -92,7 +102,7 @@ export function coverage(def: InterviewDefinition, turns: CallTurn[]): number {
     if (/didn'?t catch that|say that again/i.test(text)) return false;
     const prevProspect = turns[i - 1]?.prospect.text.trim().toLowerCase() ?? "";
     if (prevProspect && text.toLowerCase() === prevProspect) return false;
-    if (turn.fallbackCause) return false;
+    if (turn.fallbackCause || turn.echo) return false;
     return true;
   }).length;
   if (def.questions.length === 0) return 0;
@@ -140,7 +150,10 @@ export function parseScoreCard(
   if (typeof raw !== "object" || raw === null) return null;
   const body = raw as Record<string, unknown>;
   if (!Array.isArray(body.competencies)) return null;
-  const transcript = turns.map((turn) => turn.candidateText).join("\n");
+  const transcript = turns
+    .filter((turn) => !turn.echo)
+    .map((turn) => turn.candidateText)
+    .join("\n");
   const scores: CompetencyScore[] = [];
   for (const competency of def.competencies) {
     const entry = (body.competencies as RawCompetency[]).find(
@@ -248,7 +261,9 @@ export function scorerSystemPrompt(def: InterviewDefinition): string {
 export function scorerUserMessage(def: InterviewDefinition, turns: CallTurn[]): string {
   const lines = turns.flatMap((turn) => {
     const out: string[] = [];
-    if (turn.index > 0 && turn.candidateText !== "") out.push(`Candidate: ${turn.candidateText}`);
+    if (turn.index > 0 && turn.candidateText !== "" && !turn.echo) {
+      out.push(`Candidate: ${turn.candidateText}`);
+    }
     out.push(`${def.mode === "mock-call" ? "Prospect" : "Interviewer"}: ${turn.prospect.text}`);
     return out;
   });

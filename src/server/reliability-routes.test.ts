@@ -40,7 +40,13 @@ describe("reliability route wiring", () => {
     const app = await harness();
     const bytes = new TextEncoder().encode("chunk-data");
     const digest = createHash("sha256").update(bytes).digest("hex");
-    const uploadPath = `/api/uploads/u-route-${Date.now()}-${Math.random()}`;
+    const created = await app.request("/api/sessions", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ code: "open-sesame", name: "Ada" }),
+    });
+    const { id } = (await created.json()) as { id: string };
+    const uploadPath = `/api/uploads/${id}`;
     const send = (digestHeader: string) =>
       app.request(`${uploadPath}/chunks/0`, {
         method: "POST",
@@ -59,7 +65,10 @@ describe("reliability route wiring", () => {
     expect(duplicate.duplicate).toBe(true);
     expect(duplicate.missing).toEqual([1]);
     expect((await send("bad")).status).toBe(422);
-    const status = (await (await app.request(uploadPath)).json()) as { missing: number[] };
+    expect((await app.request(uploadPath)).status).toBe(403);
+    const status = (await (
+      await app.request(uploadPath, { headers: { "x-access-code": "open-sesame" } })
+    ).json()) as { missing: number[] };
     expect(status.missing).toEqual([1]);
   });
 
