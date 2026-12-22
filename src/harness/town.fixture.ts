@@ -9,7 +9,7 @@ const objection = (topic: string, label: string, line: string, keywords: string[
 
 export function townDefinition(): InterviewDefinition {
   return {
-    id: "test-town-paperless-sdr",
+    id: "test-town-notice-sdr",
     version: 1,
     client: { slug: "test-town", name: "Test Town" },
     role: "SDR",
@@ -22,8 +22,8 @@ export function townDefinition(): InterviewDefinition {
     closing: "Alright, 20 minutes works. Send the invite.",
     questions: [
       {
-        id: "xpress",
-        text: "We already use Xpress Bill Pay for that.",
+        id: "current-portal",
+        text: "We already use PayPort for that.",
         competencies: ["pitch"],
         probes: [],
         followUpBudget: 1,
@@ -40,13 +40,13 @@ export function townDefinition(): InterviewDefinition {
     harness: {
       maxWords: 35,
       strictFigures: true,
-      meeting: "20 minutes with Gary",
+      meeting: "20 minutes with Morgan",
       objections: [
         objection(
-          "xpress",
-          "the Xpress Bill Pay setup we already have",
-          "We already use Xpress Bill Pay for that.",
-          ["xpress", "current system", "current vendor", "payment portal"],
+          "current-portal",
+          "the PayPort setup we already have",
+          "We already use PayPort for that.",
+          ["payport", "current system", "current vendor", "payment portal"],
         ),
         objection("cannot-approve", "who has to approve it", "I can't approve that alone.", [
           "approv",
@@ -90,15 +90,15 @@ export function townDefinition(): InterviewDefinition {
       facts: [
         {
           id: "bill-volume",
-          line: "I'm not sure. Maybe a few thousand?",
+          line: "I'm not sure. Maybe a couple thousand?",
           again: [
-            "Still a guess: few thousand.",
-            "Call it a few thousand, nobody gave me the count.",
+            "Still a guess: a couple thousand.",
+            "Call it a couple thousand, nobody gave me the count.",
           ],
           keywords: ["how many + bill", "how many + statement", "bill volume", "number of + bill"],
         },
       ],
-      onTopicWords: ["cubby", "paperless", "bill", "mail", "postage", "city", "resident", "town"],
+      onTopicWords: ["harbor", "notice", "bill", "mail", "postage", "city", "resident", "town"],
       offTopicWords: ["permit", "parking", "restaurant", "lunch"],
     },
   };

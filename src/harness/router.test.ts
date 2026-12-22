@@ -36,16 +36,16 @@ function mockDef(id: string, questions: [string, string][]): InterviewDefinition
 
 const town = townDefinition();
 
-const johan = mockDef("johan-can-am-telematics-sdr", [
+const fleet = mockDef("fleet-sample-sdr", [
   ["busy", "I'm busy right now."],
   ["gps", "We already have GPS on the fleet."],
   ["send-info", "Just send me information."],
   ["think", "I need to think about it."],
 ]);
-johan.opening = "John speaking. Who is this?";
-johan.closing = "Alright, book the meeting.";
+fleet.opening = "John speaking. Who is this?";
+fleet.closing = "Alright, book the meeting.";
 
-const JOHAN_ANSWER =
+const FLEET_ANSWER =
   "I hear you, and this works with the GPS you already have, so take a minute to read it and think about it before you decide anything.";
 
 const NOW = new Date("2026-12-22T00:00:00Z");
@@ -61,9 +61,9 @@ describe("dynamic mock call", () => {
   it("opening is greeting only, candidate speaks before any concern", async () => {
     const state = freshInterviewState(town, "s", "Ada", NOW);
     expect(state.turns[0]?.prospect.text).toBe("Hello, this is the city office. Who's calling?");
-    expect(state.turns[0]?.prospect.text).not.toContain("Xpress");
-    const step = await say(town, state, "Hi, this is Ada calling from Cubby Paperless.");
-    expect(step.displayText).toContain("Xpress");
+    expect(state.turns[0]?.prospect.text).not.toContain("PayPort");
+    const step = await say(town, state, "Hi, this is Ada calling from Harbor Notice.");
+    expect(step.displayText).toContain("PayPort");
   });
 
   it("bill volume question routes to vague volume, not IT budget", async () => {
@@ -73,7 +73,7 @@ describe("dynamic mock call", () => {
       state,
       "Quick question: about how many paper utility bills does Centerville mail each month?",
     );
-    expect(step.displayText).toBe("I'm not sure. Maybe a few thousand?");
+    expect(step.displayText).toBe("I'm not sure. Maybe a couple thousand?");
     expect(step.displayText).not.toContain("IT");
   });
 
@@ -92,7 +92,7 @@ describe("dynamic mock call", () => {
     expect(step.ended).toBe(false);
     state = step.state;
     const questions = [
-      "Do you use Xpress Bill Pay today?",
+      "Do you use PayPort today?",
       "How many paper bills do you mail each month?",
       "Who would need to approve a change like this?",
       "Is there IT or budget available?",
@@ -124,7 +124,7 @@ describe("dynamic mock call", () => {
 
   it("off-script candidate audio does not advance objections", async () => {
     let state = freshInterviewState(town, "s", "Ada", NOW);
-    let step = await say(town, state, "Hi, this is Ada calling from Cubby Paperless.");
+    let step = await say(town, state, "Hi, this is Ada calling from Harbor Notice.");
     state = step.state;
     const raisedBefore = state.interview?.raisedBankIds?.length ?? 0;
     for (const line of [
@@ -158,19 +158,19 @@ describe("dynamic mock call", () => {
 
   it("audit: short acknowledgement is accepted, no clarification loop", async () => {
     let state = freshInterviewState(town, "s", "Ada", NOW);
-    let step = await say(town, state, "Hi, this is Ada from Cubby Paperless.");
+    let step = await say(town, state, "Hi, this is Ada from Harbor Notice.");
     state = step.state;
     step = await say(town, state, "Okay.");
     expect(step.displayText).not.toContain("who did you say you're with");
   });
 
-  it("Johan dynamic: GPS question early, close blocked until set raised", async () => {
-    let state = freshInterviewState(johan, "s", "Ada", NOW);
+  it("Fleet sample dynamic: GPS question early, close blocked until set raised", async () => {
+    let state = freshInterviewState(fleet, "s", "Ada", NOW);
     expect(state.turns[0]?.prospect.text).toBe("John speaking. Who is this?");
-    let step = await say(johan, state, "Do you already have GPS tracking on your trucks?");
+    let step = await say(fleet, state, "Do you already have GPS tracking on your trucks?");
     expect(step.displayText).toContain("already have GPS");
     state = step.state;
-    step = await say(johan, state, "Can we book a meeting tomorrow?");
+    step = await say(fleet, state, "Can we book a meeting tomorrow?");
     expect(step.ended).toBe(false);
   });
 });
@@ -179,7 +179,7 @@ describe("reactive improvisation", () => {
   it("model phrases direct answer in own words, fact preserved", async () => {
     const model = {
       next: async () => ({
-        text: "Honestly, I'm not sure on the exact count. Maybe a few thousand go out?",
+        text: "Honestly, I'm not sure on the exact count. Maybe a couple thousand go out?",
         action: "follow_up" as const,
       }),
     };
@@ -191,8 +191,8 @@ describe("reactive improvisation", () => {
       1000,
       model,
     );
-    expect(step.displayText).toContain("few thousand");
-    expect(step.displayText).toBe("I'm not sure. Maybe a few thousand?");
+    expect(step.displayText).toContain("couple thousand");
+    expect(step.displayText).toBe("I'm not sure. Maybe a couple thousand?");
   });
 
   it("unknown off-script question gets improvised human reaction", async () => {
@@ -234,7 +234,7 @@ describe("reactive improvisation", () => {
         1000,
         model,
       );
-      expect(step.displayText).toBe("I'm not sure. Maybe a few thousand?");
+      expect(step.displayText).toBe("I'm not sure. Maybe a couple thousand?");
     }
   });
 });
@@ -315,12 +315,12 @@ describe("all improvements batch", () => {
     const { streamSentences } = await import("./stream.ts");
     async function* tokens() {
       yield "Honestly, not ";
-      yield "sure. Maybe a few ";
+      yield "sure. Maybe a couple ";
       yield "thousand?";
     }
     const out: string[] = [];
     for await (const sentence of streamSentences(tokens())) out.push(sentence);
-    expect(out).toEqual(["Honestly, not sure.", "Maybe a few thousand?"]);
+    expect(out).toEqual(["Honestly, not sure.", "Maybe a couple thousand?"]);
   });
 
   it("scoring evidence timestamps and not-observed", async () => {
@@ -374,17 +374,17 @@ describe("external audit gold scenarios", () => {
     expect(state.interview?.raisedBankIds ?? []).toEqual([]);
   });
 
-  it("Johan raises all four objections before close, canonical bank", async () => {
-    let state = freshInterviewState(johan, "s", "Ada", NOW);
+  it("Fleet sample raises all four objections before close, canonical bank", async () => {
+    let state = freshInterviewState(fleet, "s", "Ada", NOW);
     for (let i = 0; i < 6; i++) {
-      state = (await say(johan, state, "Can we book a meeting Thursday?")).state;
+      state = (await say(fleet, state, "Can we book a meeting Thursday?")).state;
     }
     expect(state.interview?.raisedBankIds).toEqual(["busy"]);
     for (let i = 0; i < 4; i++) {
       expect(state.endReason).toBeUndefined();
       expect(state.interview?.confirmPending).toBe(false);
-      state = (await say(johan, state, JOHAN_ANSWER)).state;
-      state = (await say(johan, state, "Can we book a meeting Thursday?")).state;
+      state = (await say(fleet, state, FLEET_ANSWER)).state;
+      state = (await say(fleet, state, "Can we book a meeting Thursday?")).state;
     }
     expect(state.interview?.raisedBankIds).toEqual(["busy", "gps", "send-info", "think"]);
     expect(state.interview?.awaitingSlot).toBe(true);
@@ -460,9 +460,9 @@ describe("external audit gold scenarios", () => {
 });
 
 describe("followup stress regressions", () => {
-  const garyQuestions: [string, string][] = [
-    ["Do you use Xpress Bill Pay today", "Xpress"],
-    ["How many paper bills do you mail each month", "few thousand"],
+  const townQuestions: [string, string][] = [
+    ["Do you use PayPort today", "PayPort"],
+    ["How many paper bills do you mail each month", "couple thousand"],
     ["Who would need to approve a change like this", "approve"],
     ["Is there IT capacity or budget available", "budget"],
     ["Any security concerns I should know about", "security"],
@@ -470,8 +470,8 @@ describe("followup stress regressions", () => {
     ["Is the city too small for this", "small"],
     ["What cost concerns do you have", "cost"],
   ];
-  it("32 Gary variants route correctly", async () => {
-    for (const [question, expected] of garyQuestions) {
+  it("32 town variants route correctly", async () => {
+    for (const [question, expected] of townQuestions) {
       for (const prefix of ["", "Just curious, "]) {
         for (const mark of ["?", ""]) {
           const state = freshInterviewState(town, "s", "Ada", NOW);
@@ -488,10 +488,10 @@ describe("followup stress regressions", () => {
     const both = await say(
       town,
       start,
-      "How many paper bills do you mail each month? Do you use Xpress Bill Pay today?",
+      "How many paper bills do you mail each month? Do you use PayPort today?",
     );
-    expect(both.displayText).toContain("few thousand");
-    expect(both.displayText).toContain("Xpress");
+    expect(both.displayText).toContain("couple thousand");
+    expect(both.displayText).toContain("PayPort");
     let state = start;
     for (const [a, b] of [
       [2, 3],
@@ -499,7 +499,7 @@ describe("followup stress regressions", () => {
       [6, 7],
     ] as const) {
       const before = state.interview?.raisedBankIds?.length ?? 0;
-      const step = await say(town, state, `${garyQuestions[a]?.[0]}? ${garyQuestions[b]?.[0]}?`);
+      const step = await say(town, state, `${townQuestions[a]?.[0]}? ${townQuestions[b]?.[0]}?`);
       state = step.state;
       expect(step.ended).toBe(false);
       expect(state.interview?.raisedBankIds).toHaveLength(before + 1);
@@ -509,11 +509,11 @@ describe("followup stress regressions", () => {
     expect(close.state.interview?.confirmPending).toBe(false);
   });
 
-  it("naming Can-Am Telematics does not raise or settle GPS", async () => {
+  it("naming Northstar Fleet does not raise or settle GPS", async () => {
     const step = await say(
-      johan,
-      freshInterviewState(johan, "s", "Ada", NOW),
-      "Hi, this is Ada from Can-Am Telematics.",
+      fleet,
+      freshInterviewState(fleet, "s", "Ada", NOW),
+      "Hi, this is Ada from Northstar Fleet.",
     );
     expect(step.state.interview?.raisedBankIds ?? []).not.toContain("gps");
     expect(step.state.interview?.handledBankIds ?? []).not.toContain("gps");
@@ -608,13 +608,13 @@ describe("verification fixes Dec 23", () => {
     expect(confirmed.ended).toBe(true);
   });
 
-  it("Johan requires a confirmation step before closing", async () => {
-    const state = freshInterviewState(johan, "s", "Ada", NOW);
-    if (state.interview) state.interview.raisedBankIds = johan.questions.map((q) => q.id);
-    const step = await say(johan, state, "Can we book Thursday 10am?");
+  it("Fleet sample requires a confirmation step before closing", async () => {
+    const state = freshInterviewState(fleet, "s", "Ada", NOW);
+    if (state.interview) state.interview.raisedBankIds = fleet.questions.map((q) => q.id);
+    const step = await say(fleet, state, "Can we book Thursday 10am?");
     expect(step.ended).toBe(false);
     expect(step.displayText.toLowerCase()).toContain("confirm");
-    const confirmed = await say(johan, step.state, "Yes.");
+    const confirmed = await say(fleet, step.state, "Yes.");
     expect(confirmed.ended).toBe(true);
   });
 });

@@ -73,7 +73,10 @@ const pending = (def = town) => {
     index: 1,
     clientMs: 0,
     candidateText: "Can we book Thursday at 10am?",
-    prospect: { lineId: null, text: "Just to confirm, Thursday at 10am for 20 minutes with Gary?" },
+    prospect: {
+      lineId: null,
+      text: "Just to confirm, Thursday at 10am for 20 minutes with Morgan?",
+    },
   });
   return state;
 };
@@ -109,17 +112,17 @@ const saying = (text: string, action: "follow_up" | "next_question" | "close" = 
 describe("closing the call", () => {
   it("books only after every objection is answered, a day and an hour, and a spoken yes", async () => {
     const { state, said } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
-      "Hi, this is Ada calling from Cubby Paperless.",
+      "Hi, this is Ada calling from Harbor Notice.",
       "We help cities cut the cost of printing and mailing utility bills.",
-      "That's fine, we work right alongside Xpress Bill Pay and nothing changes there.",
-      "A few thousand bills a month is exactly where cities save on postage.",
+      "That's fine, we work right alongside PayPort and nothing changes there.",
+      "A couple thousand bills a month is exactly where cities save on postage.",
       "Understood, we can bring the council a one page summary so you are not alone in it.",
       "There is no IT work on your side, our team handles the whole setup.",
       "Resident data is encrypted and we never sell or share any of it.",
       "Older residents can stay on paper for as long as they like.",
       "Several towns smaller than yours already use it every month.",
       "There is no cost to you for the analysis, it only shows the savings.",
-      "Can we book 20 minutes with Gary?",
+      "Can we book 20 minutes with Morgan?",
       "Thursday at 10am.",
       "Yes, that works.",
     ]);
@@ -153,8 +156,8 @@ describe("closing the call", () => {
 
   it("accepts a yes that repeats the time back, instead of calling it an echo", async () => {
     for (const yes of [
-      "Yes, that time works for 20 minutes with Gary.",
-      "Yes, Thursday at 10 for 20 minutes with Gary.",
+      "Yes, that time works for 20 minutes with Morgan.",
+      "Yes, Thursday at 10 for 20 minutes with Morgan.",
       "No problem, that works.",
       "Perfect, I'll send the invite.",
       "Okay.",
@@ -239,7 +242,7 @@ describe("closing the call", () => {
 describe("listening", () => {
   it("raises one concern at a time and waits for a real answer", async () => {
     const { state, said } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
-      "Hi, this is Ada calling from Cubby Paperless.",
+      "Hi, this is Ada calling from Harbor Notice.",
       "We help cities send fewer paper utility bills every month.",
       "Okay.",
       "Sure.",
@@ -250,11 +253,11 @@ describe("listening", () => {
   });
 
   it("lets a candidate mirror the prospect's words but not a played back echo", () => {
-    const line = "We already use Xpress Bill Pay for that.";
-    expect(isEchoOf("So you already use Xpress Bill Pay.", line)).toBe(false);
-    expect(isEchoOf("We already use Xpress Bill Pay for that", line)).toBe(true);
-    expect(isEchoOf("use Xpress Bill Pay for that", line)).toBe(true);
-    expect(isEchoOf("Xpress Bill Pay", line)).toBe(false);
+    const line = "We already use PayPort for that.";
+    expect(isEchoOf("So you already use PayPort.", line)).toBe(false);
+    expect(isEchoOf("We already use PayPort for that", line)).toBe(true);
+    expect(isEchoOf("use PayPort for that", line)).toBe(true);
+    expect(isEchoOf("PayPort", line)).toBe(false);
   });
 
   it("an echo or a missed transcript never moves the call or loses a pending confirmation", async () => {
@@ -285,7 +288,7 @@ describe("listening", () => {
     const { state } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
       "",
       "",
-      "Hi, this is Ada from Cubby Paperless.",
+      "Hi, this is Ada from Harbor Notice.",
       "",
       "",
     ]);
@@ -294,7 +297,7 @@ describe("listening", () => {
 
   it("keeps ordinary words like mayor and forms in the conversation", async () => {
     const { said, state } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
-      "Hi, this is Ada from Cubby Paperless.",
+      "Hi, this is Ada from Harbor Notice.",
       "Would the mayor or council need to approve this?",
       "Residents don't fill in any forms, they just pick paperless bills.",
     ]);
@@ -305,9 +308,7 @@ describe("listening", () => {
 
   it("audio about something else never advances the call, in any wording", async () => {
     const start = (
-      await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
-        "Hi, Ada from Cubby Paperless.",
-      ])
+      await talk(town, freshInterviewState(town, "s", "Ada", NOW), ["Hi, Ada from Harbor Notice."])
     ).state;
     for (const line of [
       "Your building permit application was approved last week.",
@@ -330,7 +331,7 @@ describe("listening", () => {
       "How many bills, though?",
     ]);
     expect(new Set(said).size).toBe(said.length);
-    for (const line of said.slice(3)) expect(line).toContain("few thousand");
+    for (const line of said.slice(3)) expect(line).toContain("couple thousand");
   });
 
   it("vague volume holds in every phrasing of the question", async () => {
@@ -342,7 +343,7 @@ describe("listening", () => {
       "How many bills a month, five thousand?",
     ]) {
       const { last } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [question]);
-      expect(last, question).toBe("I'm not sure. Maybe a few thousand?");
+      expect(last, question).toBe("I'm not sure. Maybe a couple thousand?");
     }
   });
 });
@@ -350,7 +351,7 @@ describe("listening", () => {
 describe("model phrasing inside the server's limits", () => {
   const midCall = () => {
     const state = seeded(town, {
-      raisedBankIds: ["xpress", "security"],
+      raisedBankIds: ["current-portal", "security"],
       openBankIds: ["security"],
       currentBankId: "security",
     });
@@ -533,7 +534,7 @@ describe("ordinary ways a candidate talks", () => {
   };
 
   it.each([
-    "Why don't we schedule 20 minutes with Gary on Thursday at 10am?",
+    "Why don't we schedule 20 minutes with Morgan on Thursday at 10am?",
     "I know you don't have much time, so let's book 20 minutes for Thursday at 10am.",
     "Why don't we meet Thursday at 10am?",
     "No pressure, but can we book Thursday at 10am?",
@@ -586,7 +587,10 @@ describe("ordinary ways a candidate talks", () => {
   });
 
   it.each([
-    ["xpress", "What we do is sit alongside Xpress, so nothing changes for your residents."],
+    [
+      "current-portal",
+      "What we do is sit alongside PayPort, so nothing changes for your residents.",
+    ],
     ["older-residents", "When older residents want paper, they keep getting paper."],
     ["security", "We meet the same security standards as the banks and everything is encrypted."],
     ["security", "Everything is encrypted and we never sell resident data. Does that make sense?"],
