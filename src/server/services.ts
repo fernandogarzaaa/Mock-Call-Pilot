@@ -7,6 +7,7 @@ import {
   requeueScoringDurable,
   runScoringDurable,
 } from "../harness/durable.ts";
+import { callFacts } from "../interviewer/callFacts.ts";
 import { definitionRevision, type InterviewDefinition } from "../interviewer/definition.ts";
 import type { ScoreCard, Scorer } from "../interviewer/score.ts";
 import { attachEvidenceTimestamps } from "../interviewer/score.ts";
@@ -144,7 +145,7 @@ export class ScoringWorker {
       return;
     }
     const card = attachEvidenceTimestamps(
-      await this.#scorer.score(def, state.turns),
+      await this.#scorer.score(def, state.turns, callFacts(def, state.interview)),
       (state.manifest ?? []).map((entry) =>
         entry.speaker === "candidate"
           ? { ...entry, text: state.turns[entry.turnIndex]?.candidateText ?? entry.text }

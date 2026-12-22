@@ -127,7 +127,10 @@ ${replyBox(turn.prospect.callerReply)}
 </li>`;
 }
 
-function scoreCardView(card: ScoreCard | null) {
+const clock = (ms: number): string =>
+  `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
+export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
     return html`<section class="scorecard">
@@ -137,9 +140,11 @@ function scoreCardView(card: ScoreCard | null) {
   }
   const rows = card.competencies.map(
     (c) => html`<li>
-<strong>${c.label}: ${c.level} (${String(c.score)}/10)</strong>
+<strong>${c.label}: ${c.notObserved ? "not observed, not counted" : `${c.level} (${String(c.score)}/10)`}</strong>
+${c.missed ? html`<p>The call reached this point and the candidate did not do it.</p>` : ""}
 <p>${c.rationale}</p>
 ${c.evidence.map((quote) => html`<blockquote>${quote}</blockquote>`)}
+${c.evidenceTimestampsMs?.length ? html`<p class="cell-muted">Heard at ${c.evidenceTimestampsMs.map(clock).join(", ")}</p>` : ""}
 </li>`,
   );
   const list = (items: string[]) =>
@@ -467,6 +472,16 @@ ${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was
 <p class="field-hint submit-note" role="status"></p>
 </form>
 <script>${raw(INGEST_SCRIPT)}</script>
+<h2>Or import a finished definition</h2>
+<form method="post" action="/admin/definitions/import">
+<label for="import-id">Definition id</label>
+<input id="import-id" name="id" required placeholder="client-name-role">
+<label for="import-code">Candidate access code, for a new definition only</label>
+<input id="import-code" name="candidateCode" autocomplete="off">
+<label for="import-json">Definition JSON</label>
+<textarea id="import-json" name="definition" rows="10" required></textarea>
+<button type="submit">Import definition</button>
+</form>
 `;
   return String(await adminPage("Ingest a client", demo, body));
 }
@@ -497,7 +512,19 @@ ${toggle}
 <h2>Sessions</h2>
 ${sessionRows(sessions)}
 <h2>Definition</h2>
-<pre>${definitionJson}</pre>`;
+<pre>${definitionJson}</pre>
+${
+  summary.source === "storage"
+    ? html`<h2>Replace this definition</h2>
+<form method="post" action="/admin/definitions/import">
+<input type="hidden" name="id" value="${summary.id}">
+<label for="import-json">New definition JSON</label>
+<textarea id="import-json" name="definition" rows="10" required></textarea>
+<p class="field-hint">The candidate code and the status stay as they are. A copy of the old definition is kept in storage. New calls use the new one at once.</p>
+<button type="submit">Replace definition</button>
+</form>`
+    : ""
+}`;
   return String(await adminPage(summary.id, demo, body));
 }
 
