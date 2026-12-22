@@ -19,7 +19,7 @@ const WEEKDAY =
   /\b((?:mon|tues|wednes|thurs|fri|satur|sun)day(?: (?:morning|afternoon))?|tomorrow|today)\b/i;
 const DATE =
   /\b((?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?)\b/i;
-const NEGATION =
+export const NEGATION =
   /\b(?:not|no|never|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|can'?t|cannot|couldn'?t|won'?t|wouldn'?t|shouldn'?t|unable)\b/i;
 const MEETING_REFUSED =
   /\b(?:no|not|never|don'?t|won'?t|can'?t|cannot|wouldn'?t)\b(?:\s+[\w']+){0,3}?\s+(?:book|schedule|meet|meeting|invite|call|appointment)\b/i;
@@ -81,7 +81,8 @@ export function refusesMeeting(text: string): boolean {
   return clauses(text).some((clause) => MEETING_REFUSED.test(clause));
 }
 
-const LEADS = "^(?:(?:and|so|but|okay|ok|well|now)[, ]+)*";
+const LEADS =
+  "^(?:(?:and|so|but|okay|ok|well|now|just curious|out of curiosity|quick question)[,: ]+)*";
 const QUESTION = new RegExp(
   `${LEADS}(?:(?:how|what|who|when|where|why|which)(?:'s|\\s+(?:do|does|did|are|is|was|were|can|could|would|will|should|has|have|many|much|about|kind|sort|type|time|day|else)\\b|\\s+(?:\\w+\\s+){1,3}(?:do|does|did|are|is|can|would|will|have|has)\\s+(?:you|your|we|they|it|this|that|the)\\b)|(?:do|does|did|are|is|can|could|would)\\b(?!\\s+(?:not|n))|(?:will|have|has)\\s+(?:you|your|we|they|it|that|this|there|the|any|i|residents|people)\\b|any\\s+(?:\\w+\\s+){0,2}(?:concerns?|questions?|worries|thoughts|issues?|chance|interest)\\b)`,
   "i",
@@ -203,3 +204,87 @@ export function sameSlot(known: Slot, offered: Slot): boolean {
   }
   return true;
 }
+
+export function spokenSlots(text: string, answeringWhen = false): Slot[] {
+  const parts = text.split(/\b(?:or|otherwise|alternatively)\b/i);
+  const slots = parts
+    .map((part) => spokenSlot(part, answeringWhen))
+    .filter((slot) => slot.day || slot.time);
+  return slots.map((slot, i) => {
+    const day = slot.day ?? slots.slice(0, i).findLast((other) => other.day)?.day;
+    const time = slot.time ?? slots.slice(i + 1).find((other) => other.time)?.time;
+    return { ...(day ? { day } : {}), ...(time ? { time } : {}) };
+  });
+}
+
+const GOODBYE =
+  /\b(?:good ?bye|bye(?: bye)?|take care|have a (?:good|great|nice|wonderful|lovely|blessed)\b|enjoy the rest of)/i;
+const SIGN_OFF =
+  /\b(?:see you|talk to you|speak (?:to|with) you|talk) (?:then|soon|later|on |(?:mon|tues|wednes|thurs|fri)day)/i;
+
+export const saysGoodbye = (text: string): boolean => GOODBYE.test(text);
+export const signsOff = (text: string): boolean => GOODBYE.test(text) || SIGN_OFF.test(text);
+
+const MATERIAL =
+  "one[- ]?pagers?|one[- ]page(?: \\w+)?|sample(?: \\w+)?|brochures?|flyers?|leaflets?";
+const OFFER = new RegExp(
+  `\\b(?:i|we|i'?ll|we'?ll|i'?d|let me|happy to|me to)\\b[^.?!]{0,30}\\b(?:send|e-?mail|mail|share|forward|shoot|drop|text|leave)\\b[^.?!]{0,50}\\b(?:${MATERIAL}|pages?|overview|pdf|summary|info(?:rmation)?|materials?|details|emails?|links?|it over|it to you|that over|that to you|something|documents?|deck)\\b|\\b(?:${MATERIAL})\\b|\\b(?:i|we)(?:'?ll| can| will)? (?:just )?(?:e-?mail|text) (?:you|it|that|them)\\b`,
+  "i",
+);
+const INVITE = /\b(?:invites?|invitation|calendar|meeting link)\b/i;
+const SENDS =
+  /\b(?:send|sent|sending|shoot|shot|shooting|going out|on its way|put|putting|get|got|check|landed|see|accept|receiv\w*|should have|confirm)\b/i;
+const RECEIPT =
+  /\b(?:let me know|check|did you (?:get|receive|see)|do you (?:see|have)|have you (?:got|received)|(?:can|could|would) you (?:please )?(?:see|confirm|accept|look)|landed|c[ao]me through|see it|got it|accept)\b/i;
+
+export const mentionsInvite = (text: string): boolean =>
+  INVITE.test(text) &&
+  SENDS.test(text) &&
+  !/\b(?:can'?t|cannot|won'?t|not going to|unable to) (?:send|invite)\b/i.test(text);
+export const asksReceipt = (text: string): boolean => RECEIPT.test(text);
+export const offersMaterial = (text: string): boolean =>
+  splitClean(text).some((sentence) => OFFER.test(sentence) && !INVITE.test(sentence));
+
+function splitClean(text: string): string[] {
+  return text.split(/(?<=[.?!])\s+/).filter(Boolean);
+}
+
+const FIGURE =
+  /(\$\s?\d[\d,.]*(?:\s*(?:hundred|thousand|million|k)\b)?)|(\d[\d,.]*)\s*(?:cents?|dollars?|bucks|percent|%)|\b((?:[a-z]+[- ])?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand))\s+(?:cents?|dollars?|bucks|percent)\b/gi;
+
+export function inventedFigure(text: string, approved: readonly string[]): boolean {
+  const known = new Set(approved.map((figure) => figure.replace(/[^\d.a-z]/gi, "").toLowerCase()));
+  for (const match of text.matchAll(FIGURE)) {
+    const said = (match[1] ?? match[2] ?? match[3] ?? "").toLowerCase();
+    const bare = said.replace(/[^\d.a-z]/g, "").replace(/\.$/, "");
+    if (!known.has(bare) && !known.has(bare.replace(/\.0+$/, ""))) return true;
+  }
+  return false;
+}
+
+const SMALL_TALK =
+  /\bhow(?:'s| are| is| have) (?:you(?! (?:handling|managing|doing (?:that|this|it)))|it going|your (?:day|morning|afternoon|week)|things|everything)\b/i;
+const PERMISSION =
+  /\b(?:(?:20|30|twenty|thirty|few) seconds?|(?:good|bad) time|(?:got|have|spare) (?:a |one |just a )?(?:quick )?(?:minute|second|moment|sec)|catch you|sound (?:good|fair|okay|ok)|make sense|is that (?:okay|ok|alright|fair)|fair enough)\b|\b(?:okay|ok|right|alright)\s*\?$/i;
+
+export const isSmallTalk = (sentence: string): boolean => SMALL_TALK.test(sentence);
+export const asksPermission = (sentence: string): boolean => PERMISSION.test(sentence);
+
+const INTRODUCES =
+  /\b(?:this is (?!a\b|the\b|about\b|not\b|just\b)[\w' -]{1,30}(?:with|from|calling|at|over at)\b|my name(?:'s| is)\b|i'?m (?:calling|with|reaching)\b|calling (?:from|on behalf|about|because|to|you)\b)/i;
+export const introduces = (text: string): boolean => INTRODUCES.test(text);
+
+const FORMAL =
+  /\b(?:is this|am i (?:speaking|talking) (?:to|with)|(?:may|can|could) i (?:please )?speak (?:to|with)|looking for|trying to reach)\s+(?!(?:a|an|the|about|okay|ok|something|your|you)\b)/i;
+const JUST_A_NAME =
+  /^(?:(?:hi|hello|hey|uh|um)[\s,.!]+)*(?:(?!(?:hi|hello|hey|yes|yeah|yep|no|nope|ok|okay|sure|right|thanks|thank|great|perfect|alright|sorry|what|bye)\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})?[\s.,?!…]*$/;
+
+export function nameCheck(text: string): "formal" | "casual" | null {
+  if (introduces(text) || wordsOf(text).length > 12) return null;
+  if (FORMAL.test(text)) return "formal";
+  return wordsOf(text).length > 0 && JUST_A_NAME.test(text.trim()) ? "casual" : null;
+}
+
+const ASKS_WHEN =
+  /\b(?:when (?:works|would|is|are|can|do)|what (?:day|time|times|days)|which (?:day|time)|your (?:availability|schedule|calendar look)|when's (?:good|best)|what works)\b/i;
+export const asksWhen = (text: string): boolean => ASKS_WHEN.test(text);

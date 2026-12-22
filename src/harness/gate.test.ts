@@ -2,27 +2,26 @@ import { describe, expect, it } from "vitest";
 import {
   checkReply,
   completionGate,
-  GARY_PROFILE,
   harnessEnabled,
   JOHAN_PROFILE,
   parseManifest,
-  profileForDefinition,
 } from "./gate.ts";
 
+const STRICT_PROFILE = {
+  id: "strict",
+  requiredObjections: ["xpress-bill-pay"],
+  maxWords: 35,
+  strictFigures: true,
+};
+
 describe("voice harness gate", () => {
-  it("profiles Johan and Gary", () => {
-    expect(profileForDefinition(undefined)?.id).toBe("johan");
-    expect(profileForDefinition("gary-stringham-outreach-and-appointment-setter-sdr")?.id).toBe(
-      "gary",
-    );
+  it("the pilot profile keeps John's four objections", () => {
     expect(JOHAN_PROFILE.requiredObjections).toEqual([
       "busy",
       "already_have_gps",
       "send_information",
       "need_to_think",
     ]);
-    expect(GARY_PROFILE.requiredObjections).toContain("xpress_bill_pay");
-    expect(GARY_PROFILE.requiredObjections).toContain("older_residents");
   });
 
   it("blocks early agreement both, allows after gate opens", () => {
@@ -30,23 +29,23 @@ describe("voice harness gate", () => {
       checkReply(JOHAN_PROFILE, "That works, book the meeting.", { canClose: false }).allowed,
     ).toBe(false);
     expect(
-      checkReply(GARY_PROFILE, "I agree to 20 minutes.", { canClose: false }).violations,
+      checkReply(STRICT_PROFILE, "I agree to 20 minutes.", { canClose: false }).violations,
     ).toContain("early_agreement");
-    expect(checkReply(GARY_PROFILE, "I agree to 20 minutes.", { canClose: true }).allowed).toBe(
+    expect(checkReply(STRICT_PROFILE, "I agree to 20 minutes.", { canClose: true }).allowed).toBe(
       true,
     );
   });
 
   it("Gary guardrails: figures, coaching, long replies", () => {
     expect(
-      checkReply(GARY_PROFILE, "We send 5000 bills a month.", { canClose: false }).violations,
+      checkReply(STRICT_PROFILE, "We send 5000 bills a month.", { canClose: false }).violations,
     ).toContain("invented_figure");
     expect(
-      checkReply(GARY_PROFILE, "You should try saying that differently.", { canClose: false })
+      checkReply(STRICT_PROFILE, "You should try saying that differently.", { canClose: false })
         .violations,
     ).toContain("coaching");
     expect(
-      checkReply(GARY_PROFILE, Array(40).fill("word").join(" "), { canClose: false }).violations,
+      checkReply(STRICT_PROFILE, Array(40).fill("word").join(" "), { canClose: false }).violations,
     ).toContain("reply_too_long");
   });
 

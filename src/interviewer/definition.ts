@@ -26,12 +26,23 @@ export interface RubricAnchors {
   excellent: string;
 }
 
+export const CALL_STAGES = [
+  "opening",
+  "discovery",
+  "objections",
+  "ask",
+  "time",
+  "confirmation",
+] as const;
+export type CallStage = (typeof CALL_STAGES)[number];
+
 export interface Competency {
   id: string;
   label: string;
   /** Share of the overall score. Weights across competencies must sum to 1. */
   weight: number;
   anchors: RubricAnchors;
+  stage?: CallStage;
 }
 
 export interface InterviewQuestion {
@@ -53,13 +64,73 @@ export interface CandidateTexts {
   clientDetails: string;
 }
 
+export interface HarnessReply {
+  keywords: string[];
+  line: string;
+}
+
+export interface HarnessObjection {
+  topic: string;
+  label: string;
+  line: string;
+  keywords: string[];
+  again?: string[];
+  need?: "required" | "if_easy";
+  after?: "intro" | "pitch" | "ask";
+  answeredBy?: string[];
+  askAnswers?: boolean;
+  yields?: HarnessReply;
+  resists?: HarnessReply;
+}
+
+export interface HarnessFact {
+  id: string;
+  keywords: string[];
+  line: string;
+  again?: string[];
+}
+
+export interface HarnessDrift {
+  id: string;
+  keywords: string[];
+  lines: string[];
+  unlessProduct?: boolean;
+}
+
+export interface HarnessClose {
+  agree: string;
+  askTimes: string[];
+  times?: { day: string; time: string }[];
+  pick: string;
+  otherTime: string[];
+  invite: { confirm: string; needsAsk: boolean; noted: string };
+  purpose?: HarnessReply;
+  final: string;
+  goodbye: string;
+}
+
 export interface HarnessConfig {
   maxWords: number;
   strictFigures: boolean;
   meeting: string;
-  objections: { topic: string; label: string; line: string; keywords: string[] }[];
+  objections: HarnessObjection[];
   onTopicWords: string[];
   offTopicWords: string[];
+  company?: string[];
+  product?: string[];
+  pickup?: { casual: string; formal: string };
+  intro?: string;
+  facts?: HarnessFact[];
+  drift?: HarnessDrift[];
+  offProduct?: string[];
+  backToTopic?: string[];
+  materials?: { lines: string[]; ends?: { topic: string; line: string } };
+  figures?: { approved: string[]; lines: string[] };
+  pushy?: HarnessReply & { limit: number };
+  silence?: string[];
+  simulation?: string;
+  persona?: string[];
+  close?: HarnessClose;
 }
 
 export interface InterviewDefinition {
@@ -84,6 +155,11 @@ export interface InterviewDefinition {
 
 const slug = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "lowercase slug");
 const text = z.string().min(1);
+
+const spokenLine = text.max(300);
+const spokenLines = z.array(spokenLine).min(1);
+const keywords = z.array(text.max(60)).min(1);
+const reply = z.strictObject({ keywords, line: spokenLine });
 
 const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObject({
   version: z.literal(1),
@@ -119,6 +195,7 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
         label: text,
         weight: z.number().positive().max(1),
         anchors: z.strictObject({ poor: text, mixed: text, good: text, excellent: text }),
+        stage: z.enum(CALL_STAGES).optional(),
       }),
     )
     .min(1),
@@ -132,13 +209,70 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
           z.strictObject({
             topic: slug,
             label: text.max(80),
-            line: text.max(300),
-            keywords: z.array(text.max(60)).min(1),
+            line: spokenLine,
+            keywords,
+            again: spokenLines.optional(),
+            need: z.enum(["required", "if_easy"]).optional(),
+            after: z.enum(["intro", "pitch", "ask"]).optional(),
+            answeredBy: keywords.optional(),
+            askAnswers: z.boolean().optional(),
+            yields: reply.optional(),
+            resists: reply.optional(),
           }),
         )
         .min(1),
       onTopicWords: z.array(text.max(60)),
       offTopicWords: z.array(text.max(60)),
+      company: keywords.optional(),
+      product: keywords.optional(),
+      pickup: z.strictObject({ casual: spokenLine, formal: spokenLine }).optional(),
+      intro: spokenLine.optional(),
+      facts: z
+        .array(
+          z.strictObject({ id: slug, keywords, line: spokenLine, again: spokenLines.optional() }),
+        )
+        .optional(),
+      drift: z
+        .array(
+          z.strictObject({
+            id: slug,
+            keywords,
+            lines: spokenLines,
+            unlessProduct: z.boolean().optional(),
+          }),
+        )
+        .optional(),
+      offProduct: spokenLines.optional(),
+      backToTopic: spokenLines.optional(),
+      materials: z
+        .strictObject({
+          lines: spokenLines,
+          ends: z.strictObject({ topic: slug, line: spokenLine }).optional(),
+        })
+        .optional(),
+      figures: z.strictObject({ approved: z.array(text.max(20)), lines: spokenLines }).optional(),
+      pushy: z
+        .strictObject({ keywords, line: spokenLine, limit: z.number().int().min(1).max(10) })
+        .optional(),
+      silence: spokenLines.optional(),
+      simulation: spokenLine.optional(),
+      persona: spokenLines.optional(),
+      close: z
+        .strictObject({
+          agree: spokenLine,
+          askTimes: spokenLines,
+          times: z
+            .array(z.strictObject({ day: text.max(40), time: text.max(20) }))
+            .min(1)
+            .optional(),
+          pick: spokenLine,
+          otherTime: z.array(spokenLine),
+          invite: z.strictObject({ confirm: spokenLine, needsAsk: z.boolean(), noted: spokenLine }),
+          purpose: reply.optional(),
+          final: spokenLine,
+          goodbye: spokenLine,
+        })
+        .optional(),
     })
     .optional(),
 });
@@ -257,12 +391,44 @@ export function loadDefinitions(dir: string): Map<string, InterviewDefinition> {
 
 /** Every line the definition itself can put in the interviewer's mouth. The speech route
  *  allows these without a token, same as script lines in the mock call. */
+export function harnessLines(harness: HarnessConfig | undefined): string[] {
+  if (!harness) return [];
+  const { close, pickup, materials } = harness;
+  return [
+    ...harness.objections.flatMap((objection) => [
+      objection.line,
+      ...(objection.again ?? []),
+      ...[objection.yields, objection.resists].flatMap((reply) => (reply ? [reply.line] : [])),
+    ]),
+    ...(harness.facts ?? []).flatMap((fact) => [fact.line, ...(fact.again ?? [])]),
+    ...(harness.drift ?? []).flatMap((drift) => drift.lines),
+    ...(harness.offProduct ?? []),
+    ...(harness.backToTopic ?? []),
+    ...(harness.figures?.lines ?? []),
+    ...(harness.silence ?? []),
+    ...(materials ? [...materials.lines, ...(materials.ends ? [materials.ends.line] : [])] : []),
+    ...(pickup ? [pickup.casual, pickup.formal] : []),
+    ...[harness.intro, harness.pushy?.line, harness.simulation].filter((l) => l !== undefined),
+    ...(close
+      ? [
+          close.agree,
+          ...close.askTimes,
+          ...close.otherTime,
+          close.invite.confirm,
+          close.invite.noted,
+          ...(close.purpose ? [close.purpose.line] : []),
+          close.goodbye,
+        ]
+      : []),
+  ];
+}
+
 export function definitionLines(def: InterviewDefinition): string[] {
   return [
     def.opening,
     def.closing,
     ...def.questions.flatMap((question) => [question.text, ...question.probes]),
-    ...(def.harness?.objections.map((objection) => objection.line) ?? []),
+    ...harnessLines(def.harness),
   ];
 }
 

@@ -61,7 +61,7 @@ services:
       - key: STORAGE
         value: r2
       - key: VOICE_HARNESS_DEFINITIONS
-        value: pilot,gary-stringham-outreach-and-appointment-setter-sdr
+        value: pilot,gary-stringham-outreach-and-appointment-setter-sdr,johan-rahardjo-appointment-setter-sdr
       - key: DEEPGRAM_API_KEY
         sync: false
       - key: GROQ_API_KEY

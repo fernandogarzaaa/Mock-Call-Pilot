@@ -162,6 +162,9 @@ describe("collecting evidence from storage", () => {
       build: { commit: COMMIT, stt: "fake", tts: "deepgram", prospect: "claude" },
     });
     await save("d", { interview: { definitionId: "g" } });
+    for (const id of ["i", "j"]) {
+      await save(id, { interview: { definitionId: "johan-rahardjo-appointment-setter-sdr" } });
+    }
     await save("e", { startedAt: "2026-12-01T10:00:00Z" });
     const found = await collectEvidence(storage, { johan: null, gary: "g" }, "2026-12-20");
     expect(found.johan).toEqual({

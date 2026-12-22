@@ -166,20 +166,16 @@ export async function interviewTurnStep(
     const heardNothing = "text" in input;
     const emptyTurns = (progress.emptyTurns ?? 0) + (heardNothing ? 1 : 0);
     const cause = heardNothing ? "empty" : input.sttError;
-    const ending = heardNothing && emptyTurns >= 3;
-    const text = ending
-      ? "I still can't hear you, so I'll let you go. Thanks for calling."
-      : unheardLine(state);
+    const text = unheardLine(state, heardNothing ? def.harness?.silence : undefined);
     const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, fallbackCause: cause };
     return {
       state: {
         ...state,
         turns: [...state.turns, turn],
-        ...(ending ? { endReason: "prospect_ended" as const } : {}),
         interview: { ...progress, emptyTurns },
       },
       displayText: text,
-      ended: ending,
+      ended: false,
     };
   }
   if (!("text" in input) || input.text.trim() === "") {
@@ -195,8 +191,8 @@ export async function interviewTurnStep(
   turnBase.candidateText = input.text;
 
   if (def.mode === "mock-call" && harness) {
-    const spoken = [...state.turns].reverse().find((turn) => turn.prospect.text)?.prospect.text;
-    if (spoken && isEchoOf(input.text, spoken)) {
+    const spoken = state.turns.flatMap((turn) => turn.prospect.text || []).slice(-3);
+    if (spoken.some((line) => isEchoOf(input.text, line))) {
       const text = unheardLine(state);
       const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, echo: true };
       return {

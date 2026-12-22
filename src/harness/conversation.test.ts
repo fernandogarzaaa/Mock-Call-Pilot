@@ -4,7 +4,9 @@ import { type InterviewDefinition, parseDefinition } from "../interviewer/defini
 import type { Interviewer } from "../interviewer/engine.ts";
 import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
 import type { SessionState, TurnInput } from "../types/index.ts";
-import { bankItems, lintDefinition, unraisedRequired } from "./router.ts";
+import { lintDefinition, unraisedRequired } from "./router.ts";
+import { scenarioFor } from "./scenario.ts";
+import { townDefinition } from "./town.fixture.ts";
 import { isAffirmation, isEchoOf, spokenSlot } from "./utterance.ts";
 
 const NOW = new Date("2026-12-23T00:00:00Z");
@@ -45,17 +47,8 @@ function definition(
   };
 }
 
-const gary = definition("gary-stringham-outreach-and-appointment-setter-sdr", [
-  ["thirty-seconds", "Uh, sure, I've got 30 seconds. What's this about?"],
-  ["xpress", "We already use Xpress Bill Pay for that."],
-  ["bill-volume", "I'm not sure. Maybe a few thousand?"],
-  ["cannot-approve", "I can't approve that alone."],
-  ["it-budget", "We don't have IT or budget for a change."],
-  ["security", "How would resident data security work?"],
-  ["older-residents", "Our older residents prefer paper."],
-  ["too-small", "We're probably too small for that."],
-  ["cost", "What would this cost us?"],
-]);
+const town = townDefinition();
+
 const roofing = definition(
   "acme-roofing-sdr",
   [
@@ -68,12 +61,12 @@ const roofing = definition(
 const seeded = (def: InterviewDefinition, patch: object = {}): SessionState => {
   const state = freshInterviewState(def, "s", "Ada", NOW);
   if (state.interview) {
-    state.interview.raisedBankIds = bankItems(def).map((item) => item.id);
+    state.interview.raisedBankIds = scenarioFor(def).objections.map((item) => item.topic);
     Object.assign(state.interview, patch);
   }
   return state;
 };
-const pending = (def = gary) => {
+const pending = (def = town) => {
   const state = seeded(def, { confirmPending: true, slot: { day: "Thursday", time: "10am" } });
   state.turns.push({
     index: 1,
@@ -114,7 +107,7 @@ const saying = (text: string, action: "follow_up" | "next_question" | "close" = 
 
 describe("closing the call", () => {
   it("books only after every objection is answered, a day and an hour, and a spoken yes", async () => {
-    const { state, said } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [
+    const { state, said } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
       "Hi, this is Ada calling from Cubby Paperless.",
       "We help cities cut the cost of printing and mailing utility bills.",
       "That's fine, we work right alongside Xpress Bill Pay and nothing changes there.",
@@ -142,17 +135,17 @@ describe("closing the call", () => {
       "Let's set up a meeting, but not Friday at 2pm.",
       "Can we schedule a call? Thursday at 10 doesn't work for me.",
     ]) {
-      const { state, last } = await talk(gary, seeded(gary), [line]);
+      const { state, last } = await talk(town, seeded(town), [line]);
       expect(state.interview?.confirmPending, line).toBe(false);
       expect(last, line).toMatch(/what time/i);
     }
   });
 
   it("asks for the hour when only a day is given, and for the day when only an hour is", async () => {
-    const day = await talk(gary, seeded(gary), ["Can we book 20 minutes tomorrow?", "Yes."]);
+    const day = await talk(town, seeded(town), ["Can we book 20 minutes tomorrow?", "Yes."]);
     expect(day.said.join(" ")).toMatch(/what time tomorrow/i);
     expect(day.state.endReason).toBeUndefined();
-    const hour = await talk(gary, seeded(gary), ["Can we book a meeting at 2:30?", "Tuesday."]);
+    const hour = await talk(town, seeded(town), ["Can we book a meeting at 2:30?", "Tuesday."]);
     expect(hour.said[0]).toContain("What day");
     expect(hour.last).toContain("Tuesday at 2:30");
   });
@@ -165,7 +158,7 @@ describe("closing the call", () => {
       "Perfect, I'll send the invite.",
       "Okay.",
     ]) {
-      const { state } = await talk(gary, pending(), [yes]);
+      const { state } = await talk(town, pending(), [yes]);
       expect(state.endReason, yes).toBe("interview_complete");
     }
   });
@@ -181,25 +174,25 @@ describe("closing the call", () => {
       "Um",
       "",
     ]) {
-      const { state } = await talk(gary, pending(), [line]);
+      const { state } = await talk(town, pending(), [line]);
       expect(state.endReason, line).toBeUndefined();
     }
-    const moved = await talk(gary, pending(), ["Okay, actually Friday at 2pm is better."]);
+    const moved = await talk(town, pending(), ["Okay, actually Friday at 2pm is better."]);
     expect(moved.last).toContain("Friday at 2pm");
   });
 
   it("forgets the confirmation once the call moves on", async () => {
-    const { state } = await talk(gary, pending(), ["No, that doesn't work.", "Yeah, okay."]);
+    const { state } = await talk(town, pending(), ["No, that doesn't work.", "Yeah, okay."]);
     expect(state.endReason).toBeUndefined();
     expect(state.interview?.confirmPending).toBe(false);
   });
 
   it("holds the close while an objection it raised is still unanswered", async () => {
-    const state = seeded(gary, { openBankIds: ["security"], currentBankId: "security" });
-    const skipped = await talk(gary, state, ["Can we book Thursday at 10am?"]);
+    const state = seeded(town, { openBankIds: ["security"], currentBankId: "security" });
+    const skipped = await talk(town, state, ["Can we book Thursday at 10am?"]);
     expect(skipped.last).toContain("resident data");
     expect(skipped.state.interview?.confirmPending).toBe(false);
-    const handled = await talk(gary, skipped.state, [
+    const handled = await talk(town, skipped.state, [
       "Every resident record is encrypted and access is logged.",
       "Can we book Thursday at 10am?",
     ]);
@@ -226,14 +219,14 @@ describe("closing the call", () => {
     ];
     await fc.assert(
       fc.asyncProperty(fc.array(fc.constantFrom(...pool), { maxLength: 40 }), async (lines) => {
-        const { state } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), lines);
+        const { state } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), lines);
         if (state.endReason !== "interview_complete") return;
         const progress = state.interview;
         const final = state.turns[progress?.confirmedTurnIndex ?? -1];
         expect(isAffirmation(final?.candidateText ?? "")).toBe(true);
         expect(progress?.slot?.day).toBeTruthy();
         expect(progress?.slot?.time).toBeTruthy();
-        expect(unraisedRequired(gary, progress?.raisedBankIds ?? [])).toEqual([]);
+        expect(unraisedRequired(town, progress?.raisedBankIds ?? [])).toEqual([]);
         expect(progress?.openBankIds).toEqual([]);
         expect(state.turns[state.turns.length - 2]?.prospect.text).toMatch(/confirm|yes/i);
       }),
@@ -244,14 +237,14 @@ describe("closing the call", () => {
 
 describe("listening", () => {
   it("raises one concern at a time and waits for a real answer", async () => {
-    const { state, said } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [
+    const { state, said } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
       "Hi, this is Ada calling from Cubby Paperless.",
       "We help cities send fewer paper utility bills every month.",
       "Okay.",
       "Sure.",
     ]);
     expect(state.interview?.openBankIds).toHaveLength(1);
-    expect(unraisedRequired(gary, state.interview?.raisedBankIds ?? [])).toHaveLength(7);
+    expect(state.interview?.raisedBankIds).toHaveLength(2);
     expect(said[2]).not.toBe(said[3]);
   });
 
@@ -264,30 +257,31 @@ describe("listening", () => {
   });
 
   it("an echo or a missed transcript never moves the call or loses a pending confirmation", async () => {
-    const { state } = await talk(gary, pending(), [
+    const { state } = await talk(town, pending(), [
       "Just to confirm, Thursday at 10am for 20 minutes",
       { sttError: "stt_timeout" },
       "",
     ]);
     expect(state.endReason).toBeUndefined();
     expect(state.interview?.confirmPending).toBe(true);
-    const done = await talk(gary, state, ["Yes, confirmed."]);
+    const done = await talk(town, state, ["Yes, confirmed."]);
     expect(done.state.endReason).toBe("interview_complete");
   });
 
-  it("a transcription outage never hangs up on the candidate, real silence does", async () => {
+  it("neither a transcription outage nor silence ever hangs up on the candidate", async () => {
     const outage = await talk(
-      gary,
-      freshInterviewState(gary, "s", "Ada", NOW),
+      town,
+      freshInterviewState(town, "s", "Ada", NOW),
       Array.from({ length: 6 }, () => ({ sttError: "stt_error" as const })),
     );
     expect(outage.state.endReason).toBeUndefined();
-    const silence = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), ["", "", ""]);
-    expect(silence.state.endReason).toBe("prospect_ended");
+    const silence = await talk(town, freshInterviewState(town, "s", "Ada", NOW), ["", "", ""]);
+    expect(silence.state.endReason).toBeUndefined();
+    expect(silence.state.interview?.raisedBankIds).toEqual([]);
   });
 
-  it("three misses in a row are needed, speech resets the count", async () => {
-    const { state } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [
+  it("speech resets the count of silent turns", async () => {
+    const { state } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
       "",
       "",
       "Hi, this is Ada from Cubby Paperless.",
@@ -298,7 +292,7 @@ describe("listening", () => {
   });
 
   it("keeps ordinary words like mayor and forms in the conversation", async () => {
-    const { said, state } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [
+    const { said, state } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
       "Hi, this is Ada from Cubby Paperless.",
       "Would the mayor or council need to approve this?",
       "Residents don't fill in any forms, they just pick paperless bills.",
@@ -310,7 +304,7 @@ describe("listening", () => {
 
   it("audio about something else never advances the call, in any wording", async () => {
     const start = (
-      await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [
+      await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
         "Hi, Ada from Cubby Paperless.",
       ])
     ).state;
@@ -319,14 +313,14 @@ describe("listening", () => {
       "The permit office said the security deposit costs forty dollars.",
       "Parking is closed on Monday while they work on the budget.",
     ]) {
-      const { state } = await talk(gary, start, [line]);
+      const { state } = await talk(town, start, [line]);
       expect(state.interview?.raisedBankIds, line).toEqual(start.interview?.raisedBankIds);
       expect(state.interview?.handledBankIds, line).toEqual(start.interview?.handledBankIds);
     }
   });
 
   it("does not repeat a line word for word when asked the same thing again", async () => {
-    const { said } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [
+    const { said } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
       "What would this cost you today?",
       "What would this cost you today?",
       "But what would it cost you?",
@@ -346,7 +340,7 @@ describe("listening", () => {
       "Roughly what number of bills do you send?",
       "How many bills a month, five thousand?",
     ]) {
-      const { last } = await talk(gary, freshInterviewState(gary, "s", "Ada", NOW), [question]);
+      const { last } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [question]);
       expect(last, question).toBe("I'm not sure. Maybe a few thousand?");
     }
   });
@@ -354,8 +348,8 @@ describe("listening", () => {
 
 describe("model phrasing inside the server's limits", () => {
   const midCall = () => {
-    const state = seeded(gary, {
-      raisedBankIds: ["thirty-seconds", "xpress", "security"],
+    const state = seeded(town, {
+      raisedBankIds: ["xpress", "security"],
       openBankIds: ["security"],
       currentBankId: "security",
     });
@@ -364,18 +358,19 @@ describe("model phrasing inside the server's limits", () => {
   const answer = "Every resident record is encrypted and access is logged.";
 
   it("keeps a reply that hears the last answer and raises one new concern", async () => {
-    const text = "Okay, encrypted, that helps. My older folks still want a paper bill though.";
-    const { state, last } = await talk(gary, midCall(), [answer], saying(text));
-    expect(last).toBe(text);
-    expect(state.interview?.openBankIds).toEqual(["older-residents"]);
+    const text = "Okay, encrypted and logged, that helps.";
+    const { state, last } = await talk(town, midCall(), [answer], saying(text));
+    expect(last).toBe(`${text} I can't approve that alone.`);
+    expect(state.interview?.openBankIds).toEqual(["cannot-approve"]);
     expect(state.interview?.handledBankIds).toContain("security");
   });
 
-  it("keeps a reply that only follows up and raises nothing", async () => {
-    const text = "Logged by who, your people or ours?";
-    const { state, last } = await talk(gary, midCall(), [answer], saying(text));
-    expect(last).toBe(text);
-    expect(state.interview?.openBankIds).toEqual([]);
+  it("the server, not the model, decides which concern comes next and how it is worded", async () => {
+    const text = "My older folks still want a paper bill though.";
+    const { state, last } = await talk(town, midCall(), [answer], saying(text));
+    expect(last).not.toContain("older");
+    expect(last).toContain("I can't approve that alone.");
+    expect(state.interview?.raisedBankIds).not.toContain("older-residents");
   });
 
   it("drops topic dumps, agreements, invented figures, coaching, closes and repeats", async () => {
@@ -396,27 +391,27 @@ describe("model phrasing inside the server's limits", () => {
         candidateText: "x",
         prospect: { lineId: null, text: spoken },
       });
-      const { last } = await talk(gary, state, [answer], reply);
+      const { last } = await talk(town, state, [answer], reply);
       expect(last).not.toBe(await reply.next().then((r) => r.text));
-      expect(last).toContain("few thousand");
+      expect(last).toMatch(/^\S+(?: \S+){0,2}\. I can't approve that alone\.$/);
     }
   });
 
   it("tells the model what was just answered and never hints at booking", async () => {
-    const model = saying("Okay, encrypted, that helps. My older folks still want paper though.");
-    await talk(gary, midCall(), [answer], model);
+    const model = saying("Okay, encrypted, that helps.");
+    await talk(town, midCall(), [answer], model);
     const grounding = (model.next.mock.calls as unknown as [{ grounding: string }][])[0]?.[0]
       .grounding as string;
     expect(grounding).toContain("just answered your concern about keeping resident data safe");
-    expect(grounding).toContain("Do not agree to a meeting");
+    expect(grounding).toContain("do not agree to anything, do not mention a meeting");
   });
 
   it("falls back in time when the model hangs", async () => {
     vi.useFakeTimers();
     const hung: Interviewer = { next: () => new Promise(() => {}) };
-    const step = talk(gary, midCall(), [answer], hung);
+    const step = talk(town, midCall(), [answer], hung);
     await vi.advanceTimersByTimeAsync(4000);
-    expect((await step).last).toContain("few thousand");
+    expect((await step).last).toContain("I can't approve that alone.");
     expect(vi.getTimerCount()).toBe(0);
     vi.useRealTimers();
   });
@@ -486,7 +481,7 @@ describe("a client the code has never heard of", () => {
 
   it("lint refuses a definition that cannot work and accepts one that can", () => {
     expect(lintDefinition(configured).errors).toEqual([]);
-    expect(lintDefinition(gary).errors).toEqual([]);
+    expect(lintDefinition(town).errors).toEqual([]);
     const harness = configured.harness;
     if (!harness) throw new Error("fixture");
     const broken = {
@@ -525,13 +520,13 @@ describe("times as people say them", () => {
 
 describe("ordinary ways a candidate talks", () => {
   const facing = (id: string) => {
-    const item = bankItems(gary).find((entry) => entry.id === id);
-    const state = seeded(gary, { openBankIds: [id], currentBankId: id });
+    const item = scenarioFor(town).objections.find((entry) => entry.topic === id);
+    const state = seeded(town, { openBankIds: [id], currentBankId: id });
     state.turns.push({
       index: 1,
       clientMs: 0,
       candidateText: "x",
-      prospect: { lineId: null, text: item?.text ?? "" },
+      prospect: { lineId: null, text: item?.line ?? "" },
     });
     return state;
   };
@@ -544,7 +539,7 @@ describe("ordinary ways a candidate talks", () => {
     "Can't we meet Thursday at 10am?",
     "It won't take long. Can we meet Thursday at 10 o'clock?",
   ])("takes a polite ask as an ask: %s", async (line) => {
-    const { last } = await talk(gary, seeded(gary), [line]);
+    const { last } = await talk(town, seeded(town), [line]);
     expect(last).toMatch(/^Just to confirm, Thursday at 10/);
   });
 
@@ -553,7 +548,7 @@ describe("ordinary ways a candidate talks", () => {
     "There's no need for a meeting.",
     "Let's not book anything, I can't meet.",
   ])("still hears a real refusal: %s", async (line) => {
-    const { state, last } = await talk(gary, seeded(gary), [line]);
+    const { state, last } = await talk(town, seeded(town), [line]);
     expect(last).toMatch(/no meeting/i);
     expect(state.interview?.confirmPending).toBe(false);
   });
@@ -561,7 +556,7 @@ describe("ordinary ways a candidate talks", () => {
   it.each(["10 o'clock.", "10.", "Ten.", "10 in the morning.", "Let's say 10."])(
     "hears the hour in an answer to what time: %s",
     async (line) => {
-      const { last } = await talk(gary, seeded(gary), [
+      const { last } = await talk(town, seeded(town), [
         "Can we book 20 minutes on Thursday?",
         line,
       ]);
@@ -577,7 +572,7 @@ describe("ordinary ways a candidate talks", () => {
     "Thursday at 10 works.",
     "Yes, Thursday morning at 10.",
   ])("takes a clear yes: %s", async (line) => {
-    expect((await talk(gary, pending(), [line])).state.endReason).toBe("interview_complete");
+    expect((await talk(town, pending(), [line])).state.endReason).toBe("interview_complete");
   });
 
   it.each([
@@ -586,7 +581,7 @@ describe("ordinary ways a candidate talks", () => {
     "I'll see if Thursday at 10 works.",
     "Thursday at 10 doesn't work.",
   ])("does not take this for a yes: %s", async (line) => {
-    expect((await talk(gary, pending(), [line])).state.endReason).toBeUndefined();
+    expect((await talk(town, pending(), [line])).state.endReason).toBeUndefined();
   });
 
   it.each([
@@ -599,7 +594,7 @@ describe("ordinary ways a candidate talks", () => {
       "That's fine, we give you a one page summary for the council, so can we meet Thursday at 10am?",
     ],
   ])("credits a real answer about %s: %s", async (id, line) => {
-    const { state } = await talk(gary, facing(id), [line]);
+    const { state } = await talk(town, facing(id), [line]);
     expect(state.interview?.handledBankIds).toContain(id);
     expect(state.interview?.openBankIds).toEqual([]);
   });

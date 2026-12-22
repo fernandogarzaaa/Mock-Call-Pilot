@@ -115,10 +115,10 @@
       "id": "stt-miss-reset",
       "definition": "gary",
       "candidate": "(two missed turns, then speech, then two more)",
-      "expect": "the call goes on, three misses in a row are needed",
+      "expect": "the call goes on, silence never ends it",
       "test": {
         "file": "src/harness/conversation.test.ts",
-        "name": "three misses in a row are needed, speech resets the count"
+        "name": "speech resets the count of silent turns"
       }
     },
     {

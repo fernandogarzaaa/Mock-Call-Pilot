@@ -117,6 +117,19 @@ export interface InterviewProgress {
   slot?: { day?: string; time?: string };
   awaitingSlot?: boolean;
   weakTurns?: number;
+  introduced?: boolean;
+  pitched?: boolean;
+  asked?: boolean;
+  agreed?: boolean;
+  explained?: boolean;
+  purposeAsked?: boolean;
+  inviteSent?: boolean;
+  sendOver?: boolean;
+  onceIds?: string[];
+  driftTurns?: number;
+  figureTurns?: number;
+  materialTurns?: number;
+  pushyTurns?: number;
   confirmedTurnIndex?: number;
   harnessEnabled?: boolean;
 }

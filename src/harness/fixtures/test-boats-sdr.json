@@ -1,0 +1,497 @@
+{
+  "version": 1,
+  "client": {
+    "slug": "test-boats",
+    "name": "Tidebook"
+  },
+  "role": "SDR",
+  "mode": "mock-call",
+  "demo": false,
+  "interviewer": {
+    "name": "Theo",
+    "tone": "dry and unhurried, talks like someone with wet hands; one or two short sentences",
+    "objective": "Play Theo Marsh, who rents kayaks and runs tours on an estuary in Oregon. A caller from Tidebook, an online booking service, wants to set up a 30-minute walk through."
+  },
+  "candidate": {
+    "title": "Invented mock call",
+    "instructions": "Invented for tests. Not a client script.",
+    "recordingNotice": "Invented for tests.",
+    "clientDetails": "Invented for tests."
+  },
+  "maxCallMinutes": 12,
+  "opening": "Saltgrass Kayaks.",
+  "closing": "Mind the tide.",
+  "questions": [
+    {
+      "id": "launching",
+      "text": "I've got a tour group in life vests here. Short version?",
+      "competencies": ["opening", "needs", "concerns"],
+      "probes": [],
+      "followUpBudget": 0
+    },
+    {
+      "id": "own-spreadsheet",
+      "text": "My daughter built us a spreadsheet for that.",
+      "competencies": ["concerns"],
+      "probes": [],
+      "followUpBudget": 0
+    },
+    {
+      "id": "watch-video",
+      "text": "Got a video I could watch tonight instead?",
+      "competencies": ["concerns", "ask"],
+      "probes": [],
+      "followUpBudget": 0
+    },
+    {
+      "id": "off-season",
+      "text": "We shut for the winter next week. Try me in spring.",
+      "competencies": ["concerns", "scheduling", "invite"],
+      "probes": [],
+      "followUpBudget": 0
+    }
+  ],
+  "competencies": [
+    {
+      "id": "opening",
+      "label": "Says who is calling and why",
+      "weight": 0.2,
+      "stage": "opening",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "needs",
+      "label": "Finds out how bookings work today",
+      "weight": 0.1,
+      "stage": "discovery",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "concerns",
+      "label": "Deals with each concern",
+      "weight": 0.35,
+      "stage": "objections",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "ask",
+      "label": "Says what the walk through is for",
+      "weight": 0.1,
+      "stage": "ask",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "scheduling",
+      "label": "Offers times that exist",
+      "weight": 0.1,
+      "stage": "time",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    },
+    {
+      "id": "invite",
+      "label": "Waits for the invite to land",
+      "weight": 0.15,
+      "stage": "confirmation",
+      "anchors": {
+        "poor": "Does not do it.",
+        "mixed": "Does part of it.",
+        "good": "Does it.",
+        "excellent": "Does it well."
+      }
+    }
+  ],
+  "harness": {
+    "maxWords": 30,
+    "strictFigures": true,
+    "meeting": "the walk through",
+    "company": ["Tidebook"],
+    "product": [
+      "booking",
+      "book online",
+      "reservation",
+      "double-book",
+      "no-show",
+      "empty seat",
+      "online calendar"
+    ],
+    "onTopicWords": [
+      "booking",
+      "bookings",
+      "reservation",
+      "calendar",
+      "kayak",
+      "boat",
+      "tour",
+      "guide",
+      "paddle",
+      "tide",
+      "season",
+      "winter",
+      "spring",
+      "summer",
+      "spreadsheet",
+      "sheet",
+      "dates",
+      "guests",
+      "customers",
+      "theo",
+      "saltgrass",
+      "estuary",
+      "minutes",
+      "minute",
+      "call",
+      "video",
+      "business",
+      "water",
+      "weekend",
+      "weather"
+    ],
+    "offTopicWords": [],
+    "pickup": {
+      "casual": "That's me. Who've I got?",
+      "formal": "You've found Theo. Who's asking?"
+    },
+    "objections": [
+      {
+        "topic": "launching",
+        "label": "having a tour group waiting",
+        "need": "required",
+        "after": "intro",
+        "line": "I've got a tour group in life vests here. Short version?",
+        "again": [
+          "The tide won't hold for me.",
+          "They're walking to the water without me.",
+          "My hands are full of paddles."
+        ],
+        "keywords": ["bad time", "good time", "busy", "catch you", "tour group"],
+        "answeredBy": [
+          "double-book",
+          "no-show",
+          "reason i",
+          "because",
+          "empty seat",
+          "lost booking",
+          "twice",
+          "turned away"
+        ],
+        "yields": {
+          "keywords": ["a minute", "one minute", "be quick", "be brief", "few seconds"],
+          "line": "One minute, then I push off."
+        },
+        "resists": {
+          "keywords": ["dashboard", "integrations", "widgets", "plugins", "features", "analytics"],
+          "line": "Those are a lot of words for someone holding a rope."
+        }
+      },
+      {
+        "topic": "own-spreadsheet",
+        "label": "the spreadsheet his daughter made",
+        "need": "required",
+        "after": "pitch",
+        "line": "My daughter built us a spreadsheet for that.",
+        "again": [
+          "It has got us through six summers.",
+          "Everybody here can read that sheet.",
+          "I'm not throwing out her work."
+        ],
+        "keywords": ["spreadsheet", "use now", "using now", "keep track", "take bookings"],
+        "answeredBy": [
+          "keep the sheet",
+          "keep her sheet",
+          "fills it in",
+          "fills in",
+          "same boat",
+          "at the same time",
+          "while you sleep",
+          "on the water",
+          "copies into",
+          "next to it"
+        ],
+        "resists": {
+          "keywords": [
+            "better than",
+            "beats",
+            "old-fashioned",
+            "outdated",
+            "upgrade",
+            "features",
+            "dashboard",
+            "our app is"
+          ],
+          "line": "Careful. That sheet is family."
+        }
+      },
+      {
+        "topic": "watch-video",
+        "label": "wanting a video instead",
+        "need": "required",
+        "after": "ask",
+        "askAnswers": true,
+        "line": "Got a video I could watch tonight instead?",
+        "again": [
+          "I learn more from watching than from talking.",
+          "Make it a clip and I'll play it at supper.",
+          "Something to watch would suit me better."
+        ],
+        "keywords": ["video", "a clip", "something to watch"],
+        "answeredBy": [
+          "your own",
+          "your dates",
+          "your boats",
+          "with you",
+          "half an hour",
+          "30 minutes",
+          "live",
+          "ask me anything"
+        ]
+      },
+      {
+        "topic": "off-season",
+        "label": "shutting for the winter",
+        "need": "required",
+        "after": "ask",
+        "line": "We shut for the winter next week. Try me in spring.",
+        "again": [
+          "There's nobody on the water until April.",
+          "Winter is for patching hulls.",
+          "Spring. Not before."
+        ],
+        "keywords": ["winter", "spring", "off-season", "slow season", "holding you back"],
+        "answeredBy": [
+          "quiet months",
+          "january",
+          "before the season",
+          "ready for summer",
+          "head start",
+          "no charge",
+          "plan their summer",
+          "time to set"
+        ]
+      }
+    ],
+    "facts": [
+      {
+        "id": "boat-count",
+        "keywords": ["how many + boat", "how many + kayak", "fleet"],
+        "line": "Thirty kayaks and a canoe nobody likes.",
+        "again": ["Thirty. And the canoe."]
+      },
+      {
+        "id": "guides",
+        "keywords": ["how many + guide", "how many + staff", "how many + people"],
+        "line": "Four guides, if they all turn up.",
+        "again": ["Four, on paper."]
+      },
+      {
+        "id": "email-spelled",
+        "keywords": ["spell"],
+        "line": "T, H, E, O, at saltgrass, dot example.",
+        "again": ["Theo, like the name. At saltgrass."]
+      },
+      {
+        "id": "email",
+        "keywords": [
+          "your email",
+          "best email",
+          "email address",
+          "where should i send",
+          "which email"
+        ],
+        "line": "theo@saltgrass.example",
+        "again": ["Still theo@saltgrass.example."]
+      },
+      {
+        "id": "current-setup",
+        "keywords": ["who built", "what + using", "what system", "how + sheet work", "who is your"],
+        "line": "Colored squares. Green means they paid.",
+        "again": ["Squares, like I told you. Green is good."]
+      },
+      {
+        "id": "price",
+        "keywords": ["what + cost", "how much + cost", "what + price"],
+        "line": "Isn't the price your end of things?",
+        "again": ["No clue. Your price, your problem."]
+      },
+      {
+        "id": "identity",
+        "keywords": ["is this theo", "am i speaking", "who am i speaking", "are you the owner"],
+        "line": "Theo, yes.",
+        "again": ["Still Theo."]
+      }
+    ],
+    "drift": [
+      {
+        "id": "phones",
+        "keywords": [
+          "after hours",
+          "after-hours",
+          "phone assistant",
+          "receptionist",
+          "answering service",
+          "missed call",
+          "answers your calls",
+          "answers the phone",
+          "phone bot",
+          "call answering"
+        ],
+        "lines": [
+          "My phone lives in a dry bag.",
+          "No use for phone things out here.",
+          "I call people back. It works.",
+          "The gulls answer half my calls."
+        ]
+      },
+      {
+        "id": "laundry",
+        "keywords": ["laundry", "apron", "linen service"],
+        "lines": [
+          "Everything I own is wet anyhow.",
+          "Never had a use for that.",
+          "Wrong shoreline, I think.",
+          "No, not here."
+        ]
+      },
+      {
+        "id": "permits",
+        "keywords": ["permit", "parking", "inspection", "zoning", "business license"],
+        "unlessProduct": true,
+        "lines": [
+          "The harbor office does that.",
+          "I leave papers to the harbor.",
+          "Already sorted for the year.",
+          "Nothing to do there."
+        ]
+      },
+      {
+        "id": "other-product",
+        "keywords": [
+          "payroll",
+          "solar",
+          "security camera",
+          "credit card processing",
+          "search engine",
+          "website design",
+          "office cleaning",
+          "copier",
+          "health insurance"
+        ],
+        "lines": [
+          "No room on the boat for that.",
+          "Not today.",
+          "Try the marina.",
+          "I can live without it."
+        ]
+      }
+    ],
+    "offProduct": [
+      "You've drifted off course there.",
+      "What has that got to do with kayaks?",
+      "I lost the thread of that.",
+      "Come again when it makes sense."
+    ],
+    "backToTopic": [
+      "Something about bookings, you said.",
+      "I thought you were selling a booking page.",
+      "Were we done with the booking thing?"
+    ],
+    "materials": {
+      "lines": [
+        "Send what you like, the inbox floats.",
+        "That's the second thing you're sending.",
+        "Sure, one more for the pile.",
+        "Yep, heard you."
+      ],
+      "ends": {
+        "topic": "watch-video",
+        "line": "Good. I'll watch it after supper."
+      }
+    },
+    "figures": {
+      "approved": ["30", "10"],
+      "lines": [
+        "Fishermen give me numbers like that.",
+        "Says who?",
+        "I measure in boats, not in that."
+      ]
+    },
+    "pushy": {
+      "keywords": [
+        "you must",
+        "you need to do this",
+        "you have to listen",
+        "you have to book",
+        "big mistake",
+        "last chance",
+        "just say yes",
+        "you'll regret",
+        "go under",
+        "stop making excuses",
+        "only a fool"
+      ],
+      "limit": 3,
+      "line": "Nope. I'm casting off now."
+    },
+    "silence": ["Did you fall in?", "Hello? Only wind on my end.", "Still floating over there?"],
+    "simulation": "This is a rehearsal. Carry on whenever you like.",
+    "persona": ["You rent kayaks and lead estuary tours.", "You have run it for ten seasons."],
+    "close": {
+      "agree": "Okay, let's have a look at it.",
+      "askTimes": [
+        "Depends on the tide. When were you thinking?",
+        "Give me a day and I will check the tide table."
+      ],
+      "times": [
+        {
+          "day": "Wednesday, December 9",
+          "time": "11 AM"
+        },
+        {
+          "day": "Friday, December 11",
+          "time": "4 PM"
+        }
+      ],
+      "pick": "{when}, once the boats are in.",
+      "otherTime": [
+        "I'm on the water then. Next?",
+        "No good, low tide.",
+        "That one is a school group. Next?"
+      ],
+      "invite": {
+        "confirm": "My pocket buzzed. I pressed yes.",
+        "needsAsk": true,
+        "noted": "Mm, sure."
+      },
+      "purpose": {
+        "keywords": ["bookings page", "see your own dates"],
+        "line": "Hold on, what will we be looking at in that half hour?"
+      },
+      "final": "Right, {day}. Mind the tide.",
+      "goodbye": "Off I go, then."
+    }
+  }
+}

@@ -1,126 +1,66 @@
-import type { HarnessConfig, InterviewDefinition } from "../interviewer/definition.ts";
-import { GARY_PROFILE, type HarnessProfile, JOHAN_PROFILE, profileForDefinition } from "./gate.ts";
-import { wordsOf } from "./utterance.ts";
+import type {
+  HarnessClose,
+  HarnessConfig,
+  HarnessObjection,
+  InterviewDefinition,
+} from "../interviewer/definition.ts";
+import type { HarnessProfile } from "./gate.ts";
+import { type Matcher, matcher, says } from "./match.ts";
+import { NEGATION, wordsOf } from "./utterance.ts";
 
-export interface ObjectionRule {
+export interface Reply {
+  match: Matcher;
+  line: string;
+}
+
+export interface Objection {
   topic: string;
   label: string;
-  mention: RegExp;
-  fact?: RegExp;
-  canonical?: string;
-  unasked?: string;
+  line: string;
+  again: string[];
+  required: boolean;
+  after: "intro" | "pitch" | "ask";
+  mentions: Matcher;
+  answers: Matcher | null;
+  askAnswers: boolean;
+  yields: Reply | null;
+  resists: Reply | null;
+}
+
+export interface Fact {
+  id: string;
+  line: string;
+  again: string[];
+  mentions: Matcher;
+}
+
+export interface Drift {
+  id: string;
+  lines: string[];
+  match: Matcher;
+  unlessProduct: boolean;
 }
 
 export interface Scenario {
   profile: HarnessProfile;
-  tailored: boolean;
-  rules: ObjectionRule[];
+  known: boolean;
   meeting: string;
-  anchors: RegExp | null;
-  offTopic: RegExp | null;
-  incidental: RegExp | null;
+  objections: Objection[];
+  facts: Fact[];
+  drift: Drift[];
+  anchors: Matcher;
+  company: RegExp | null;
+  product: Matcher | null;
+  config: HarnessConfig | null;
+  close: HarnessClose | null;
+  purpose: Matcher | null;
 }
 
-const RULES: ObjectionRule[] = [
-  {
-    topic: "vague_bill_volume",
-    label: "how many bills we actually send",
-    mention:
-      /\b(how many|volume|number of)\b[^.?!]{0,60}\b(bills?|mail|utility|statements?)\b|\bbill volume\b|\bbills?\b[^.?!]{0,30}\b(each|every|per|a) month\b/i,
-    fact: /few thousand/i,
-    canonical: "I'm not sure. Maybe a few thousand?",
-    unasked: "As for how many bills we mail, I'm not sure. Maybe a few thousand?",
-  },
-  {
-    topic: "xpress_bill_pay",
-    label: "the Xpress Bill Pay setup we already have",
-    mention:
-      /\bxpress\b|\bcurrent (system|provider|vendor)\b|\bpay(ment)? (portal|system|provider)\b/i,
-    fact: /xpress/i,
-  },
-  {
-    topic: "security",
-    label: "keeping resident data safe",
-    mention:
-      /\b(security|secure|privacy|breach|encrypt\w*|resident data|personal information|hack\w*)\b/i,
-    fact: /secur|privacy|resident data/i,
-  },
-  {
-    topic: "cost",
-    label: "what this costs",
-    mention: /\b(costs?|price|pricing|fees?|charges?|expensive|save|savings|dollars?)\b/i,
-    fact: /cost|price|pricing|fee/i,
-  },
-  {
-    topic: "it_budget",
-    label: "our IT time and budget",
-    mention:
-      /\bIT\b|\b([Bb]udget|[Tt]echnical|[Ii]ntegration|[Ii]mplement\w*|[Ss]taff time|[Tt]ech (?:team|staff|support))\b/,
-    fact: /\bIT\b|budget/,
-  },
-  {
-    topic: "older_residents",
-    label: "the older residents who want paper",
-    mention:
-      /\b(older|elderly|seniors?|senior citizens|paper prefer|prefer paper|residents? prefer|not online|no internet)\b/i,
-    fact: /older|elderly|senior|\bpaper\b/i,
-  },
-  {
-    topic: "too_small",
-    label: "us being too small for this",
-    mention: /\b(small|size|population|too few|headcount|how big)\b/i,
-    fact: /\bsmall|\bsize\b/i,
-  },
-  {
-    topic: "cannot_approve_alone",
-    label: "who has to approve it",
-    mention:
-      /\b(approv\w*|sign[ -]?off|authorize\w*|who (else )?decides|decision[ -]?makers?|green light|council)\b/i,
-    fact: /approv|alone|decision|decide|council|sign off/i,
-  },
-  {
-    topic: "busy",
-    label: "me being in the middle of something",
-    mention: /\b(busy|time|minute|moment|quick)\b/i,
-    fact: /busy|middle of|30 seconds|thirty/i,
-    canonical: "I'm busy right now. Make it quick.",
-  },
-  {
-    topic: "already_have_gps",
-    label: "the GPS we already have",
-    mention: /\b(gps|tracking|telematics|already have|current system)\b/i,
-    fact: /gps|tracking|telematics/i,
-    canonical: "We already have GPS tracking on the trucks.",
-  },
-  {
-    topic: "send_information",
-    label: "me asking you to send information",
-    mention: /\b(send|email|information|brochure|details)\b/i,
-    fact: /send|email|information/i,
-    canonical: "Can you just send me some information?",
-  },
-  {
-    topic: "need_to_think",
-    label: "me needing to think about it",
-    mention: /\b(think|consider|decide|decision)\b/i,
-    fact: /think (?:about|it over|on it)|consider/i,
-    canonical: "I'd need to think about it.",
-  },
-  {
-    topic: "thirty_seconds",
-    label: "what this is about",
-    mention:
-      /\b(thirty|30 seconds|quick intro|reason for (my )?call|good time|(?:got|have) (?:a |one |a quick )?(?:minute|second|sec|moment))\b/i,
-    fact: /30 seconds|thirty|busy|quick|minute/i,
-  },
+export const OFF_TOPIC_LINES = [
+  "Sorry, who did you say you're with? What is this about?",
+  "I'm not following you. Sorry, who did you say you're with?",
+  "You may have the wrong number. Again, who did you say you're with?",
 ];
-
-export const TOPIC_RULES: readonly ObjectionRule[] = RULES;
-
-const GARY_ANCHORS =
-  /\b(cubby|paperless|e-?bills?|bills?|billing|mail(ing|ed)?|postage|utilit(y|ies)|city|residents?|xpress|gary|centerville|farmington|approv\w*|security|budget|older|paper|statements?|printing)\b/i;
-const JOHAN_ANCHORS =
-  /\b(can-?am|telematics|gps|fleet|trucks?|tracking|drivers?|vehicles?|dash ?cams?|liability|lawsuit|insurance|john|busy|information)\b/i;
 
 const STOP = new Set(
   "about already anything because been before could does doing done don't from have here just know like look make maybe more much need please really right some something sure take than that that's them then there they this thing want we're well what what's when where which will with work would your you're".split(
@@ -128,129 +68,148 @@ const STOP = new Set(
   ),
 );
 
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const salient = (text: string): string[] => [
+  ...wordsOf(text).filter((word) => word.length >= 4 && !STOP.has(word)),
+  ...(text.match(/\b[A-Z]{2,5}\b/g) ?? []),
+];
+
+const reply = (given: { keywords: string[]; line: string } | undefined): Reply | null =>
+  given ? { match: matcher(given.keywords), line: given.line } : null;
+
+function objectionFrom(given: HarnessObjection): Objection {
+  return {
+    topic: given.topic,
+    label: given.label,
+    line: given.line,
+    again: given.again ?? [],
+    required: given.need !== "if_easy",
+    after: given.after ?? "intro",
+    mentions: matcher(given.keywords),
+    answers: given.answeredBy ? matcher([...given.answeredBy]) : null,
+    askAnswers: given.askAnswers ?? false,
+    yields: reply(given.yields),
+    resists: reply(given.resists),
+  };
 }
 
-function wordsPattern(words: string[]): RegExp | null {
-  const unique = [...new Set(words.map((word) => word.trim().toLowerCase()).filter(Boolean))];
-  if (unique.length === 0) return null;
-  return new RegExp(
-    `\\b(?:${unique.map((word) => escapeRegExp(word).replace(/\s+/g, "\\s+")).join("|")})`,
-    "i",
+function companyPattern(names: string[] | undefined): RegExp | null {
+  if (!names || names.length === 0) return null;
+  const longest = [...names].sort((a, b) => b.length - a.length);
+  const parts = longest.map((name) =>
+    name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+"),
   );
+  return new RegExp(`\\b(?:${parts.join("|")})\\b`, "gi");
 }
 
-function salient(text: string): string[] {
-  return wordsOf(text).filter((word) => word.length >= 4 && !STOP.has(word));
-}
-
-function generalScenario(def: InterviewDefinition): Scenario {
-  const rules = def.questions.map((question): ObjectionRule => {
-    const known = RULES.find((rule) => rule.topic.replaceAll("_", "-") === question.id);
-    return {
-      topic: question.id,
-      label: `what I said about ${question.id.replaceAll("-", " ")}`,
-      mention:
-        known?.mention ??
-        wordsPattern([
-          ...question.id.split("-").filter((w) => w.length >= 4),
-          ...salient(question.text),
-        ]) ??
-        /(?!)/,
-    };
-  });
+function fromConfig(def: InterviewDefinition, config: HarnessConfig): Scenario {
+  const objections = config.objections.map(objectionFrom);
   return {
     profile: {
       id: def.id,
-      requiredObjections: rules.map((rule) => rule.topic),
+      requiredObjections: objections.filter((o) => o.required).map((o) => o.topic),
+      maxWords: config.maxWords,
+      strictFigures: config.strictFigures,
+    },
+    known: true,
+    meeting: config.meeting,
+    objections,
+    facts: (config.facts ?? []).map((fact) => ({
+      id: fact.id,
+      line: fact.line,
+      again: fact.again ?? [],
+      mentions: matcher(fact.keywords),
+    })),
+    drift: [
+      ...(config.drift ?? []).map((drift) => ({
+        id: drift.id,
+        lines: drift.lines,
+        match: matcher(drift.keywords),
+        unlessProduct: drift.unlessProduct ?? false,
+      })),
+      {
+        id: "off-topic",
+        lines: OFF_TOPIC_LINES,
+        match: matcher(config.offTopicWords),
+        unlessProduct: false,
+      },
+    ],
+    anchors: matcher([
+      ...config.onTopicWords,
+      ...config.objections.flatMap((objection) => objection.keywords),
+    ]),
+    company: companyPattern(config.company),
+    product: config.product ? matcher(config.product) : null,
+    config,
+    close: config.close ?? null,
+    purpose: config.close?.purpose ? matcher(config.close.purpose.keywords) : null,
+  };
+}
+
+function fromQuestions(def: InterviewDefinition): Scenario {
+  const objections = def.questions.map((question) =>
+    objectionFrom({
+      topic: question.id,
+      label: `what I said about ${question.id.replaceAll("-", " ")}`,
+      line: question.text,
+      keywords: [
+        ...question.id.split("-").filter((word) => word.length >= 4),
+        ...salient(question.text),
+        question.text,
+      ],
+    }),
+  );
+  return {
+    profile: {
+      id: def.id,
+      requiredObjections: objections.map((objection) => objection.topic),
       maxWords: 45,
       strictFigures: true,
     },
-    tailored: false,
-    rules,
+    known: false,
     meeting: "the meeting",
-    anchors: wordsPattern([
+    objections,
+    facts: [],
+    drift: [],
+    anchors: matcher([
       ...salient(def.client.name),
       ...salient(def.interviewer.objective),
       ...def.questions.flatMap((question) => salient(question.text)),
     ]),
-    offTopic: null,
-    incidental: null,
-  };
-}
-
-function configuredScenario(def: InterviewDefinition, config: HarnessConfig): Scenario {
-  return {
-    profile: {
-      id: def.id,
-      requiredObjections: config.objections.map((objection) => objection.topic),
-      maxWords: config.maxWords,
-      strictFigures: config.strictFigures,
-    },
-    tailored: true,
-    rules: config.objections.map((objection) => ({
-      topic: objection.topic,
-      label: objection.label,
-      mention: wordsPattern(objection.keywords) ?? /(?!)/,
-      canonical: objection.line,
-    })),
-    meeting: config.meeting,
-    anchors: wordsPattern([
-      ...config.onTopicWords,
-      ...config.objections.flatMap((objection) => objection.keywords),
-    ]),
-    offTopic: wordsPattern(config.offTopicWords),
-    incidental: null,
+    company: null,
+    product: null,
+    config: null,
+    close: null,
+    purpose: null,
   };
 }
 
 const cache = new WeakMap<InterviewDefinition, Scenario>();
 
 export function scenarioFor(def: InterviewDefinition): Scenario {
-  const known = cache.get(def);
-  if (known) return known;
-  const profile = profileForDefinition(def.id);
-  let scenario: Scenario;
-  if (def.harness) scenario = configuredScenario(def, def.harness);
-  else if (profile === GARY_PROFILE) {
-    scenario = {
-      profile,
-      tailored: true,
-      rules: RULES.filter(
-        (rule) =>
-          rule.topic === "thirty_seconds" || GARY_PROFILE.requiredObjections.includes(rule.topic),
-      ),
-      meeting: "20 minutes with Gary",
-      anchors: GARY_ANCHORS,
-      offTopic: /\b(permits?|parking)\b/i,
-      incidental: /\b(restaurant|lunch|mayor|building|forms?|desk)\b/i,
-    };
-  } else if (profile === JOHAN_PROFILE) {
-    scenario = {
-      profile,
-      tailored: true,
-      rules: RULES.filter(
-        (rule) =>
-          rule.topic === "thirty_seconds" || JOHAN_PROFILE.requiredObjections.includes(rule.topic),
-      ),
-      meeting: "the meeting",
-      anchors: JOHAN_ANCHORS,
-      offTopic: /\b(permits?|parking)\b/i,
-      incidental: /\b(restaurant|lunch|mayor|building|forms?|desk)\b/i,
-    };
-  } else scenario = generalScenario(def);
-  cache.set(def, scenario);
+  let scenario = cache.get(def);
+  if (!scenario) {
+    scenario = def.harness ? fromConfig(def, def.harness) : fromQuestions(def);
+    cache.set(def, scenario);
+  }
   return scenario;
 }
 
-export type Relevance = "on" | "weak" | "off";
+export function withoutCompany(scenario: Scenario, text: string): string {
+  return scenario.company ? text.replace(scenario.company, " ") : text;
+}
 
-export function relevanceOf(scenario: Scenario, text: string, topics: string[]): Relevance {
-  if (scenario.offTopic?.test(text) && !/\b(paperless|bills?|billing)\b/i.test(text)) return "off";
-  const anchored = scenario.anchors?.test(text) ?? false;
-  if (scenario.incidental?.test(text) && !anchored && topics.length === 0) return "off";
-  if (anchored || topics.length > 0) return "on";
-  if (!scenario.tailored && wordsOf(text).length >= 6) return "on";
-  return "weak";
+export function showsProduct(scenario: Scenario, text: string): boolean {
+  return scenario.product !== null && says(scenario.product, withoutCompany(scenario, text));
+}
+
+export function driftIn(scenario: Scenario, sentences: string[]): Drift | null {
+  for (const drift of scenario.drift) {
+    for (const sentence of sentences) {
+      const at = drift.match(sentence);
+      if (at < 0 || NEGATION.test(sentence.slice(0, at))) continue;
+      if (drift.unlessProduct && showsProduct(scenario, sentence)) continue;
+      return drift;
+    }
+  }
+  return null;
 }
