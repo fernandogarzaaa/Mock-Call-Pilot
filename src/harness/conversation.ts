@@ -2,6 +2,7 @@ import type { InterviewDefinition } from "../interviewer/definition.ts";
 import type { InterviewProgress, SessionState, TurnBase } from "../types/index.ts";
 import { arrangeMeeting } from "./close.ts";
 import { checkReply, splitSentences } from "./gate.ts";
+import { invents } from "./invented.ts";
 import { matcher as buildMatcher, type Matcher, says } from "./match.ts";
 import { asksToClose, REPEAT_LAST, repairAnswer, UNHEARD_LINE } from "./router.ts";
 import {
@@ -94,8 +95,6 @@ const NUDGES_FOR_A_NEXT_STEP =
   /\b(?:next step|what are you (?:asking|proposing|offering|looking)|should we|(?:do|would) you (?:want|like) to (?:meet|set|book|send)|set (?:up|something)|when would|what day|what time|tell me about the (?:price|cost))\b/i;
 const CONCERNS =
   /\b(?:concerns?|hesita\w+|worr(?:y|ies|ied)|holding you back|(?:any|other) questions|questions (?:for me|about)|what do you think|your thoughts|any thoughts)\b/i;
-const NUMBERS =
-  /\d|\b(?:cents?|dollars?|percent|hundreds?|thousands?|millions?|billions?|dozens?)\b/i;
 const CLAIMS =
   /\b(?:contract|signed|approved|we (?:pay|spend|mail|send|use|have been|already)|our (?:vendor|provider|contract|budget)|(?:council|mayor|board|staff|guys|crew) (?:would|will|wants?|loves?)|I can (?:sign|approve|decide|authorize)|I(?:'m| am) (?:the|a|an) \w+)\b/i;
 const WON_OVER =
@@ -320,15 +319,8 @@ export class Turn {
     const voiced = scenario.objections.filter((objection) => says(objection.mentions, text));
     if (voiced.some((objection) => objection.topic !== limits.about)) return false;
     if (!scenario.profile.strictFigures) return true;
-    const known = [...persona, this.def.interviewer.objective].join(" ").toLowerCase();
-    const numbers = text.match(/\d[\d,.]*/g) ?? [];
-    if (NUMBERS.test(text) && !(numbers.length > 0 && numbers.every((n) => known.includes(n)))) {
-      return false;
-    }
     if (persona.length > 0 && CLAIMS.test(text)) return false;
-    const heard = `${this.heard.text} ${known} ${this.def.interviewer.name}`.toLowerCase();
-    const names = text.match(/(?<=[a-z,;] )[A-Z][a-z]+/g) ?? [];
-    return names.every((name) => heard.includes(name.toLowerCase()));
+    return !invents(this.def, text, this.heard.text);
   }
 
   async judge(objection: Objection): Promise<boolean | null> {

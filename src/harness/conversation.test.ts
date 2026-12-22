@@ -646,6 +646,9 @@ describe("the model judges an answer, the server keeps the script", () => {
     "The staff would love that.",
     "Is it free?",
     "We pay 80 dollars a week for soap now.",
+    "We wash fifty aprons a week.",
+    "Maria handles the washing.",
+    "Okay. Maria handles the washing.",
   ])("never lets the model say: %s", async (text) => {
     const { last } = await judged("follow_up", text);
     expect(last).not.toContain(text);
