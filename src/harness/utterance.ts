@@ -227,7 +227,7 @@ export function spokenSlots(text: string, answeringWhen = false): Slot[] {
 const GOODBYE =
   /\b(?:good ?bye|bye(?: bye)?|take care|have a (?:good|great|nice|wonderful|lovely|blessed)\b|enjoy the rest of)/i;
 const SIGN_OFF =
-  /\b(?:see you|talk to you|speak (?:to|with) you|talk) (?:then|soon|later|on |(?:mon|tues|wednes|thurs|fri)day)/i;
+  /\b(?:see you|talk to you|speak (?:to|with) you|talk) (?:then|there|soon|later|on |(?:mon|tues|wednes|thurs|fri)day)/i;
 
 export const saysGoodbye = (text: string): boolean => GOODBYE.test(text);
 export const signsOff = (text: string): boolean => GOODBYE.test(text) || SIGN_OFF.test(text);
@@ -250,15 +250,17 @@ export const mentionsInvite = (text: string): boolean =>
   !/\b(?:can'?t|cannot|won'?t|not going to|unable to) (?:send|invite)\b/i.test(text);
 const SENDS_IT =
   /\b(?:send(?:ing)?|sent|shoot(?:ing)?|shot) (?:it|that|this|you)\b|\bon its way\b|\bon your calendar\b/i;
-export const sendsIt = (text: string): boolean =>
-  SENDS_IT.test(text) && !offersMaterial(text) && !NEGATION.test(text.split(/[,.]/)[0] ?? "");
+export const sendsIt = (text: string): boolean => {
+  const at = text.search(SENDS_IT);
+  return at >= 0 && !offersMaterial(text) && !NEGATION.test(text.slice(0, at));
+};
 export const asksReceipt = (text: string): boolean => RECEIPT.test(text);
 export const offersMaterial = (text: string): boolean =>
   splitClean(text).some(
     (sentence) =>
       OFFER.test(sentence) &&
       !INVITE.test(sentence) &&
-      !NEGATION.test(sentence) &&
+      !NEGATION.test(plain(sentence)) &&
       !/\bbut\b/i.test(sentence),
   );
 

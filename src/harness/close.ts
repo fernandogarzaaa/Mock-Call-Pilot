@@ -44,7 +44,7 @@ function choose(turn: Turn, offered: Slot[]): Choice {
 
 const weekday = (slot: Slot): string => {
   const day = (slot.day ?? "").split(",")[0]?.trim() ?? "";
-  return /^to(?:day|morrow)/i.test(day) ? day.toLowerCase() : day || "then";
+  return /^(?:to(?:day|morrow)|the )/i.test(day) ? day.toLowerCase() : day || "then";
 };
 
 export function arrangeMeeting(
@@ -91,7 +91,8 @@ export function arrangeMeeting(
       progress.awaitingSlot = false;
       if (moving) delete progress.confirmedTurnIndex;
       const { day, time } = choice.slot;
-      add(close.pick.replace("{when}", slotText({ day: weekday({ day }), time })));
+      const line = close.pick.replace("{when}", slotText({ day: weekday({ day }), time }));
+      add(line.charAt(0).toUpperCase() + line.slice(1));
     } else if (choice && "partial" in choice) {
       progress.slot = choice.partial;
       progress.awaitingSlot = true;
