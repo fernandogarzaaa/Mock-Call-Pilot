@@ -97,7 +97,8 @@ the wording needs help:
 
 For a prospect that has to follow a written script, the block takes more. Each objection can say
 whether it is `need: "required"` or `"if_easy"`, what it waits for (`after`: intro, pitch or ask),
-what counts as an answer (`answeredBy`) and other wordings for a second try (`again`). `facts` are
+what a good answer sounds like (`goodAnswer`, which Claude judges by meaning), the words that count
+when Claude does not reply in time (`answeredBy`) and other wordings for a second try (`again`). `facts` are
 the only things the prospect knows. `drift`, `figures`, `materials` and `pushy` say how the prospect
 turns down another product, a made-up number, an email instead of a meeting, and pressure. `close`
 holds the agreement line, the times it takes, the invite line and the final line. The server says
