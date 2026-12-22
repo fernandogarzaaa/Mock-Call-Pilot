@@ -80,6 +80,9 @@ export function checkReply(
   opts: { canClose: boolean },
 ): GateResult {
   const violations: string[] = [];
+  if (text.split(/\s+/).filter(Boolean).length > profile.maxWords) {
+    violations.push("reply_too_long");
+  }
   for (const sentence of splitSentences(text)) {
     violations.push(...checkSentence(profile, sentence, opts).violations);
   }
@@ -128,20 +131,33 @@ export function completionGate(input: {
   finalLinePlayed: boolean;
   candidateConfirmed: boolean;
   manifest: TurnManifestEntry[];
+  voiceOutcomes?: { turnIndex: number; status: string; playMs?: number }[];
+  finalTurnIndex?: number;
+  dualTrackPresent?: boolean;
 }): CompletionCheck {
   const reasons: string[] = [];
-  if (!input.finalLinePlayed) reasons.push("final_line_not_played");
-  if (!input.candidateConfirmed) reasons.push("candidate_confirmation_missing");
-  if (
-    !input.manifest.some((entry) => entry.speaker === "candidate" && entry.endMs > entry.startMs)
-  ) {
-    reasons.push("candidate_voice_missing");
+  const finalOutcome =
+    input.finalTurnIndex === undefined
+      ? undefined
+      : input.voiceOutcomes?.find((outcome) => outcome.turnIndex === input.finalTurnIndex);
+  if (!input.finalLinePlayed || (finalOutcome && finalOutcome.status !== "played")) {
+    reasons.push("final_line_not_played");
   }
-  if (
-    !input.manifest.some((entry) => entry.speaker === "prospect" && entry.endMs > entry.startMs)
-  ) {
-    reasons.push("prospect_voice_missing");
+  if (finalOutcome && (finalOutcome.playMs ?? 0) < 300) reasons.push("final_line_too_short");
+  const prospect = input.manifest.filter(
+    (entry) => entry.speaker === "prospect" && entry.endMs - entry.startMs >= 400,
+  );
+  const candidate = input.manifest.filter(
+    (entry) => entry.speaker === "candidate" && entry.endMs - entry.startMs >= 400,
+  );
+  const lastProspectEnd = prospect.reduce((max, entry) => Math.max(max, entry.endMs), 0);
+  const audibleConfirmation = candidate.some((entry) => entry.startMs >= lastProspectEnd - 500);
+  if (!input.candidateConfirmed || !audibleConfirmation) {
+    reasons.push("candidate_confirmation_missing");
   }
+  if (candidate.length === 0) reasons.push("candidate_voice_missing");
+  if (prospect.length === 0) reasons.push("prospect_voice_missing");
+  if (input.dualTrackPresent === false) reasons.push("prospect_dual_track_missing");
   return { complete: reasons.length === 0, reasons };
 }
 

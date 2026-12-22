@@ -1465,3 +1465,50 @@ window.addEventListener("beforeunload", (event) => {
 });
 
 render();
+
+// Resumable chunked upload. Acknowledged chunks persist server-side, so reload,
+// network loss or backgrounding resumes from the missing list. Duplicate End
+// is safe because chunk puts are idempotent by digest.
+async function uploadRecordingChunks(blob, uploadId) {
+  const chunkSize = 256 * 1024;
+  const total = Math.max(1, Math.ceil(blob.size / chunkSize));
+  let missing = Array.from({ length: total }, (_, i) => i);
+  try {
+    const status = await fetch(`/api/uploads/${uploadId}`);
+    if (status.ok) missing = (await status.json()).missing;
+  } catch {
+    // Offline at start: attempt all chunks, server acks what lands.
+  }
+  for (const index of missing) {
+    const slice = blob.slice(index * chunkSize, (index + 1) * chunkSize);
+    const bytes = await slice.arrayBuffer();
+    const digestBuffer = await crypto.subtle.digest("SHA-256", bytes);
+    const digest = [...new Uint8Array(digestBuffer)]
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+    let acked = false;
+    for (let attempt = 0; attempt < 3 && !acked; attempt++) {
+      try {
+        const response = await fetch(`/api/uploads/${uploadId}/chunks/${index}`, {
+          method: "POST",
+          headers: { "x-total-chunks": String(total), "x-chunk-sha256": digest },
+          body: bytes,
+        });
+        acked = response.ok;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+      }
+    }
+    if (!acked) throw new Error("chunk_upload_failed");
+  }
+  return { total, uploadId };
+}
+window.uploadRecordingChunks = uploadRecordingChunks;
+
+// Tab-switch integrity signal. Disclosed in preflight copy. Count only,
+// never a competence proxy.
+let tabSwitches = 0;
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) tabSwitches++;
+});
+window.mockCallTabSwitches = () => tabSwitches;

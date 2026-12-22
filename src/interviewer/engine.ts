@@ -71,8 +71,8 @@ export class FakeInterviewer implements Interviewer {
 
 /** Opening turn. Mock call: pickup greeting only, candidate speaks first, no beat
  *  concatenated. Interview: greeting plus first scripted question. */
-export function interviewOpening(def: InterviewDefinition): CallTurn {
-  if (def.mode === "mock-call") {
+export function interviewOpening(def: InterviewDefinition, harness = true): CallTurn {
+  if (def.mode === "mock-call" && harness) {
     return {
       index: 0,
       clientMs: 0,
@@ -90,20 +90,23 @@ export function freshInterviewState(
   id: string,
   name: string,
   now: Date,
+  harness = true,
 ): SessionState {
   return {
     id,
     name,
     stage: "d1_attention",
     usedObjections: [],
-    turns: [interviewOpening(def)],
+    turns: [interviewOpening(def, harness)],
     startedAt: now.toISOString(),
     interview: {
       definitionId: def.id,
       mode: def.mode,
       questionIndex: 0,
       followUpsUsed: 0,
-      ...(def.mode === "mock-call" ? { raisedBankIds: [] } : {}),
+      ...(def.mode === "mock-call" && harness
+        ? { raisedBankIds: [], handledBankIds: [], emptyTurns: 0 }
+        : {}),
     },
   };
 }
@@ -126,6 +129,7 @@ export async function interviewTurnStep(
   input: TurnInput,
   clientMs: number,
   interviewer: Interviewer,
+  harness = true,
 ): Promise<{ state: SessionState; displayText: string; ended: boolean }> {
   const progress = state.interview;
   if (!progress) throw new Error("interviewTurnStep on a session with no interview progress");
@@ -164,6 +168,39 @@ export async function interviewTurnStep(
     };
   };
 
+  if (def.mode === "mock-call" && (!("text" in input) || input.text.trim() === "")) {
+    const emptyTurns = (progress.emptyTurns ?? 0) + 1;
+    const cause = "text" in input ? "empty" : input.sttError;
+    if (emptyTurns >= 3) {
+      const text = "I still can't hear you, so I'll let you go. Thanks for calling.";
+      const turn: CallTurn = {
+        ...turnBase,
+        prospect: { lineId: null, text },
+        fallbackCause: cause,
+      };
+      return {
+        state: {
+          ...state,
+          turns: [...state.turns, turn],
+          endReason: "prospect_ended",
+          interview: { ...progress, emptyTurns },
+        },
+        displayText: text,
+        ended: true,
+      };
+    }
+    const text = "Sorry, I didn't catch that. Could you say that again?";
+    const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, fallbackCause: cause };
+    return {
+      state: {
+        ...state,
+        turns: [...state.turns, turn],
+        interview: { ...progress, emptyTurns },
+      },
+      displayText: text,
+      ended: false,
+    };
+  }
   if (!("text" in input) || input.text.trim() === "") {
     // Nothing understood. Ask the next scripted question rather than burning a follow-up
     // on silence; the transcript keeps the fallback cause for the reviewer.
@@ -176,7 +213,7 @@ export async function interviewTurnStep(
   }
   turnBase.candidateText = input.text;
 
-  if (def.mode === "mock-call") {
+  if (def.mode === "mock-call" && harness) {
     return dynamicMockTurn(def, state, progress, turnBase, input.text, interviewer);
   }
 
@@ -240,7 +277,7 @@ async function dynamicMockTurn(
     )
     .map((item) => item.id);
   const nextHandled = [...handled, ...newlyHandled.filter((id) => !handled.includes(id))];
-  const covered = [...raised, ...nextHandled];
+  const covered = raised; // candidate mentions never mark handled
   const profile = profileForDefinition(def.id);
   const speak = (text: string, itemId?: string | string[]) => {
     const ids = itemId === undefined ? [] : Array.isArray(itemId) ? itemId : [itemId];
@@ -322,13 +359,17 @@ async function dynamicMockTurn(
       extraTopics.length > 0
         ? `${grounding} Candidate also asked about ${extraTopics.join(", ")}. Address both briefly if you can without inventing facts. Already raised: ${raised.join(", ") || "none"}. Do not repeat earlier wording.`
         : `${grounding} Already raised: ${raised.join(", ") || "none"}. Do not repeat earlier wording.`;
+    const extraItems = bankItems(def).filter((item) => extraTopics.includes(item.topic));
+    const fallback =
+      extraItems.length > 0
+        ? [route.answer, ...extraItems.map((item) => item.text)].join(" ")
+        : route.answer;
+    const spoken = await modelPhrase(fullGrounding, fallback);
     const ids = [
-      ...(route.item ? [route.item.id] : []),
-      ...bankItems(def)
-        .filter((item) => extraTopics.includes(item.topic))
-        .map((item) => item.id),
+      ...(route.item && preservesFact(route.item.topic, spoken) ? [route.item.id] : []),
+      ...extraItems.filter((item) => preservesFact(item.topic, spoken)).map((item) => item.id),
     ];
-    return speak(await modelPhrase(fullGrounding, route.answer), ids);
+    return speak(spoken, ids);
   }
   if (route.kind === "close_attempt") {
     if (canClose(def, covered)) return closeNow();

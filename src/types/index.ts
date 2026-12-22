@@ -106,6 +106,7 @@ export interface InterviewProgress {
   /** Mock-call intent bank items already raised or answered, any order. */
   raisedBankIds?: string[];
   handledBankIds?: string[];
+  emptyTurns?: number;
 }
 
 /** What happened when the page tried to speak one prospect line. Recorded per turn so a
@@ -151,6 +152,7 @@ export interface SessionState {
   /** Voice-harness turn manifest with timestamps and latency stages. */
   manifest?: TurnManifestEntry[];
   harnessComplete?: boolean;
+  harnessIncompleteReasons?: string[];
   harnessMetrics?: {
     turns: number;
     latencyP50Ms: number | null;
@@ -176,6 +178,7 @@ export interface Transcript {
   voice?: VoiceOutcome[];
   manifest?: TurnManifestEntry[];
   harnessComplete?: boolean;
+  harnessIncompleteReasons?: string[];
   harnessMetrics?: {
     turns: number;
     latencyP50Ms: number | null;

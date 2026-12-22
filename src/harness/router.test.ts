@@ -319,3 +319,241 @@ describe("all improvements batch", () => {
     expect(card.competencies[1]?.notObserved).toBe(true);
   });
 });
+
+describe("external audit gold scenarios", () => {
+  it("nine empty transcripts never agree or raise objections", async () => {
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    for (let i = 0; i < 9; i++) {
+      if (state.endReason) break;
+      const step = await interviewTurnStep(gary, state, { text: "" }, 1000, new FakeInterviewer());
+      state = step.state;
+      expect(step.displayText).not.toContain("20 minutes works");
+    }
+    expect(state.endReason).toBe("prospect_ended");
+    expect(state.interview?.raisedBankIds ?? []).toEqual([]);
+  });
+
+  it("Johan raises all four objections before close, canonical bank", async () => {
+    const sparse = { ...johan, questions: johan.questions.slice(0, 1) };
+    let state = freshInterviewState(sparse, "s", "Ada", NOW);
+    for (let i = 0; i < 6 && !state.endReason; i++) {
+      const step = await interviewTurnStep(
+        sparse,
+        state,
+        { text: "Can we book a meeting Thursday?" },
+        1000,
+        new FakeInterviewer(),
+      );
+      state = step.state;
+    }
+    expect(state.interview?.raisedBankIds?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("flag rollback restores Track 1 opening and no harness state", async () => {
+    const state = freshInterviewState(gary, "s", "Ada", NOW, false);
+    expect(state.turns[0]?.prospect.text).toContain("30 seconds");
+    expect(state.interview?.raisedBankIds).toBeUndefined();
+    const step = await interviewTurnStep(
+      gary,
+      state,
+      { text: "How many paper bills do you mail?" },
+      1000,
+      new FakeInterviewer(),
+      false,
+    );
+    expect(step.state.interview?.raisedBankIds).toBeUndefined();
+  });
+
+  it("practice and final parity: same opening and routing", async () => {
+    const a = freshInterviewState(gary, "practice", "practice", NOW, true);
+    const b = freshInterviewState(gary, "final", "Ada", NOW, true);
+    expect(a.turns[0]?.prospect.text).toBe(b.turns[0]?.prospect.text);
+    const line = "How many paper utility bills does Centerville mail each month?";
+    const sa = await interviewTurnStep(gary, a, { text: line }, 1000, new FakeInterviewer(), true);
+    const sb = await interviewTurnStep(gary, b, { text: line }, 1000, new FakeInterviewer(), true);
+    expect(sa.displayText).toBe(sb.displayText);
+  });
+
+  it("completion gate rejects speech failure and silent confirmation", async () => {
+    const { completionGate } = await import("./gate.ts");
+    const manifest = [
+      { turnIndex: 1, speaker: "prospect" as const, text: "Final.", startMs: 0, endMs: 2000 },
+      { turnIndex: 2, speaker: "candidate" as const, text: "", startMs: 2100, endMs: 2200 },
+    ];
+    const result = completionGate({
+      finalLinePlayed: false,
+      candidateConfirmed: true,
+      manifest,
+      voiceOutcomes: [{ turnIndex: 1, status: "failed", playMs: 0 }],
+      finalTurnIndex: 1,
+      dualTrackPresent: false,
+    });
+    expect(result.complete).toBe(false);
+    expect(result.reasons).toContain("final_line_not_played");
+    expect(result.reasons).toContain("candidate_confirmation_missing");
+  });
+
+  it("zero coverage scoring cannot advance", async () => {
+    const { parseScoreCard } = await import("../interviewer/score.ts");
+    const def = {
+      ...gary,
+      competencies: [
+        {
+          id: "a",
+          label: "A",
+          weight: 1,
+          anchors: { poor: "p", mixed: "m", good: "g", excellent: "e" },
+        },
+      ],
+    };
+    const card = parseScoreCard(def, [], {
+      competencies: [{ competencyId: "a", level: "excellent", evidence: [], rationale: "great" }],
+      strengths: [],
+      gaps: [],
+      summary: "10/10",
+    });
+    expect(card?.status).toBe("unavailable");
+    expect(card?.recommendation).toBeNull();
+    expect(card?.overallScore).toBeNull();
+  });
+});
+
+describe("followup stress regressions", () => {
+  const garyQuestions: [string, string][] = [
+    ["Do you use Xpress Bill Pay today", "Xpress"],
+    ["How many paper bills do you mail each month", "few thousand"],
+    ["Who would need to approve a change like this", "approve"],
+    ["Is there IT capacity or budget available", "budget"],
+    ["Any security concerns I should know about", "security"],
+    ["Do older residents prefer paper bills", "older"],
+    ["Is the city too small for this", "small"],
+    ["What cost concerns do you have", "cost"],
+  ];
+  it("32 Gary variants route correctly", async () => {
+    for (const [question, expected] of garyQuestions) {
+      for (const prefix of ["", "Just curious, "]) {
+        for (const mark of ["?", ""]) {
+          const state = freshInterviewState(gary, "s", "Ada", NOW);
+          const text = `${prefix}${prefix ? question[0]?.toLowerCase() + question.slice(1) : question}${mark}`;
+          const step = await interviewTurnStep(gary, state, { text }, 1000, new FakeInterviewer());
+          expect(step.displayText.toLowerCase(), text).toContain(expected.toLowerCase());
+        }
+      }
+    }
+  });
+
+  it("paired questions deliver both facts, no premature agreement in partitions", async () => {
+    const pairs: [number, number][] = [
+      [0, 1],
+      [2, 3],
+      [4, 5],
+      [6, 7],
+    ];
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    for (const [a, b] of pairs) {
+      const step = await interviewTurnStep(
+        gary,
+        state,
+        { text: `${garyQuestions[a]?.[0]}? ${garyQuestions[b]?.[0]}?` },
+        1000,
+        new FakeInterviewer(),
+      );
+      state = step.state;
+      expect(step.ended).toBe(false);
+    }
+    expect(state.interview?.raisedBankIds?.length).toBeGreaterThanOrEqual(8);
+    const close = await interviewTurnStep(
+      gary,
+      state,
+      { text: "Can we book 20 minutes Thursday?" },
+      1000,
+      new FakeInterviewer(),
+    );
+    expect(close.ended).toBe(true);
+  });
+
+  it("Can-Am Telematics intro does not resolve GPS, think is not IT", async () => {
+    let state = freshInterviewState(johan, "s", "Ada", NOW);
+    let step = await interviewTurnStep(
+      johan,
+      state,
+      { text: "Hi, this is Ada from Can-Am Telematics." },
+      1000,
+      new FakeInterviewer(),
+    );
+    state = step.state;
+    expect(state.interview?.raisedBankIds ?? []).not.toContain("gps");
+    for (let i = 0; i < 5 && !state.endReason; i++) {
+      step = await interviewTurnStep(
+        johan,
+        state,
+        { text: "Can we book a meeting?" },
+        1000,
+        new FakeInterviewer(),
+      );
+      state = step.state;
+    }
+    expect(state.interview?.raisedBankIds?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it("negated evidence quote rejected, timestamp ambiguity abstains", async () => {
+    const { parseScoreCard, attachEvidenceTimestamps } = await import("../interviewer/score.ts");
+    const def = {
+      ...gary,
+      competencies: [
+        {
+          id: "a",
+          label: "A",
+          weight: 1,
+          anchors: { poor: "p", mixed: "m", good: "g", excellent: "e" },
+        },
+      ],
+    };
+    const turns = [
+      {
+        index: 1,
+        clientMs: 0,
+        candidateText: "I would never promise that your data is completely safe.",
+        prospect: { lineId: null, text: "ok" },
+      },
+    ];
+    const card = parseScoreCard(def, turns, {
+      competencies: [
+        {
+          competencyId: "a",
+          level: "poor",
+          evidence: ["your data is completely safe"],
+          rationale: "guarantee",
+        },
+      ],
+    });
+    expect(card?.status).toBe("unavailable");
+    const stamped = attachEvidenceTimestamps(
+      {
+        status: "scored",
+        definitionId: gary.id,
+        overallScore: 8,
+        recommendation: "hold",
+        competencies: [
+          {
+            competencyId: "a",
+            label: "A",
+            level: "good",
+            score: 8,
+            evidence: ["same opening words here"],
+            rationale: "x",
+          },
+        ],
+        strengths: [],
+        gaps: [],
+        coverage: 1,
+        summary: "",
+      },
+      [
+        { speaker: "candidate", text: "same opening words here first", startMs: 5000 },
+        { speaker: "candidate", text: "same opening words here second", startMs: 65000 },
+      ],
+    );
+    expect(stamped.competencies[0]?.evidenceTimestampsMs).toEqual([]);
+  });
+});

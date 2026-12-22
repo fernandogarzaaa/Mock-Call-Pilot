@@ -53,8 +53,8 @@ const manifest = JSON.stringify([
     turnIndex: 1,
     speaker: "candidate",
     text: "Confirmed, invite coming.",
-    startMs: 4000,
-    endMs: 5200,
+    startMs: 7200,
+    endMs: 9000,
   },
   {
     turnIndex: 1,
@@ -69,8 +69,20 @@ const voice = JSON.stringify([
   { turnIndex: 1, status: "played", chunks: 1, fetchMs: 100, playMs: 900 },
 ]);
 const fd = new FormData();
-fd.append("audio", new Blob(["mixed-audio"]), "call.webm");
-fd.append("prospectAudio", new Blob(["prospect-audio"]), "prospect.webm");
+fd.append(
+  "audio",
+  new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...new Array(2048).fill(7)])], {
+    type: "audio/webm",
+  }),
+  "call.webm",
+);
+fd.append(
+  "prospectAudio",
+  new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3, ...new Array(2048).fill(9)])], {
+    type: "audio/webm",
+  }),
+  "prospect.webm",
+);
 fd.append("mime", "audio/webm");
 fd.append("reason", "candidate_ended");
 fd.append("voice", voice);
@@ -87,6 +99,15 @@ check(
   String(transcript.harnessMetrics?.estimatedCostUsd),
 );
 check("latency measured field", transcript.harnessMetrics?.latencyP50Ms === 650);
+const concurrent = await Promise.all(
+  Array.from({ length: 5 }, (_, i) =>
+    json("/api/sessions", { code: "demo", name: `Concurrent ${i}` }),
+  ),
+);
+check(
+  "concurrent sessions",
+  concurrent.every((entry) => entry.status === 201),
+);
 const failed = checks.filter((entry) => !entry.ok);
 console.log(failed.length === 0 ? "ACCEPTANCE_OK" : `ACCEPTANCE_FAIL ${failed.length}`);
 process.exit(failed.length === 0 ? 0 : 1);

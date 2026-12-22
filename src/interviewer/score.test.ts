@@ -62,7 +62,8 @@ describe("scorecard", () => {
     const card = await scorer.score(def, turns([STRONG]));
     expect(card.status).toBe("scored");
     expect(card.overallScore).toBe(8);
-    expect(card.recommendation).toBe("advance");
+    // Coverage gate: one answer cannot advance, however strong.
+    expect(card.recommendation).toBe("hold");
     expect(card.competencies[0]?.evidence).toEqual([STRONG]);
   });
 
@@ -116,7 +117,7 @@ describe("scorecard", () => {
  */
 describe("synthetic candidate separation", () => {
   const personas = [
-    { name: "strong", answer: STRONG, level: "excellent", band: "advance" },
+    { name: "strong", answer: STRONG, level: "excellent", band: "hold" },
     {
       name: "mid",
       answer: "I have done inbox and calendar work for one client for a year.",

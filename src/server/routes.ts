@@ -1,8 +1,20 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import {
+  appendAuditDurable,
+  enqueueScoringDurable,
+  loadUpload,
+  putChunkDurable,
+  runScoringDurable,
+  uploadMissing,
+  verifyRecordingMedia,
+} from "../harness/durable.ts";
 import { completionGate, harnessEnabled, parseManifest, splitSentences } from "../harness/gate.ts";
 import { estimateManifestCost, summarizeManifest } from "../harness/metrics.ts";
+import { validateFeedback } from "../harness/patterns.ts";
+import { validateManifestEvents, verifyReviewerGrant } from "../harness/reliability.ts";
+
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { definitionLines } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
@@ -15,7 +27,7 @@ import {
   UnavailableGenerator,
 } from "../interviewer/generate.ts";
 import type { ScoreCard, Scorer } from "../interviewer/score.ts";
-import { UnavailableScorer } from "../interviewer/score.ts";
+import { attachEvidenceTimestamps, UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
 import {
   accessCodeMatchesHash,
@@ -344,6 +356,20 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const adminLimit = bodyLimit({ maxSize: ADMIN_BODY_LIMIT, onError: tooLarge });
 
   app.get("/healthz", (c) => c.text("ok"));
+  app.use("*", async (c, next) => {
+    await next();
+    c.header("x-content-type-options", "nosniff");
+    c.header("referrer-policy", "no-referrer");
+    c.header("cache-control", "no-store");
+  });
+  app.get("/readyz", (c) => {
+    const fakeInLive =
+      config.mode === "live" &&
+      (process.env.STT === "fake" || process.env.TTS === "fake" || process.env.PICKER === "fake");
+    return fakeInLive
+      ? c.json({ ready: false, reason: "fake_adapter_in_live" }, 503)
+      : c.json({ ready: true });
+  });
 
   app.get("/call", async (c) => {
     const definitionId = c.req.query("definition");
@@ -417,7 +443,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!codeOpens(resolved, fields.code)) return c.json({ error: "bad_code" }, 403);
       if (badName) return c.json({ error: "bad_name" }, 422);
       const def = resolved.definition;
-      const state = freshInterviewState(def, id, name, now());
+      const state = freshInterviewState(
+        def,
+        id,
+        name,
+        now(),
+        harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+      );
       await storage.putJson(stateKey(id), state, "0");
       return c.json(
         {
@@ -465,7 +497,15 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!resolved) return c.json({ error: "bad_definition" }, 422);
       if (!codeOpens(resolved, given.code)) return c.json({ error: "bad_code" }, 403);
       const def = resolved.definition;
-      const state = toPractice(freshInterviewState(def, "practice", "practice", now()));
+      const state = toPractice(
+        freshInterviewState(
+          def,
+          "practice",
+          "practice",
+          now(),
+          harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+        ),
+      );
       return c.json(
         {
           state,
@@ -520,7 +560,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             displayText: "",
             ended: true,
           }
-        : await interviewTurnStep(resolved.definition, state, input, clientMs, interviewer)
+        : await interviewTurnStep(
+            resolved.definition,
+            state,
+            input,
+            clientMs,
+            interviewer,
+            harnessEnabled(deps.voiceHarnessDefinitions, resolved.definition.id),
+          )
       : await turnStep(config.script, config.maxCallMinutes, state, input, clientMs, picker, at);
     const result: TurnResult & { state: ReturnType<typeof toPractice> } = {
       text: step.displayText,
@@ -614,7 +661,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             displayText: "",
             ended: true,
           }
-        : await interviewTurnStep(def, state, input, clientMs, interviewer)
+        : await interviewTurnStep(
+            def,
+            state,
+            input,
+            clientMs,
+            interviewer,
+            harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+          )
       : await turnStep(config.script, config.maxCallMinutes, state, input, clientMs, picker, at);
 
     try {
@@ -673,13 +727,26 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const voice = parseVoiceOutcomes(form.voice);
       const manifest = estimateManifestCost(parseManifest(form.manifest));
       const harnessOn = harnessEnabled(deps.voiceHarnessDefinitions, state.interview?.definitionId);
-      const finalPlayed = voice.some((outcome) => outcome.status === "played");
-      const completion = harnessOn
+      const finalTurnIndex = state.turns.length - 1;
+      const finalOutcome = voice.find((outcome) => outcome.turnIndex === finalTurnIndex);
+      const prospectAudioEarly = await audioBytes(form, "prospectAudio");
+      const manifestCheck = validateManifestEvents(manifest);
+      const mediaCheck = verifyRecordingMedia(audio, mime);
+      const baseCompletion = harnessOn
         ? completionGate({
-            finalLinePlayed: finalPlayed,
+            finalLinePlayed: finalOutcome?.status === "played",
             candidateConfirmed: form.candidateConfirmed === "true",
             manifest,
+            voiceOutcomes: voice,
+            finalTurnIndex,
+            dualTrackPresent: Boolean(prospectAudioEarly && prospectAudioEarly.length > 0),
           })
+        : null;
+      const completion = baseCompletion
+        ? {
+            complete: baseCompletion.complete && manifestCheck.ok && mediaCheck.ok,
+            reasons: [...baseCompletion.reasons, ...manifestCheck.reasons, ...mediaCheck.reasons],
+          }
         : null;
       const audioKey = `sessions/${id}/audio.${extension}`;
       const endedAt = at.toISOString();
@@ -692,12 +759,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         turns: state.turns,
         ...(voice.length > 0 ? { voice } : {}),
         ...(manifest.length > 0 ? { manifest } : {}),
-        ...(completion ? { harnessComplete: completion.complete } : {}),
+        ...(completion
+          ? { harnessComplete: completion.complete, harnessIncompleteReasons: completion.reasons }
+          : {}),
         ...(manifest.length > 0 ? { harnessMetrics: summarizeManifest(manifest) } : {}),
       };
       if (state.interview) transcript.definitionId = state.interview.definitionId;
       await storage.put(audioKey, audio, mime);
-      const prospectAudio = await audioBytes(form, "prospectAudio");
+      const prospectAudio = prospectAudioEarly;
       let prospectAudioRef: { key: string; mime: string } | undefined;
       if (prospectAudio && prospectAudio.length > 0) {
         const prospectKey = `sessions/${id}/prospect-audio.${extension}`;
@@ -722,14 +791,25 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         if (state.interview) {
           const def = (await registry.get(state.interview.definitionId))?.definition;
           if (def && (!completion || completion.complete)) {
-            // Scoring never blocks the recording link: failures land in the scorecard.
-            // Voice harness: scoring waits for final line, confirmation, both voices.
-            const card = await scorer.score(def, state.turns);
-            const existingCard = await storage.getJson<ScoreCard>(scoreCardKey(id));
-            await storage.putJson(scoreCardKey(id), card, existingCard?.generation ?? "0");
+            await enqueueScoringDurable(storage, id, true);
+            await runScoringDurable(storage, id, async () => {
+              const card = attachEvidenceTimestamps(await scorer.score(def, state.turns), manifest);
+              const existingCard = await storage.getJson<ScoreCard>(scoreCardKey(id));
+              await storage.putJson(scoreCardKey(id), card, existingCard?.generation ?? "0");
+            });
           }
         }
-        return c.json({ url: recordingUrl(c, id) });
+        return c.json({
+          url: recordingUrl(c, id),
+          ...(harnessOn && manifest.length > 0
+            ? {
+                receipt: completion?.complete ? "verified" : "incomplete",
+                ...(completion && !completion.complete
+                  ? { incompleteReasons: completion.reasons }
+                  : {}),
+              }
+            : {}),
+        });
       } catch (error) {
         if (!(error instanceof PreconditionFailed)) throw error;
         loaded = await storage.getJson<SessionState>(stateKey(id));
@@ -741,7 +821,57 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.json({ error: "conflict" }, 409);
   });
 
+  app.post("/api/feedback", async (c) => {
+    const feedback = validateFeedback(await c.req.json().catch(() => null));
+    if (!feedback) return c.json({ error: "bad_feedback" }, 422);
+    const key = `reliability/feedback/${feedback.sessionId}.json`;
+    const existing = await storage.getJson(key);
+    await storage.putJson(key, feedback, existing?.generation ?? "0");
+    return c.json({ ok: true });
+  });
+
+  app.post("/api/uploads/:uploadId/chunks/:index", async (c) => {
+    const uploadId = c.req.param("uploadId");
+    const index = Number(c.req.param("index"));
+    const total = Number(c.req.header("x-total-chunks") ?? "0");
+    const digest = c.req.header("x-chunk-sha256") ?? "";
+    if (!Number.isInteger(index) || total <= 0) return c.json({ error: "bad_chunk" }, 422);
+    const bytes = new Uint8Array(await c.req.arrayBuffer());
+    try {
+      const result = await putChunkDurable(storage, uploadId, total, index, bytes, digest);
+      return c.json(result);
+    } catch {
+      return c.json({ error: "chunk_rejected" }, 422);
+    }
+  });
+
+  app.get("/api/uploads/:uploadId", async (c) => {
+    const upload = await loadUpload(storage, c.req.param("uploadId"));
+    if (!upload) return c.json({ error: "unknown_upload" }, 404);
+    const missing = uploadMissing(upload);
+    return c.json({
+      missing,
+      abandoned: Date.now() - upload.createdAt > 86_400_000 && missing.length > 0,
+    });
+  });
+
   app.get("/r/:id", async (c) => {
+    const reviewerToken = c.req.query("reviewer");
+    if (reviewerToken) {
+      const secret = process.env.REVIEWER_GRANT_SECRET ?? "";
+      const check = verifyReviewerGrant(reviewerToken, secret, {
+        tenantId: c.req.query("tenant") ?? "",
+        sessionId: c.req.param("id"),
+        revision: c.req.query("revision") ?? "",
+      });
+      if (!check.ok) return c.json({ error: "reviewer_denied", reason: check.reason }, 403);
+      await appendAuditDurable(storage, {
+        actor: check.grant?.reviewer ?? "unknown",
+        action: "read",
+        sessionId: c.req.param("id"),
+        tenantId: check.grant?.tenantId ?? "",
+      });
+    }
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<SessionState>(stateKey(id));
@@ -861,6 +991,31 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.html(
       await adminDashboardPage(demo, adminCode, summaries, broken, await sessionSummaries()),
     );
+  });
+
+  app.post("/admin/sessions/:id/override", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const id = c.req.param("id");
+    if (!ID_PATTERN.test(id)) return c.notFound();
+    const recommendation = form.recommendation;
+    if (recommendation !== "advance" && recommendation !== "hold" && recommendation !== "pass") {
+      return c.json({ error: "bad_recommendation" }, 422);
+    }
+    const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
+    if (!loaded) return c.notFound();
+    const override = {
+      recommendation,
+      note: typeof form.note === "string" ? form.note.slice(0, 500) : "",
+      by: typeof form.by === "string" ? form.by.slice(0, 80) : "reviewer",
+    } as const;
+    await storage.putJson(
+      scoreCardKey(id),
+      { ...loaded.value, humanOverride: override },
+      loaded.generation,
+    );
+    return c.json({ ok: true, humanOverride: override });
   });
 
   app.get("/admin/new", async (c) => {

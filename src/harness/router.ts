@@ -26,7 +26,10 @@ const TOPIC_PATTERNS: [string, RegExp][] = [
     /\b(security|secure|privacy|breach|encrypt\w*|resident data|personal information|hack\w*)\b/i,
   ],
   ["cost", /\b(cost|price|pricing|fees?|charges?|expensive|save|savings|dollars?)\b/i],
-  ["it_budget", /\b(it|budget|technical|integration|implement|staff time)\b/i],
+  [
+    "it_budget",
+    /\b(IT (capacity|team|department|staff|support)|budget|technical|integration|implement\w*|staff time)\b/i,
+  ],
   [
     "older_residents",
     /\b(older|elderly|seniors?|senior citizens|paper prefer|residents? prefer|not online|no internet)\b/i,
@@ -80,6 +83,19 @@ export function bankItems(def: InterviewDefinition): BankItem[] {
       required: true,
     });
   }
+  if (profile?.id === "johan") {
+    const canonical: [string, string][] = [
+      ["busy", "I'm busy right now. Make it quick."],
+      ["already_have_gps", "We already have GPS tracking on the trucks."],
+      ["send_information", "Can you just send me some information?"],
+      ["need_to_think", "I'd need to think about it."],
+    ];
+    for (const [topic, text] of canonical) {
+      if (!items.some((item) => item.topic === topic)) {
+        items.push({ id: topic.replaceAll("_", "-"), topic, text, required: true });
+      }
+    }
+  }
   return items;
 }
 
@@ -100,7 +116,8 @@ export interface Route {
 
 const CLOSE =
   /\b(book|schedule|meeting|20 minutes?|fifteen|15 minutes?|calendar|invite|agree|sign up|get started)\b/i;
-const QUESTION = /\?|^\s*(how|what|who|when|where|why|do|does|did|are|is|can|could|would)\b/i;
+const QUESTION =
+  /\?|^\s*(how|what|who|when|where|why|do|does|did|are|is|can|could|would|any)\b|\b(just curious|i wonder|curious about|tell me about)\b/i;
 const GREETING = /\b(hi|hello|hey|good (morning|afternoon)|this is|my name is|calling from)\b/i;
 
 export function topicsOf(text: string): string[] {
@@ -109,7 +126,11 @@ export function topicsOf(text: string): string[] {
 
 export function repairAnswer(text: string): string | null {
   const t = text.trim().toLowerCase();
-  if (t === "" || /^(uh+|um+|hmm+|\.\.\.)[.!?]?$/.test(t))
+  if (
+    t === "" ||
+    /^(uh+|um+|hmm+|\.\.\.)[.!?]?$/.test(t) ||
+    (/^[a-z]{1,3}$/.test(t) && !/^(hi|hey|yes|no|ok)$/.test(t))
+  )
     return "Sorry, I didn't catch that. Could you say that again?";
   if (/\b(repeat|say that again|didn'?t hear|come again)\b/.test(t)) return "__REPEAT_LAST__";
   if (/\b(are you (an? )?(ai|robot|bot|human|real)|you'?re (an? )?(ai|robot|bot))\b/.test(t))

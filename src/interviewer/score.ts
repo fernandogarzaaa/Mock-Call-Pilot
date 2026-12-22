@@ -143,10 +143,23 @@ export function parseScoreCard(
     const level = entry.level as RubricLevel;
     if (typeof entry.rationale !== "string" || entry.rationale.trim() === "") return null;
     const evidence = Array.isArray(entry.evidence)
-      ? entry.evidence.filter(
-          (quote): quote is string =>
-            typeof quote === "string" && quote.trim() !== "" && transcript.includes(quote.trim()),
-        )
+      ? entry.evidence.filter((quote): quote is string => {
+          if (typeof quote !== "string" || quote.trim() === "") return false;
+          const q = quote.trim();
+          if (!transcript.includes(q)) return false;
+          // Reject a quote lifted from a negated clause without its negation.
+          const sentence = transcript.split(/(?<=[.!?])\s+/).find((part) => part.includes(q));
+          if (sentence) {
+            const before = sentence.slice(0, sentence.indexOf(q)).toLowerCase();
+            if (
+              /\b(never|not|no|wouldn't|won't|don't|doesn't)\b[^.]*$/.test(before) &&
+              !/\b(never|not)\b/i.test(q)
+            ) {
+              return false;
+            }
+          }
+          return true;
+        })
       : [];
     scores.push({
       competencyId: competency.id,
@@ -161,12 +174,25 @@ export function parseScoreCard(
     Array.isArray(value)
       ? value.filter((v): v is string => typeof v === "string" && v.trim() !== "")
       : [];
+  const cov = coverage(def, turns);
+  const totalEvidence = scores.reduce((sum, score) => sum + score.evidence.length, 0);
+  if (cov === 0 || totalEvidence === 0) {
+    return {
+      ...unavailableScoreCard(
+        def,
+        turns,
+        `Insufficient evidence to score: coverage ${cov.toFixed(2)}, evidence quotes ${totalEvidence}.`,
+      ),
+      competencies: scores.map((score) => ({ ...score, notObserved: score.evidence.length === 0 })),
+    };
+  }
   const overall = overallScore(def, scores);
   return {
     status: "scored",
     definitionId: def.id,
     overallScore: overall,
-    recommendation: recommendationFor(overall),
+    recommendation:
+      cov < 0.5 && recommendationFor(overall) === "advance" ? "hold" : recommendationFor(overall),
     competencies: scores,
     strengths: strings(body.strengths),
     gaps: strings(body.gaps),
@@ -234,10 +260,10 @@ export function attachEvidenceTimestamps(
     ...card,
     competencies: card.competencies.map((competency) => {
       const timestamps = competency.evidence.flatMap((quote) => {
-        const hit = manifest.find(
-          (entry) => entry.speaker === "candidate" && entry.text.includes(quote.slice(0, 40)),
+        const hits = manifest.filter(
+          (entry) => entry.speaker === "candidate" && entry.text.includes(quote),
         );
-        return hit ? [hit.startMs] : [];
+        return hits.length === 1 && hits[0] ? [hits[0].startMs] : [];
       });
       return {
         ...competency,

@@ -8,8 +8,8 @@ except to fix a real bug a new test exposes; describe any such fix under '## Bug
 
 - `src/script/machine.ts:34` in `applyLine`, survived: StringLiteral: ``line "${lineId}" is not allowed in s...` -> ````
 - `src/script/machine.ts:50` in `applyLine`, survived: ConditionalExpression: `!objection` -> `false`
-- `src/script/machine.ts:50` in `applyLine`, no_coverage: BlockStatement: `{ throw new Error(`line "${lineId}" i...` -> `{}`
-- `src/script/machine.ts:51` in `applyLine`, no_coverage: StringLiteral: ``line "${lineId}" is not in the script`` -> ````
+- `src/script/machine.ts:50` in `applyLine`, no_coverage: BlockStatement: `{ throw new Error(`line "${lineId}" i...`->`{}`
+- `src/script/machine.ts:51` in `applyLine`, no_coverage: StringLiteral: `line "${lineId}" is not in the script` -> ````
 - `src/script/machine.ts:101` in `finish`, survived: OptionalChaining: `next.turns[next.turns.length - 1]?.pr...` -> `next.turns[next.turns.length - 1].pro...`
 - `src/script/machine.ts:101` in `finish`, no_coverage: StringLiteral: `""` -> `"Stryker was here!"`
 - `src/script/machine.ts:122` in `<module>`, survived: OptionalChaining: `script.objections.find((objection) =>...` -> `script.objections.find(objection => o...`
