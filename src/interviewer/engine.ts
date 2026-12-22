@@ -415,6 +415,17 @@ async function dynamicMockTurn(
     const grounding = `Matched bank item topic ${route.item?.topic}: ${route.answer}. Phrase naturally in your own words, preserve the time limit fact.`;
     return speak(await modelPhrase(grounding, route.answer), route.item?.id);
   }
+  // Off-script relevance gate: candidate audio with no scenario topic and no
+  // pitch vocabulary (wrong script, echo fragment, unrelated talk) must not
+  // advance the objection set. Clarify who/what, raise nothing.
+  const relevant =
+    candidateTopics.length > 0 ||
+    /\b(cubby|paperless|bills?|mail|utility|utilities|city|residents?|telematics|gps|fleet|trucks?|tracking|save|saving|gary|can-am|centerville|farmington)\b/i.test(
+      candidateText,
+    );
+  if (!relevant) {
+    return speak("Sorry, who did you say you're with? What is this about?");
+  }
   // Pitch, stall, or unknown: let the model react, gate-checked. A model line
   // that agrees early or breaks guardrails is replaced by an unraised objection.
   try {

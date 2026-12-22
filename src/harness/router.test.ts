@@ -120,6 +120,26 @@ describe("dynamic mock call", () => {
     expect(step.displayText).toContain("20 minutes");
   });
 
+  it("off-script candidate audio does not advance objections", async () => {
+    let state = freshInterviewState(gary, "s", "Ada", NOW);
+    let step = await say(gary, state, "Hi, this is Ada calling from Cubby Paperless.");
+    state = step.state;
+    const raisedBefore = state.interview?.raisedBankIds?.length ?? 0;
+    for (const line of [
+      "Your building permit application was approved last week.",
+      "The parking lot resurfacing starts on Monday morning.",
+      "Please bring the signed forms to the front desk.",
+    ]) {
+      step = await say(gary, state, line);
+      state = step.state;
+      expect(step.displayText).toContain("who did you say you're with");
+      expect(step.displayText).not.toContain("Xpress");
+      expect(step.displayText).not.toContain("IT");
+      expect(step.displayText).not.toContain("security");
+    }
+    expect(state.interview?.raisedBankIds?.length ?? 0).toBe(raisedBefore);
+  });
+
   it("Johan dynamic: GPS question early, close blocked until set raised", async () => {
     let state = freshInterviewState(johan, "s", "Ada", NOW);
     expect(state.turns[0]?.prospect.text).toBe("John speaking. Who is this?");
