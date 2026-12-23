@@ -1,5 +1,5 @@
 import type { InterviewDefinition } from "../interviewer/definition.ts";
-import type { InterviewProgress, SessionState, TurnBase } from "../types/index.ts";
+import type { CallTurn, InterviewProgress, SessionState, TurnBase } from "../types/index.ts";
 import { arrangeMeeting } from "./close.ts";
 import { checkReply, splitSentences } from "./gate.ts";
 import { invents } from "./invented.ts";
@@ -119,6 +119,46 @@ export const MIC_CHECK_LINE =
   "I still can't hear you. Check your microphone is unmuted and close to you, then try again.";
 export const MIC_END_LINE =
   "I still can't hear you, so I need to end this call. Please check your microphone and try again.";
+export const SERVICE_CHECK_LINE =
+  "Something isn't working on our side. It's not your microphone. Please say that once more.";
+export const SERVICE_END_LINE =
+  "Our system still can't turn speech into text, so this call has to stop. It's not you or your microphone. Please come back later.";
+
+const SERVICE_STOP = 3;
+const SERVICE_OUTAGE = 2;
+
+function failedRun(turns: readonly CallTurn[]): number {
+  const readable = turns.findLastIndex(
+    (turn) => turn.fallbackCause !== "stt_error" && turn.fallbackCause !== "stt_timeout",
+  );
+  return turns.length - 1 - readable;
+}
+
+export const transcriptionOutage = (state: SessionState): boolean =>
+  failedRun(state.turns) >= SERVICE_OUTAGE;
+
+export function unreadStep(
+  state: SessionState,
+  progress: InterviewProgress,
+  turnBase: TurnBase,
+  fallbackCause: "stt_error" | "stt_timeout",
+): MockStep {
+  const run = failedRun(state.turns) + 1;
+  const ended = run >= SERVICE_STOP;
+  const later = ended ? SERVICE_END_LINE : SERVICE_CHECK_LINE;
+  const text = run >= SERVICE_OUTAGE ? later : unheardLine(state);
+  const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, fallbackCause };
+  return {
+    state: {
+      ...state,
+      turns: [...state.turns, turn],
+      ...(ended ? { endReason: "prospect_ended" } : {}),
+      interview: progress,
+    },
+    displayText: text,
+    ended,
+  };
+}
 
 /** One counter for every unheard cause: empty, STT error, filler, hallucination, echo.
  *  Practice ends at three so a broken mic path cannot loop. A final never hangs up on

@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import { transcriptionOutage } from "../harness/conversation.ts";
 import {
   appendAuditDurable,
   assembleUpload,
@@ -134,6 +135,7 @@ interface FileStore {
 interface TurnResult {
   text: string;
   ended: boolean;
+  stopped?: "transcription_failed";
   /** Interview question position after this turn, for the progress bar. Interviewer only. */
   progress?: { question: number; total: number };
   endReason?: EndReason;
@@ -769,6 +771,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
+    if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
@@ -937,7 +940,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const saved = (state: SessionState, scoring = false) =>
       c.json({
         url: recordingUrl(c, id),
-        ...(harnessFor(state) && state.manifest
+        ...((harnessFor(state) && state.manifest) || state.harnessComplete === false
           ? {
               receipt: state.harnessComplete ? "verified" : "incomplete",
               ...(state.harnessComplete
@@ -1007,10 +1010,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             dualTrackPresent: Boolean(prospectAudio && prospectAudio.length > 0),
           })
         : null;
-      const reasons = gate
-        ? [...new Set([...gate.reasons, ...manifestCheck.reasons, ...mediaCheck.reasons])]
-        : [];
-      const complete = gate ? reasons.length === 0 : undefined;
+      const outage = transcriptionOutage(state);
+      const reasons = [
+        ...new Set([
+          ...(gate ? [...gate.reasons, ...manifestCheck.reasons, ...mediaCheck.reasons] : []),
+          ...(outage ? ["transcription_failed"] : []),
+        ]),
+      ];
+      const complete = gate || outage ? reasons.length === 0 : undefined;
 
       const audioKey = `sessions/${id}/audio.${extension}`;
       const prospectAudioRef =

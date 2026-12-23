@@ -1,4 +1,4 @@
-import { mockTurn, type Phrase, unheardStep } from "../harness/conversation.ts";
+import { mockTurn, type Phrase, unheardStep, unreadStep } from "../harness/conversation.ts";
 import { isEchoOf } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
@@ -163,22 +163,21 @@ export async function interviewTurnStep(
     };
   };
 
-  if (def.mode === "mock-call" && (!("text" in input) || input.text.trim() === "")) {
-    const heardNothing = "text" in input;
+  if (!("text" in input)) return unreadStep(state, progress, turnBase, input.sttError);
+  if (def.mode === "mock-call" && input.text.trim() === "") {
     return unheardStep(state, progress, turnBase, {
       practice,
-      silence: heardNothing ? def.harness?.silence : undefined,
-      fallbackCause: heardNothing ? "empty" : input.sttError,
+      silence: def.harness?.silence,
+      fallbackCause: "empty",
     });
   }
-  if (!("text" in input) || input.text.trim() === "") {
+  if (input.text.trim() === "") {
     // Nothing understood. Ask the next scripted question rather than burning a follow-up
     // on silence; the transcript keeps the fallback cause for the reviewer.
-    const cause = "text" in input ? "empty" : input.sttError;
     const nextQuestion = def.questions[progress.questionIndex + 1];
     const result = nextQuestion ? advance(nextQuestion.text) : close(def.closing);
     const last = result.state.turns[result.state.turns.length - 1];
-    if (last) last.fallbackCause = cause;
+    if (last) last.fallbackCause = "empty";
     return result;
   }
   turnBase.candidateText = input.text;

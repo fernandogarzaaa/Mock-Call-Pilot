@@ -5,6 +5,7 @@ import type { Interviewer } from "../interviewer/engine.ts";
 import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
 import type { SessionState, TurnInput } from "../types/index.ts";
 import { loadCalls, SYNTHETIC_CALLS } from "./calls.fixture.ts";
+import { SERVICE_CHECK_LINE, SERVICE_END_LINE, transcriptionOutage } from "./conversation.ts";
 import { lintDefinition, unraisedRequired } from "./router.ts";
 import { scenarioFor } from "./scenario.ts";
 import { townDefinition } from "./town.fixture.ts";
@@ -275,13 +276,20 @@ describe("listening", () => {
     expect(done.state.endReason).toBe("interview_complete");
   });
 
-  it("neither a transcription outage nor silence ever hangs up on the candidate", async () => {
+  it("a transcription outage stops the call as our fault, and silence never hangs up", async () => {
     const outage = await talk(
       town,
       freshInterviewState(town, "s", "Ada", NOW),
       Array.from({ length: 6 }, () => ({ sttError: "stt_error" as const })),
     );
-    expect(outage.state.endReason).toBeUndefined();
+    expect(outage.said).toEqual([
+      "Sorry, I didn't catch that. Could you say that again?",
+      SERVICE_CHECK_LINE,
+      SERVICE_END_LINE,
+    ]);
+    expect(outage.said.join(" ")).not.toMatch(/can't hear you|check your microphone/i);
+    expect(outage.state.interview).toMatchObject({ raisedBankIds: [], emptyTurns: 0 });
+    expect(transcriptionOutage(outage.state)).toBe(true);
     const silence = await talk(town, freshInterviewState(town, "s", "Ada", NOW), ["", "", ""]);
     expect(silence.state.endReason).toBeUndefined();
     expect(silence.state.interview?.raisedBankIds).toEqual([]);
@@ -291,13 +299,14 @@ describe("listening", () => {
     const { state, said } = await talk(
       town,
       freshInterviewState(town, "s", "Ada", NOW),
-      ["", "uh", { sttError: "stt_error" }, ""],
+      ["", { sttError: "stt_error" }, "uh", ""],
       new FakeInterviewer(),
       true,
     );
-    expect(said).toHaveLength(3);
-    expect(said[1]).toContain("Check your microphone");
-    expect(said[2]).toContain("end this call");
+    expect(said).toHaveLength(4);
+    expect(said[1]).not.toContain("microphone");
+    expect(said[2]).toContain("Check your microphone");
+    expect(said[3]).toContain("end this call");
     expect(state.endReason).toBe("prospect_ended");
     expect(state.interview?.emptyTurns).toBe(3);
   });
@@ -312,7 +321,7 @@ describe("listening", () => {
     expect(said[1]).toContain("Check your microphone");
     expect(said[3]).toContain("Check your microphone");
     expect(state.endReason).toBeUndefined();
-    expect(state.interview?.emptyTurns).toBe(4);
+    expect(state.interview?.emptyTurns).toBe(3);
   });
 
   it("speech resets the count of silent turns", async () => {

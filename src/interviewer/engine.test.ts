@@ -90,7 +90,7 @@ describe("interview engine", () => {
     expect(state.interview?.questionIndex).toBe(def.questions.length);
   });
 
-  it("moves to the next question when transcription fails, keeping the cause", async () => {
+  it("asks again when transcription fails, on the same question, keeping the cause", async () => {
     const step = await interviewTurnStep(
       def,
       fresh(),
@@ -98,7 +98,8 @@ describe("interview engine", () => {
       1000,
       new FakeInterviewer(),
     );
-    expect(step.displayText).toBe(def.questions[1]?.text);
+    expect(step.displayText).toBe("Sorry, I didn't catch that. Could you say that again?");
+    expect(step.state.interview?.questionIndex).toBe(0);
     expect(step.state.turns[1]?.fallbackCause).toBe("stt_error");
     expect(step.state.interview?.followUpsUsed).toBe(0);
   });

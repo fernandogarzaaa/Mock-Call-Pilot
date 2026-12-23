@@ -121,6 +121,7 @@ const state = {
   turnStream: null,
   micTargets: [],
   warning: "",
+  stopped: false,
   harnessInterrupted: false,
   prospectDest: null,
   prospectFull: null,
@@ -543,9 +544,25 @@ const views = {
     return h(
       "section",
       {},
-      h("div", { className: "tick-mark", "aria-hidden": "true" }),
-      h("h1", {}, copy.doneHeading),
-      h("p", {}, copy.doneLine),
+      ...(state.stopped
+        ? [
+            h("h1", {}, "The call had to stop"),
+            h(
+              "p",
+              { role: "alert" },
+              "Our system can't turn speech into text right now. It's not you or your microphone, and this call doesn't count as your final. Please come back later and start it again.",
+            ),
+            h(
+              "p",
+              {},
+              "We saved what you did. Keep this link in case the hiring team asks for it.",
+            ),
+          ]
+        : [
+            h("div", { className: "tick-mark", "aria-hidden": "true" }),
+            h("h1", {}, copy.doneHeading),
+            h("p", {}, copy.doneLine),
+          ]),
       ...(state.warning ? [h("p", { className: "error", role: "alert" }, state.warning)] : []),
       h("div", { className: "link-row" }, link, copyButton),
     );
@@ -1078,7 +1095,10 @@ async function finishPractice(reason) {
   if (gen !== state.callGen) return;
   resetCall();
   state.practiceState = null;
-  state.practiceNote = `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
+  state.practiceNote =
+    reason === "transcription_failed"
+      ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
+      : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
   go({ type: "end" });
 }
 
@@ -1488,7 +1508,7 @@ async function submitPractice() {
   noteTiming(turn, sentAt, body.timing);
   speakLine(body.text, body.speechToken, turn.index);
   if (turn.quiet) setStatus(QUIET_TURN);
-  if (body.ended) finishPractice(body.endReason);
+  if (body.ended) finishPractice(body.stopped ?? body.endReason);
 }
 
 async function submitPending() {
@@ -1666,8 +1686,9 @@ async function upload() {
   const result = response?.ok ? await response.json().catch(() => null) : null;
   if (typeof result?.url === "string") {
     state.link = result.url;
+    state.stopped = Boolean(result.incompleteReasons?.includes("transcription_failed"));
     state.warning =
-      result.receipt === "incomplete"
+      result.receipt === "incomplete" && !state.stopped
         ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
         : "";
     go({ type: "uploaded" });
