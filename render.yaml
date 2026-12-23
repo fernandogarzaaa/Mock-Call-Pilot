@@ -53,7 +53,7 @@ services:
       - key: MODE
         value: live
       - key: STT
-        value: groq
+        value: deepgram
       - key: TTS
         value: deepgram
       - key: PROSPECT
