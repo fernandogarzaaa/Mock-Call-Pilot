@@ -1,6 +1,7 @@
 import type { CallFacts } from "../interviewer/callFacts.ts";
 import { type InterviewDefinition, RUBRIC_LEVELS } from "../interviewer/definition.ts";
 import type { Meeting } from "../interviewer/meeting.ts";
+import { quoteFinder } from "../interviewer/quotes.ts";
 import { CALL_RULES, type CallRules, verdict, verdictOnClaims } from "../interviewer/rules.ts";
 import {
   type CompetencyScore,
@@ -25,7 +26,7 @@ import {
   text,
   words,
 } from "./ai.ts";
-import { isInScript, type ScriptCall } from "./script.ts";
+import type { ScriptCall } from "./script.ts";
 
 export function assessSystemPrompt(def: InterviewDefinition, script: ScriptCall): string {
   return `You assess one practice sales call. A job candidate for the ${def.role} role at ${def.client.name} phoned a prospect who was played by an AI from the client's script below. A person reads your assessment, listens to the call and makes the decision. You help them see what happened. You do not decide.
@@ -129,11 +130,12 @@ export function cardFrom(
 ): ScoreCard | null {
   const raw = fields(answer);
   const goals = entries(raw.goals);
-  const transcript = turns.map((turn) => turn.candidateText).join("\n");
+  const answers = turns.filter((turn) => !turn.echo).map((turn) => turn.candidateText);
+  const find = quoteFinder(answers);
   const unsure = phrases(raw.unsure);
   const outcome = OUTCOMES.find((entry) => entry === raw.outcome);
   if (!outcome) return null;
-  const invented = phrases(raw.invented).filter((quote) => isInScript(quote, transcript));
+  const invented = phrases(raw.invented).flatMap(find);
   const seen = { wholeCall: { outcome, why: words(raw.outcome_why) }, invented, unsure };
   const competencies: CompetencyScore[] = [];
   for (const { id, label } of def.competencies) {
@@ -141,8 +143,7 @@ export function cardFrom(
     const observed = goal?.level !== "not_seen";
     const level = RUBRIC_LEVELS.find((entry) => entry === goal?.level) ?? "poor";
     if (!goal || (observed && level !== goal.level) || words(goal.why) === "") return null;
-    const quotes = phrases(goal.quotes);
-    const evidence = quotes.filter((quote) => isInScript(quote, transcript));
+    const evidence = phrases(goal.quotes).flatMap(find);
     const unproven = observed && evidence.length === 0 && level !== "poor";
     if (unproven) unsure.push(`${label}: no exact words from the candidate back this up.`);
     competencies.push({

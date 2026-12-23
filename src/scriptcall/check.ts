@@ -50,7 +50,7 @@ function readsOut(sentence: string, script: string): boolean {
 }
 
 export function unsupported(sentence: string, script: string, heard: string): boolean {
-  if (isInScript(sentence, (script.match(QUOTED) ?? []).join(" | "))) return false;
+  if (script.match(QUOTED)?.some((line) => isInScript(sentence, line))) return false;
   const known = `${script}\n${heard}\n${calendarWords(script)}`;
   const figures = new Set([...numbersIn(known), "0"]);
   const addresses = sentence.match(ADDRESS) ?? [];
