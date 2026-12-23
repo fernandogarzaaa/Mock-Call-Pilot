@@ -29,6 +29,12 @@ export interface StoredDefinition {
 }
 
 /** A stored record that failed validation, surfaced on the dashboard instead of hidden. */
+export interface DraftReview {
+  problems: string[];
+  openQuestions: string[];
+  refusedScript?: unknown;
+}
+
 export interface BrokenDefinition {
   id: string;
   problems: string[];
@@ -44,6 +50,7 @@ const recordSchema = z.strictObject({
 });
 
 const keyFor = (id: string) => `definitions/${id}.json`;
+const reviewKeyFor = (id: string) => `definitions/${id}/review.json`;
 const ID_FROM_KEY = /^definitions\/([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 
 export function hashAccessCode(code: string): string {
@@ -135,11 +142,31 @@ export class DefinitionStore {
     accessCode?: string,
   ): Promise<StoredDefinition | null> {
     const newCode = accessCode ? { accessCodeHash: hashAccessCode(accessCode) } : {};
+    await this.#fixed(definition.id);
     return this.#change(definition.id, async (record) => {
       const at = this.#now().toISOString().replace(/[:.]/g, "-");
       await this.#storage.putJson(`definitions/${definition.id}/before-${at}.json`, record, "0");
       return { ...record, definition, ...newCode };
     });
+  }
+
+  async saveReview(id: string, review: DraftReview): Promise<void> {
+    await this.#storage.putJson(reviewKeyFor(id), review, "0");
+  }
+
+  async review(id: string): Promise<DraftReview | null> {
+    return (await this.#storage.getJson<DraftReview>(reviewKeyFor(id)))?.value ?? null;
+  }
+
+  async #fixed(id: string): Promise<void> {
+    const loaded = await this.#storage.getJson<DraftReview>(reviewKeyFor(id));
+    if (!loaded || (loaded.value.problems.length === 0 && !loaded.value.refusedScript)) return;
+    const { openQuestions } = loaded.value;
+    await this.#storage.putJson(
+      reviewKeyFor(id),
+      { problems: [], openQuestions },
+      loaded.generation,
+    );
   }
 
   async #change(

@@ -32,7 +32,7 @@ import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { definitionLines, definitionRevision, parseDefinition } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
 import { FakeInterviewer, freshInterviewState, interviewTurnStep } from "../interviewer/engine.ts";
-import type { DefinitionGenerator } from "../interviewer/generate.ts";
+import type { DefinitionGenerator, GeneratedDraft } from "../interviewer/generate.ts";
 import {
   GenerationUnavailable,
   generateDefinition,
@@ -1725,9 +1725,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (problems.length > 0) return c.html(await adminNewPage(demo, problems), 422);
 
     const id = `${clientSlug}-${slugify(role)}`;
-    let definition: InterviewDefinition;
+    let draft: GeneratedDraft;
     try {
-      definition = await generateDefinition(generator, {
+      draft = await generateDefinition(generator, {
         id,
         clientSlug,
         clientName,
@@ -1746,14 +1746,22 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const candidateCode = field("candidateCode") || randomBytes(9).toString("base64url");
     try {
-      registry.edited(await store.saveDraft(definition, candidateCode, material));
+      registry.edited(await store.saveDraft(draft.definition, candidateCode, material));
     } catch (error) {
       if (error instanceof ConfigError) {
         return c.html(await adminNewPage(demo, error.problems), 409);
       }
       throw error;
     }
-    return c.html(await adminIngestedPage(demo, id, candidateCode), 201);
+    const { problems: left, openQuestions, refusedScript } = draft;
+    if (left.length > 0 || openQuestions.length > 0) {
+      const problems = refusedScript ? left : [];
+      await store.saveReview(id, { problems, openQuestions, refusedScript });
+    }
+    return c.html(
+      await adminIngestedPage(demo, id, candidateCode, { problems: left, openQuestions }),
+      201,
+    );
   });
 
   app.post("/admin/definitions/import", adminLimit, async (c) => {
@@ -1869,6 +1877,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         await sessionSummaries(id),
         harnessEnabled(deps.voiceHarnessDefinitions, id),
         await checksFor(definition),
+        stored ? await store.review(id) : null,
         notice,
       ),
       status,

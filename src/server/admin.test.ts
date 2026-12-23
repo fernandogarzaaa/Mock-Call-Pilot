@@ -5,6 +5,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { parseDefinition } from "../interviewer/definition.ts";
 import { FakeInterviewer } from "../interviewer/engine.ts";
 import type { DefinitionGenerator } from "../interviewer/generate.ts";
+import { generateDefinition } from "../interviewer/generate.ts";
+import { GUTTER_BRIEF, gutterAnswer } from "../interviewer/mockCallDraft.fixture.ts";
 import { FakePicker } from "../picker/fake.ts";
 import { fixtureScript } from "../script/fixture.ts";
 import { FsStorage } from "../storage/fs.ts";
@@ -171,6 +173,62 @@ describe("admin ingestion and activation", () => {
     expect(res.status).toBe(422);
     expect(await res.text()).toContain("Generation was rejected");
     expect(await storage.list("definitions/")).toEqual([]);
+  });
+
+  it("stores a generated mock call with its script, and shows what the brief left open", async () => {
+    const { app, storage } = await harness({ generate: async () => gutterAnswer() });
+    const { clientSlug, clientName, role, mode, material } = GUTTER_BRIEF;
+    const created = await app.request("/admin/definitions", {
+      method: "POST",
+      body: ingestForm({ clientSlug, clientName, role, mode, material }),
+    });
+    expect(created.status).toBe(201);
+    expect(await created.text()).toContain("Which days can Odette do?");
+    const page = async () =>
+      (await app.request(`/admin/definitions/${GUTTER_BRIEF.id}`, await signIn(app))).text();
+    const html = await page();
+    expect(html).toContain("Which days can Odette do?");
+    expect(html.match(/<strong>Passed:/g)).toHaveLength(3);
+    expect(html).not.toContain("will not stay on your script");
+    expect((await storage.list("definitions/")).sort()).toEqual([
+      `definitions/${GUTTER_BRIEF.id}.json`,
+      `definitions/${GUTTER_BRIEF.id}/review.json`,
+    ]);
+    expect(await (await app.request("/admin", await signIn(app))).text()).not.toContain(
+      "is stored but invalid",
+    );
+  });
+
+  it("keeps a draft whose script was refused, and clears the note once it is replaced", async () => {
+    const broken = gutterAnswer();
+    broken.harness.close.pick = "x".repeat(301);
+    const { app } = await harness({ generate: async () => broken });
+    const { clientSlug, clientName, role, mode, material } = GUTTER_BRIEF;
+    const created = await app.request("/admin/definitions", {
+      method: "POST",
+      body: ingestForm({ clientSlug, clientName, role, mode, material }),
+    });
+    expect(created.status).toBe(201);
+    const page = async () =>
+      (await app.request(`/admin/definitions/${GUTTER_BRIEF.id}`, await signIn(app))).text();
+    const html = await page();
+    expect(html).toContain("&quot;close, pick&quot; is longer than 300 characters");
+    expect(html).toContain("will not stay on your script");
+    expect(html).toContain("The script that was refused");
+
+    const { definition } = await generateDefinition(
+      { generate: async () => gutterAnswer() },
+      GUTTER_BRIEF,
+    );
+    const form = new FormData();
+    form.append("adminCode", ADMIN);
+    form.append("id", GUTTER_BRIEF.id);
+    form.append("definition", JSON.stringify(definition));
+    await app.request("/admin/definitions/import", { method: "POST", body: form });
+    const fixed = await page();
+    expect(fixed).not.toContain("refused");
+    expect(fixed).not.toContain("will not stay on your script");
+    expect(fixed).toContain("Which days can Odette do?");
   });
 
   it("reports generation unavailable without a key and stores nothing", async () => {

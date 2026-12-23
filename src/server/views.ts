@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
 import type { RehearsedCall } from "../harness/rehearse.ts";
 import type { CompetencyScore, HumanOverride, ScoreCard } from "../interviewer/score.ts";
+import type { DraftReview } from "../interviewer/store.ts";
 import type { CallTurn, SessionState, TurnManifestEntry, VoiceOutcome } from "../types/index.ts";
 import {
   type CallGlance,
@@ -97,7 +98,7 @@ form.addEventListener("submit", () => {
   button.disabled = true;
   button.textContent = "Generating draft…";
   form.querySelector(".submit-note").textContent =
-    "Reading the material and drafting questions and a rubric. This can take a minute.";
+    "Reading the material and writing the draft. This can take a few minutes.";
 });
 `;
 
@@ -651,6 +652,22 @@ export interface MockCallChecks {
 const plainList = (problems: string[]) =>
   html`<ul>${problems.map((problem) => html`<li>${plainProblem(problem)}</li>`)}</ul>`;
 
+function reviewView({ problems, openQuestions, refusedScript }: DraftReview) {
+  return html`${
+    problems.length === 0
+      ? ""
+      : html`<div class="problems"><strong>${refusedScript ? "The generated script could not be used, so this draft has none:" : "The generated script still has problems:"}</strong>${plainList(problems)}</div>`
+  }
+${
+  openQuestions.length === 0
+    ? ""
+    : html`<h3>What the brief didn't say</h3>
+<p class="field-hint">Answer these with the client, then change the definition. Until then the prospect doesn't know, or the draft made a choice.</p>
+<ul>${openQuestions.map((question) => html`<li>${question}</li>`)}</ul>`
+}
+${refusedScript ? html`<details><summary>The script that was refused</summary><pre>${JSON.stringify(refusedScript, null, 2)}</pre></details>` : ""}`;
+}
+
 function rehearsalView(calls: RehearsedCall[]) {
   if (calls.length === 0) return "";
   return html`<h3>Quick rehearsal</h3>
@@ -684,6 +701,7 @@ export async function adminDefinitionPage(
   sessions: SessionList,
   voiceHarness: boolean,
   checks: MockCallChecks | null,
+  review: DraftReview | null,
   notice?: string,
 ): Promise<string> {
   const blocked = summary.status !== "active" && (checks?.errors.length ?? 0) > 0;
@@ -704,6 +722,7 @@ ${notice ? html`<p class="note" role="status">${notice}</p>` : ""}
 <dt>Voice harness on this server</dt><dd>${voiceHarness ? "On" : "Off"}</dd>
 </dl>
 ${checks ? checksView(summary.id, voiceHarness, checks) : ""}
+${review ? reviewView(review) : ""}
 ${toggle}
 <h2>Sessions</h2>
 ${sessionRows(sessions)}
@@ -730,6 +749,7 @@ export async function adminIngestedPage(
   demo: boolean,
   id: string,
   candidateCode: string,
+  review: DraftReview = { problems: [], openQuestions: [] },
 ): Promise<string> {
   const body = html`<h1>Draft created</h1>
 <p class="admin-sub">${id}</p>
@@ -739,6 +759,7 @@ before sending candidates the link.</p>
 <span>Candidate access code, shown once</span>
 <strong>${candidateCode}</strong>
 </div>
+${reviewView(review)}
 <p><a class="button-link" href="/admin/definitions/${id}">Review the draft</a></p>`;
   return String(await adminPage("Draft created", demo, body));
 }

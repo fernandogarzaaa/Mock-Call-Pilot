@@ -60,10 +60,13 @@ unavailable with the reason shown. Everything else works.
    code; blank generates one and shows it once. Only its hash is stored.
 3. The platform generates a draft definition and stores it in storage under
    `definitions/` (R2 in production). Client data never enters this public repo.
-   Invalid generation output is rejected with every validation problem listed and
-   nothing stored. A draft has no working candidate link.
+   A draft has no working candidate link. Invalid output is rejected with every problem
+   listed and nothing stored, except that a mock call gets one automatic retry, and is then
+   kept as a draft without its script when only the script is wrong.
 4. Review the draft on its dashboard page: questions, probes, rubric anchors,
-   candidate texts. Activate it explicitly when it is right.
+   candidate texts. A mock call also shows what the brief left open, problems in its
+   script, whether the voice harness is on for it here, and a rehearsal by three
+   scripted callers. Activate it explicitly when it is right.
 5. Send candidates `/call?code=<candidate code>&definition=<id>`. The code is checked
    against that definition only; the shared `ACCESS_CODE` opens repo definitions and
    the original mock-call link, never a stored client definition.
@@ -73,9 +76,10 @@ unavailable with the reason shown. Everything else works.
 
 ### Mock-call rules for a new client
 
-A mock-call definition works from its questions alone: each one is a concern the prospect raises
-once and the candidate has to answer before a booking counts. Add an optional `harness` block when
-the wording needs help:
+`/admin/new` writes the `harness` block below from the brief for a mock call. Facts with a number or
+an e-mail address that the brief does not contain are left out and listed as questions. A mock-call
+definition without the block still runs from its questions alone, but any few words count as an
+answer, so its page warns that the prospect will not stay on the script. The shortest block is:
 
 ```json
 "harness": {
@@ -110,8 +114,8 @@ and no optional one has come up yet. Then the first in the list that the candida
 is raised, once.
 
 Client scripts are client data, so they do not go in this repo. Import the JSON at `/admin/new`, or
-replace a stored one on its page. The candidate code and status stay as they are and the old
-definition is kept in storage. To run the calls in a client's own `calls.json` against its scripts:
+replace a stored one on its page. The status stays as it is and the old definition is kept in
+storage. A candidate code typed there replaces the old one; blank keeps it. To run the calls in a client's own `calls.json` against its scripts:
 
 ```sh
 CLIENT_SCRIPTS_DIR=/path/to/scripts node scripts/simulate-calls.ts

@@ -6,9 +6,11 @@ import { prospectSchema } from "../prospect/claude.ts";
 import {
   ClaudeDefinitionGenerator,
   generatedDefinitionSchema,
+  generatedMockCallSchema,
   interviewerReplySchema,
   scoreCardSchema,
 } from "./claude.ts";
+import { GUTTER_BRIEF, gutterAnswer } from "./mockCallDraft.fixture.ts";
 
 /**
  * Regression guard for the live ingestion failure on 2026-12-09: the Anthropic API
@@ -56,7 +58,60 @@ function expectApiSafeSchema(schema: unknown): number {
   return nodes.length;
 }
 
+function expectFits(schema: unknown, value: unknown, path = "$"): void {
+  const node = schema as Record<string, unknown>;
+  if (node.type === "object") {
+    const properties = node.properties as Record<string, unknown>;
+    expect(Object.keys(value as object).sort(), path).toEqual(Object.keys(properties).sort());
+    for (const [key, inner] of Object.entries(properties)) {
+      expectFits(inner, (value as Record<string, unknown>)[key], `${path}.${key}`);
+    }
+  } else if (node.type === "array") {
+    expect(Array.isArray(value), path).toBe(true);
+    for (const item of value as unknown[]) expectFits(node.items, item, `${path}[]`);
+  } else {
+    expect(typeof value, path).toBe(node.type === "integer" ? "number" : node.type);
+    if (Array.isArray(node.enum)) expect(node.enum, path).toContain(value);
+  }
+}
+
 describe("Anthropic structured-output schemas", () => {
+  it("closes every object in the mock-call schema and leaves no field optional", () => {
+    expect(expectApiSafeSchema(generatedMockCallSchema)).toBe(14);
+    for (const { path, node } of objectNodes(generatedMockCallSchema)) {
+      expect(node.required, path).toEqual(Object.keys(node.properties as object));
+    }
+    expect(JSON.stringify(generatedMockCallSchema)).not.toContain("anyOf");
+  });
+
+  it("asks for the script block in mock-call mode, and sends the problems on a retry", async () => {
+    const sent: {
+      output_config: { format: { schema: unknown } };
+      system: unknown;
+      messages: unknown;
+    }[] = [];
+    const client = {
+      beta: {
+        messages: {
+          create: async (params: (typeof sent)[number]) => {
+            sent.push(params);
+            return {
+              stop_reason: "end_turn",
+              content: [{ type: "text", text: JSON.stringify(gutterAnswer()) }],
+            };
+          },
+        },
+      },
+    } as unknown as GeneratorClient;
+    const generator = new ClaudeDefinitionGenerator(client, "claude-test", "low");
+    const answer = await generator.generate(GUTTER_BRIEF);
+    expect(sent[0]?.output_config.format.schema).toBe(generatedMockCallSchema);
+    expect(JSON.stringify(sent[0]?.system)).toContain("practice sales call");
+    expectFits(generatedMockCallSchema, answer);
+    await generator.generate(GUTTER_BRIEF, { answer, problems: ["the pickup line is too long"] });
+    expect(JSON.stringify(sent[1]?.messages)).toContain("the pickup line is too long");
+  });
+
   it("closes every object node in the interviewer reply schema", () => {
     expect(expectApiSafeSchema(interviewerReplySchema)).toBe(1);
   });
