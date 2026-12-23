@@ -478,3 +478,21 @@ describe("times offered as a statement", () => {
     expect(state.interview?.agreed).toBeFalsy();
   });
 });
+
+it("keeps the agreed day when another day comes up in passing", async () => {
+  const { state } = await hears(
+    cafe,
+    { ...agreed, slot: { day: "Wednesday", time: "ten" }, inviteSent: true },
+    "So that's Wednesday at ten, Central time. Thank you so much, and have fun with the kids on Saturday!",
+  );
+  expect(state.interview?.slot).toEqual({ day: "Wednesday", time: "ten" });
+});
+
+it("still moves the meeting when asked to", async () => {
+  const { state } = await hears(
+    cafe,
+    { ...agreed, slot: { day: "Wednesday", time: "11 AM" } },
+    "Sorry, instead of Wednesday at eleven, could we do Thursday at two in the afternoon?",
+  );
+  expect(state.interview?.slot?.day).toMatch(/thursday/i);
+});
