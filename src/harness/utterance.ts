@@ -296,16 +296,26 @@ export const asksAddress = (sentence: string): boolean =>
   !/\b(?:check|open|look (?:in|at)|see|in your e-?mail|spam)\b/i.test(sentence);
 
 const SPOKEN_ADDRESS = /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )[a-z]{2,}\b/i;
-export const addressIn = (text: string): string | null => {
+function spokenAddress(text: string): string | null {
   const plain = text
     .replace(/,? with (?:an?|no) \w+,?/gi, "")
-    .replace(/\b(?:so\s+)?(?:that'?s|it'?s)\s+(?=[\w.-]+(?:@| at ))/gi, "");
-  const said = SPOKEN_ADDRESS.exec(
-    plain.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1"),
-  )?.[0];
-  if (!said) return null;
-  return addressKey(said);
+    .replace(/['’](?:s|m|re|ve|ll|d)\b/gi, "");
+  const joined = plain.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1");
+  return SPOKEN_ADDRESS.exec(joined)?.[0] ?? null;
+}
+export const addressIn = (text: string): string | null => {
+  const said = spokenAddress(text);
+  return said === null ? null : addressKey(said);
 };
+/** Whole words only: "I have theo@..." reads theo's address back, "not-theo@..." does not. */
+export function saysAddress(text: string, own: string): boolean {
+  const said = spokenAddress(text) ?? "";
+  const at = Math.max(said.lastIndexOf("@"), said.toLowerCase().lastIndexOf(" at "));
+  if (at < 0) return false;
+  const before = said.slice(0, at).trim().split(/\s+/);
+  const site = addressKey(said.slice(at).replace(/^(?:@| at )/i, ""));
+  return before.some((_, from) => `${addressKey(before.slice(from).join(" "))}@${site}` === own);
+}
 export const addressKey = (address: string): string =>
   address
     .toLowerCase()

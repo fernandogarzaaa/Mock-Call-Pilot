@@ -19,6 +19,7 @@ import {
   refusesSlot,
   type Slot,
   sameSlot,
+  saysAddress,
   sendsIt,
   signsOff,
   slotText,
@@ -75,8 +76,8 @@ function checkAddress(turn: Turn): { line: string; right: boolean } | null {
     (sentence) => readsAddress(sentence, key) && !/\b(?:from|my|our|website)\b/i.test(sentence),
   );
   if (read.length === 0) return null;
-  const said = read.map(addressIn).find((address) => address !== null);
-  if (said === key) {
+  const said = read.find((sentence) => addressIn(sentence) !== null);
+  if (said && saysAddress(said, key)) {
     return { line: say(turn.spoken, YES), right: true };
   }
   return { line: `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`, right: false };
