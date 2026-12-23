@@ -141,8 +141,11 @@ logged with a name and a reason. Everything a candidate leaves is deleted after
   reads whether one was booked from what both people meant and must quote the prospect. Without a
   usable quote the app's own notes of the call decide.
 - `droppedLineIsRedone`: a call whose line dropped is saved but not scored, and the candidate can
-  take it again. The line counts as dropped when the candidate's answer could not reach the server
-  and they ended the call before it came back. End Call on a working line is hanging up.
+  take it again. The call page checks in every two seconds. The line counts as dropped when the
+  candidate ended the call with an answer that never got through, and the server itself heard
+  nothing for five seconds or saw an answer stall or fail. If only the browser says so, nobody
+  scores the call or offers a redo until a reviewer has listened. End Call on a working line is
+  hanging up. The server can't tell a lost connection from one somebody cut on purpose.
 - `oneFinal`: any other finished call with a complete recording is the candidate's one final.
 
 ### Synthetic separation gate

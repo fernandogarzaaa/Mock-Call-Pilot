@@ -48,7 +48,7 @@ import {
   silentStep,
   withoutUnplayedSilence,
 } from "../interviewer/interject.ts";
-import { CALL_RULES, mustRedo, usesUpFinal } from "../interviewer/rules.ts";
+import { CALL_RULES, mustRedo, needsPerson, usesUpFinal } from "../interviewer/rules.ts";
 import type { HumanOverride, ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
@@ -88,6 +88,7 @@ import {
 } from "./access.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
+import { LineWatch } from "./line.ts";
 import {
   asSession,
   freshPractice,
@@ -399,9 +400,16 @@ function decideEndReason(
     : null;
 }
 
-function lineOf(state: SessionState, claimed: unknown): Pick<SessionState, "line"> {
+function lineOf(
+  state: SessionState,
+  claimed: unknown,
+  server: { seen: boolean; quietMs: number },
+): Pick<SessionState, "line" | "lineQuietMs"> {
   if (claimed !== "held" && claimed !== "dropped") return {};
-  return { line: state.endReason === undefined ? claimed : "held" };
+  if (claimed === "held" || state.endReason !== undefined) return { line: "held" };
+  return server.seen
+    ? { line: "dropped", lineQuietMs: server.quietMs }
+    : { line: "unconfirmed", lineQuietMs: server.quietMs };
 }
 
 function parseRange(header: string, size: number): { start: number; end: number } | null {
@@ -939,6 +947,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
   });
 
+  const line = new LineWatch();
+  app.post("/api/s/:id/here", async (c) => {
+    const id = c.req.param("id");
+    if (!ID_PATTERN.test(id)) return c.notFound();
+    if (!line.knows(id) && !(await storage.getJson(stateKey(id)))) return c.notFound();
+    line.heard(id, nowMs());
+    return c.body(null, 204);
+  });
+
+  app.use("/api/s/:id/turn", async (c, next) => {
+    const id = c.req.param("id");
+    if (!line.knows(id)) return next();
+    const out = line.incoming(id, nowMs());
+    await next();
+    out(c.res.status, nowMs());
+  });
+
   app.post("/api/s/:id/turn", turnLimit, async (c) => {
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
@@ -958,7 +983,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const { generation } = loaded;
     let state = loaded.value;
 
+    const lastWords = form.last === "1" && harnessFor(state);
     const replay = async (turn: CallTurn, call: SessionState) => {
+      if (!lastWords && !silent) line.answered(id);
       const def = await definitions.for(call);
       const result = storedResult(config, turn, call, speechSecret, await activeDefs(), def);
       return c.json({ ...result, ...cutInOffer(def, call) });
@@ -989,7 +1016,6 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     // Past the limit the step ends the call before using the input, so skip the vendor call.
     const timing = turnTimer();
-    const lastWords = form.last === "1" && harnessFor(state);
     const input: TurnInput =
       limitPassed(state, maxMinutes, at) && !lastWords
         ? { text: "" }
@@ -1030,6 +1056,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.json({ error: "conflict" }, 409);
     }
 
+    if (!lastWords) line.answered(id);
+
     const last = step.state.turns[step.state.turns.length - 1];
     if (last?.fallbackCause !== undefined && last.index === turnIndex) {
       const entry = { event: "fallback", session: id, cause: last.fallbackCause };
@@ -1065,6 +1093,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.post("/api/s/:id/end", endLimit, async (c) => {
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
+    const seenOfLine = line.dropped(id, nowMs());
 
     let loaded = await storage.getJson<SessionState>(stateKey(id));
     if (!loaded) return c.notFound();
@@ -1081,6 +1110,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           : {}),
         ...(scoring ? { scoring: "queued" } : {}),
         ...(mustRedo(state) ? { redo: true } : {}),
+        ...(needsPerson(state) ? { checking: true } : {}),
       });
     if (loaded.value.audio) {
       if (shouldScore(loaded.value)) await worker.submit(id);
@@ -1166,7 +1196,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           ? {}
           : { harnessComplete: complete, harnessIncompleteReasons: reasons, recordingCheck }),
         ...(confirmedTurnIndex === null ? {} : { confirmedTurnIndex }),
-        ...lineOf(state, form.line),
+        ...lineOf(state, form.line, seenOfLine),
       };
       const transcript: Transcript = {
         id,
@@ -1260,6 +1290,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.post("/api/uploads/:uploadId/chunks/:index", chunkLimit, async (c) => {
     if (!c.req.header("x-access-code")) return c.json({ error: "bad_code" }, 403);
     const uploadId = c.req.param("uploadId") ?? "";
+    const calling = uploadOwner(uploadId);
+    if (calling && line.knows(calling)) line.heard(calling, nowMs());
     const index = Number(c.req.param("index"));
     const total = Number(c.req.header("x-total-chunks") ?? "0");
     const digest = c.req.header("x-chunk-sha256") ?? "";

@@ -223,7 +223,8 @@ export interface SessionState {
   confirmedTurnIndex?: number;
   recordingCheck?: RecordingCheck;
   duplicateFinal?: boolean;
-  line?: "held" | "dropped";
+  line?: "held" | "dropped" | "unconfirmed";
+  lineQuietMs?: number;
   attempt?: number;
   build?: BuildStamp;
 }
