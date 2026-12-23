@@ -115,6 +115,7 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
   const invite = fields(close.invite);
   const materials = texts(fields(raw.materials).lines);
   const doubts = texts(figures.lines);
+  const approved = texts(figures.approved);
   const script = filled({
     maxWords: MAX_WORDS,
     strictFigures: true,
@@ -159,7 +160,7 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     offProduct: texts(raw.offProduct),
     backToTopic: texts(raw.backToTopic),
     materials: materials.length > 0 ? { lines: materials } : undefined,
-    figures: doubts.length > 0 ? { approved: texts(figures.approved), lines: doubts } : undefined,
+    figures: doubts.length > 0 ? { approved: approved.filter(stated), lines: doubts } : undefined,
     silence: texts(raw.silence),
     noQuestions: text(raw.noQuestions),
     close: {
@@ -183,6 +184,16 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     },
   });
   return { ...script, onTopicWords: words(raw.onTopicWords), offTopicWords: [] };
+}
+
+function spokenLines(script: Fields): string[] {
+  const close = fields(script.close);
+  const own = list(script.objections)
+    .map(fields)
+    .flatMap((given) => [given.line, ...list(given.again)]);
+  const rest = [script.intro, ...list(script.offProduct), ...list(script.backToTopic)];
+  const last = [close.agree, close.pick, close.final, close.goodbye];
+  return texts([...own, ...rest, ...last, ...Object.values(fields(close.invite))]);
 }
 
 function definitionFrom(raw: Fields, script: Fields, input: IngestInput): Fields {
@@ -223,10 +234,15 @@ export function draftMockCall(input: IngestInput, answer: unknown): MockCallDraf
   const leftOut: string[] = [];
   const script = scriptFrom(fields(raw.harness), input, leftOut);
   const body = definitionFrom(raw, script, input);
+  const doubtful = spokenLines(script).filter((line) => unsupported(line, input.material));
   const openQuestions = [
     ...texts(raw.openQuestions),
     ...leftOut.map(
       (line) => `Is this true? "${line}" It was left out, because the brief does not say it.`,
+    ),
+    ...doubtful.map(
+      (line) =>
+        `The prospect says "${line}" Is that right? The brief does not give that figure or address.`,
     ),
   ];
   try {

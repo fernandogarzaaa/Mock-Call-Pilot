@@ -168,6 +168,7 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("pitched", flag),
       ...keep("asked", flag),
       ...keep("agreed", flag),
+      ...keep("calledOff", flag),
       ...keep("explained", flag),
       ...keep("purposeAsked", flag),
       ...keep("inviteSent", flag),

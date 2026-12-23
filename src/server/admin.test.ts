@@ -231,6 +231,47 @@ describe("admin ingestion and activation", () => {
     expect(fixed).toContain("Which days can Odette do?");
   });
 
+  it("does not activate a draft with a refused script by accident, or forget why", async () => {
+    const broken = gutterAnswer();
+    broken.harness.close.pick = "x".repeat(301);
+    const { app, storage } = await harness({ generate: async () => broken });
+    const { clientSlug, clientName, role, mode, material, id } = GUTTER_BRIEF;
+    await app.request("/admin/definitions", {
+      method: "POST",
+      body: ingestForm({ clientSlug, clientName, role, mode, material }),
+    });
+    const activate = async (extra: Record<string, string>) => {
+      const form = new FormData();
+      form.append("adminCode", ADMIN);
+      for (const [key, value] of Object.entries(extra)) form.append(key, value);
+      return app.request(`/admin/definitions/${id}/activate`, { method: "POST", body: form });
+    };
+    expect((await activate({})).status).toBe(422);
+
+    const kept = await storage.getJson<{ definition: { id: string } }>(`definitions/${id}.json`);
+    const form = new FormData();
+    form.append("adminCode", ADMIN);
+    form.append("id", id);
+    form.append("candidateCode", "another-code");
+    form.append("definition", JSON.stringify(kept?.value.definition));
+    await app.request("/admin/definitions/import", { method: "POST", body: form });
+    const page = await app.request(`/admin/definitions/${id}`, await signIn(app));
+    expect(await page.text()).toContain("The script that was refused");
+
+    expect((await activate({ withoutScript: "1" })).status).toBe(303);
+  });
+
+  it("lists a figure the brief never gave, wherever the prospect says it", async () => {
+    const answer = gutterAnswer();
+    const [first] = answer.harness.objections;
+    if (first) first.line = `${first.line} We run 9000 buildings.`;
+    const { openQuestions } = await generateDefinition(
+      { generate: async () => answer },
+      GUTTER_BRIEF,
+    );
+    expect(openQuestions.join(" ")).toContain("9000 buildings");
+  });
+
   it("reports generation unavailable without a key and stores nothing", async () => {
     const { app, storage } = await harness();
     const res = await app.request("/admin/definitions", { method: "POST", body: ingestForm() });
@@ -383,6 +424,28 @@ describe("importing a finished definition", () => {
     };
     expect((await speech("old-code")).status).toBe(200);
     expect((await speech("wrong-code")).status).toBe(403);
+  });
+
+  it("refuses a save from a page that is older than the stored definition", async () => {
+    const { app, storage } = await harness();
+    const body = await script();
+    await send(app, { id: CAFE, candidateCode: "c", definition: JSON.stringify(body) });
+    const open = async () =>
+      (await app.request(`/admin/definitions/${CAFE}?saved=constructor`, await signIn(app))).text();
+    const html = await open();
+    expect(html).not.toContain("function");
+    const shown = /name="shown" value="([^"]+)"/.exec(html)?.[1] ?? "";
+    const save = (minutes: number) =>
+      send(app, {
+        id: CAFE,
+        shown,
+        definition: JSON.stringify({ ...body, maxCallMinutes: minutes }),
+      });
+    expect((await save(11)).status).toBe(303);
+    const late = await save(12);
+    expect(late.status).toBe(409);
+    expect(await late.text()).toContain("Someone changed this definition");
+    expect(await stored(storage)).toMatchObject({ definition: { maxCallMinutes: 11 } });
   });
 
   it("shows the rehearsal, the harness switch and, without a script, what that means", async () => {

@@ -207,6 +207,10 @@ function unheardText({ unheard, answers }: CallGlance): string {
   return `We did not hear ${unheard} of ${answers} ${answers === 1 ? "answer" : "answers"}`;
 }
 
+function emptyText({ empty, answers }: CallGlance): string {
+  return `Nothing was heard in ${empty} of ${answers} ${answers === 1 ? "answer" : "answers"}`;
+}
+
 function quotes({ evidence, evidenceTimestampsMs: times = [] }: CompetencyScore) {
   const paired = times.length === evidence.length;
   return html`${evidence.map((quote, i) => html`<blockquote>${quote}${paired ? seekMark(times[i], "Heard at ") : ""}</blockquote>`)}
@@ -378,6 +382,7 @@ ${glance.lengthMs === null ? "" : html`<dt>Length</dt><dd>${clock(glance.lengthM
 ${glance.facts.map((fact) => html`<dt>${fact.label}</dt><dd>${fact.value}</dd>`)}
 ${glance.ended === null ? "" : html`<dt>How it ended</dt><dd>${glance.ended}</dd>`}
 ${glance.unheard === 0 ? "" : html`<dt>Not heard</dt><dd>${unheardText(glance)}. That is our side, not the candidate, so listen before deciding.</dd>`}
+${glance.empty === 0 ? "" : html`<dt>No words</dt><dd>${emptyText(glance)}: too quiet, no speech, or a microphone problem</dd>`}
 ${glance.silent === 0 ? "" : html`<dt>Silent</dt><dd>${String(glance.silent)} ${glance.silent === 1 ? "turn" : "turns"} where the candidate said nothing</dd>`}
 ${state.attempt && state.attempt > 1 ? html`<dt>Attempt</dt><dd>${String(state.attempt)}, counting finals started and left</dd>` : ""}
 </dl>
@@ -518,6 +523,7 @@ function happened({ status, glance }: SessionSummary) {
   return html`${outcomeChip(glance)}
 ${glance.ended === null ? "" : html`<span class="cell-sub">${glance.ended}</span>`}
 ${glance.unheard === 0 ? "" : html`<span class="cell-sub cell-warn">${unheardText(glance)}</span>`}
+${glance.empty === 0 ? "" : html`<span class="cell-sub">${emptyText(glance)}</span>`}
 ${glance.silent === 0 ? "" : html`<span class="cell-sub">Candidate silent: ${String(glance.silent)}</span>`}`;
 }
 
@@ -702,13 +708,22 @@ export async function adminDefinitionPage(
   voiceHarness: boolean,
   checks: MockCallChecks | null,
   review: DraftReview | null,
+  revision: string,
   notice?: string,
 ): Promise<string> {
-  const blocked = summary.status !== "active" && (checks?.errors.length ?? 0) > 0;
+  const off = summary.status !== "active";
+  const blocked = off && (checks?.errors.length ?? 0) > 0;
+  const refused = off && review?.refusedScript !== undefined;
   const toggle = blocked
     ? html`<p>This can be activated once the problems above are fixed.</p>`
     : summary.source === "storage"
       ? html`<form method="post" action="/admin/definitions/${summary.id}/${summary.status === "active" ? "deactivate" : "activate"}">
+${
+  refused
+    ? html`<p>The generated script was refused, so this draft has none. Fix the script below and save, or tick the box to go on without one.</p>
+<label><input type="checkbox" name="withoutScript" value="1" required> Activate without a script</label>`
+    : ""
+}
 <button type="submit">${summary.status === "active" ? "Deactivate" : "Activate"} definition</button>
 </form>`
       : html`<p>Repo definition. It is always active and uses the shared access code.</p>`;
@@ -733,6 +748,7 @@ ${
     ? html`<h2>Change this definition or its code</h2>
 <form method="post" action="/admin/definitions/import">
 <input type="hidden" name="id" value="${summary.id}">
+<input type="hidden" name="shown" value="${revision}">
 <label for="import-json">New definition JSON</label>
 <textarea id="import-json" name="definition" rows="10" required>${definitionJson}</textarea>
 <label for="import-code">New candidate access code</label>

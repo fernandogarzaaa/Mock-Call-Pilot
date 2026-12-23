@@ -131,6 +131,7 @@ export interface InterviewProgress {
   driftTurns?: number;
   chatTurns?: number;
   offered?: string;
+  calledOff?: boolean;
   figureTurns?: number;
   materialTurns?: number;
   pushyTurns?: number;

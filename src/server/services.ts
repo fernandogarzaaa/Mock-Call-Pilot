@@ -9,6 +9,7 @@ import {
 } from "../harness/durable.ts";
 import { callFacts } from "../interviewer/callFacts.ts";
 import { definitionRevision, type InterviewDefinition } from "../interviewer/definition.ts";
+import { repliesOnly } from "../interviewer/interject.ts";
 import type { ScoreCard, Scorer } from "../interviewer/score.ts";
 import { attachEvidenceTimestamps } from "../interviewer/score.ts";
 import type { DefinitionRegistry } from "../interviewer/store.ts";
@@ -145,7 +146,14 @@ export class ScoringWorker {
       return;
     }
     const card = attachEvidenceTimestamps(
-      await this.#scorer.score(def, state.turns, callFacts(def, state.interview)),
+      await this.#scorer.score(
+        def,
+        repliesOnly(
+          def,
+          state.turns.filter((turn) => !turn.silent),
+        ),
+        callFacts(def, state.interview),
+      ),
       (state.manifest ?? []).map((entry) =>
         entry.speaker === "candidate"
           ? { ...entry, text: state.turns[entry.turnIndex]?.candidateText ?? entry.text }

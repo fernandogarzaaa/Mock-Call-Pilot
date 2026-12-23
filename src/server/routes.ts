@@ -149,7 +149,7 @@ interface FileStore {
 
 const SAVED_NOTICES: Record<string, string> = {
   "new-code":
-    "Saved with a new candidate code. The old code no longer opens this call, so send candidates the new one. Calls already under way carry on.",
+    "Saved with a new candidate code. The old code no longer opens this call, so send candidates the new one. Final calls already under way carry on. Practice calls have to start again with the new code.",
   "same-code": "Saved. The candidate code is the same as before.",
   active: "Activated. Candidates with the code can open the link now.",
 };
@@ -1791,6 +1791,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const { errors } = lintDefinition(definition);
       if (errors.length > 0) return refuse(errors);
     }
+    if (typeof form.shown === "string") {
+      const current = (await store.get(id))?.definition;
+      if (current && definitionRevision(current) !== form.shown) {
+        return definitionPage(
+          c,
+          id,
+          "Not saved. Someone changed this definition after you opened the page. Below is the newest version, so make your change there.",
+          409,
+        );
+      }
+    }
     const typedCode = typeof form.candidateCode === "string" ? form.candidateCode.trim() : "";
     const replaced = await store.replace(definition, typedCode);
     if (replaced) registry.edited(replaced);
@@ -1856,7 +1867,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     c: Context,
     id: string,
     notice?: string,
-    status: 200 | 422 = 200,
+    status: 200 | 409 | 422 = 200,
   ) => {
     const { summaries } = await definitionSummaries();
     const summary = summaries.find((entry) => entry.id === id);
@@ -1878,6 +1889,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         harnessEnabled(deps.voiceHarnessDefinitions, id),
         await checksFor(definition),
         stored ? await store.review(id) : null,
+        definitionRevision(definition),
         notice,
       ),
       status,
@@ -1887,7 +1899,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.get("/admin/definitions/:id", async (c) => {
     const gate = await adminGate(c);
     if (gate) return gate;
-    return definitionPage(c, c.req.param("id"), SAVED_NOTICES[c.req.query("saved") ?? ""]);
+    const saved = c.req.query("saved") ?? "";
+    const notice = Object.hasOwn(SAVED_NOTICES, saved) ? SAVED_NOTICES[saved] : undefined;
+    return definitionPage(c, c.req.param("id"), notice);
   });
 
   const setStatus = (status: "draft" | "active") => async (c: Context) => {
@@ -1904,6 +1918,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             ? definitionPage(c, id, "Not activated. The problems are listed below.", 422)
             : c.json({ error: "definition_lint", errors: lint.errors }, 422);
         }
+      }
+      if (form.withoutScript !== "1" && (await store.review(id))?.refusedScript !== undefined) {
+        return definitionPage(c, id, "Not activated. Its generated script was refused.", 422);
       }
     }
     const record = id ? await store.setStatus(id, status) : null;

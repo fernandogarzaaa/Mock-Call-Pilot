@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Storage } from "../types/index.ts";
 import { ConfigError, PreconditionFailed } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
-import { parseDefinition } from "./definition.ts";
+import { definitionRevision, parseDefinition } from "./definition.ts";
 
 /**
  * Stored client definitions: the phase 2 home for real client workspaces (D17, D19).
@@ -142,12 +142,15 @@ export class DefinitionStore {
     accessCode?: string,
   ): Promise<StoredDefinition | null> {
     const newCode = accessCode ? { accessCodeHash: hashAccessCode(accessCode) } : {};
-    await this.#fixed(definition.id);
-    return this.#change(definition.id, async (record) => {
+    let changed = false;
+    const replaced = await this.#change(definition.id, async (record) => {
+      changed = definitionRevision(record.definition) !== definitionRevision(definition);
       const at = this.#now().toISOString().replace(/[:.]/g, "-");
       await this.#storage.putJson(`definitions/${definition.id}/before-${at}.json`, record, "0");
       return { ...record, definition, ...newCode };
     });
+    if (replaced && changed) await this.#fixed(definition.id);
+    return replaced;
   }
 
   async saveReview(id: string, review: DraftReview): Promise<void> {
@@ -224,6 +227,7 @@ export interface ResolvedDefinition {
 }
 
 const REGISTRY_TTL_MS = 30_000;
+const REGISTRY_STALE_MS = 5 * 60_000;
 
 /**
  * Repo definitions merged with activated stored definitions, cached briefly so a call
@@ -263,12 +267,13 @@ export class DefinitionRegistry {
   async active(): Promise<Map<string, ResolvedDefinition>> {
     const cache = this.#cache;
     if (!cache) return this.#refresh();
-    if (this.#now() - cache.at >= REGISTRY_TTL_MS) {
-      this.#refresh().catch((error: unknown) => {
-        console.warn(JSON.stringify({ event: "definitions_stale", detail: String(error) }));
-      });
-    }
-    return cache.active;
+    const age = this.#now() - cache.at;
+    if (age < REGISTRY_TTL_MS) return cache.active;
+    const fresh = this.#refresh().catch((error: unknown) => {
+      console.warn(JSON.stringify({ event: "definitions_stale", detail: String(error) }));
+      return cache.active;
+    });
+    return age < REGISTRY_STALE_MS ? cache.active : fresh;
   }
 
   #refresh(): Promise<Map<string, ResolvedDefinition>> {

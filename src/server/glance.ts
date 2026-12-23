@@ -12,6 +12,7 @@ export interface CallGlance {
   lengthMs: number | null;
   answers: number;
   unheard: number;
+  empty: number;
   silent: number;
 }
 
@@ -25,10 +26,10 @@ const ENDED: Record<EndReason, string> = {
 
 export const isSilent = (turn: CallTurn): boolean => (turn as { silent?: boolean }).silent === true;
 const wasLost = (turn: CallTurn): boolean =>
-  !isSilent(turn) &&
-  (turn.fallbackCause === "stt_error" ||
-    turn.fallbackCause === "stt_timeout" ||
-    (turn.fallbackCause === "empty" && turn.prospect.text !== ""));
+  !isSilent(turn) && (turn.fallbackCause === "stt_error" || turn.fallbackCause === "stt_timeout");
+
+const wasEmpty = (turn: CallTurn): boolean =>
+  !isSilent(turn) && turn.fallbackCause === "empty" && turn.prospect.text !== "";
 
 function howItEnded(state: SessionState): string | null {
   if (state.endReason === undefined) return null;
@@ -77,7 +78,8 @@ function meeting(state: SessionState): Pick<CallGlance, "headline" | "tone" | "f
         ]),
   ];
   if (!agreed) {
-    const headline = asked ? "Asked, prospect did not agree" : "Never asked for the meeting";
+    const never = asked ? "Asked, prospect did not agree" : "Never asked for the meeting";
+    const headline = state.interview.calledOff ? "Agreed, then the candidate called it off" : never;
     return { headline, tone: "none", facts };
   }
   if (!time) return { headline: "Agreed, but no time set", tone: "part", facts };
@@ -110,7 +112,7 @@ export function unfinishedText(status: CallStatus, answers: number): string {
 
 export function callGlance(state: SessionState): CallGlance {
   const taken = state.turns.filter(
-    (turn) => turn.candidateText !== "" || isSilent(turn) || wasLost(turn),
+    (turn) => turn.candidateText !== "" || isSilent(turn) || wasLost(turn) || wasEmpty(turn),
   );
   const silent = taken.filter(isSilent).length;
   return {
@@ -119,6 +121,7 @@ export function callGlance(state: SessionState): CallGlance {
     lengthMs: callLength(state),
     answers: taken.length - silent,
     unheard: taken.filter(wasLost).length,
+    empty: taken.filter(wasEmpty).length,
     silent,
   };
 }

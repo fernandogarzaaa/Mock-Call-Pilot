@@ -241,6 +241,59 @@ describe("what happened on the call", () => {
   });
 });
 
+describe("what the counts and the scorer are told", () => {
+  it("does not blame us for an answer with no words in it", async () => {
+    const h = await harness();
+    const [first = "", second = ""] = linesOf("cafe-full");
+    const call = await talk(h, "Muted", [first, "", second]);
+    await finish(h, call);
+    const row = await h.row("Muted");
+    expect(row).toContain("Nothing was heard in 1 of 3 answers");
+    expect(row).not.toContain("We did not hear");
+    expect(await h.page(`/r/${call.id}`)).not.toContain("our side");
+  });
+
+  it("says when a booking was called off", async () => {
+    const h = await harness();
+    const lines = linesOf("cafe-full");
+    const call = await talk(h, "Undone", [
+      ...lines.slice(0, -1),
+      "Actually, we won't need the appointment after all.",
+    ]);
+    await finish(h, call);
+    expect(await h.row("Undone")).toContain("Agreed, then the candidate called it off");
+  });
+
+  it("gives the scorer neither silent turns nor cut-in lines", async () => {
+    const seen: string[] = [];
+    const h = await harness({
+      scorer: {
+        score: async (_def, turns) => {
+          seen.push(...turns.map((turn) => turn.prospect.text));
+          return card();
+        },
+      },
+    });
+    const call = await talk(h, "Quiet", linesOf("cafe-full"));
+    const { value, generation } = await read(h.storage, call.id);
+    const cut = "Hang on, hang on. That's a lot at once.";
+    Object.assign(value.turns[2] ?? {}, {
+      cutIn: true,
+      prospect: { lineId: null, text: `${cut} Go on.` },
+    });
+    Object.assign(value.turns[3] ?? {}, {
+      silent: true,
+      candidateText: "",
+      prospect: { lineId: null, text: "Anybody there?" },
+    });
+    await h.storage.putJson(`sessions/${call.id}/state.json`, value, generation);
+    await finish(h, call);
+    await vi.waitFor(() => expect(seen.length).toBeGreaterThan(0));
+    expect(seen).toContain("Go on.");
+    expect(seen.join(" ")).not.toMatch(/Hang on|Anybody there/);
+  });
+});
+
 describe("a reviewer's decision", () => {
   const decide = (h: Harness, id: string, recommendation: string) =>
     h.post(`/admin/sessions/${id}/override`, {

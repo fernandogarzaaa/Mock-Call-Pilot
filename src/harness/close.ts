@@ -94,6 +94,7 @@ export function arrangeMeeting(
     progress.agreed = false;
     progress.asked = false;
     progress.slot = {};
+    progress.calledOff = true;
     add(say(spoken, CALLED_OFF));
     return reply();
   }
@@ -125,6 +126,7 @@ export function arrangeMeeting(
       wrongZone && offered.length > 0 ? { none: true as const } : choose(turn, offered);
     if (choice && "slot" in choice) {
       progress.slot = choice.slot;
+      delete progress.calledOff;
       progress.awaitingSlot = false;
       if (moving) delete progress.confirmedTurnIndex;
       const { day, time } = choice.slot;

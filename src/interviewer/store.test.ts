@@ -54,6 +54,14 @@ describe("the catalogue of clients", () => {
     );
   });
 
+  it("waits for a fresh copy when the old one is more than five minutes old", async () => {
+    const { store, clock, registry } = await setup();
+    expect(await registry.get(ID)).toBeTruthy();
+    await store.setStatus(ID, "draft");
+    clock.now = 6 * 60_000;
+    expect(await registry.get(ID)).toBeFalsy();
+  });
+
   it("keeps the last good copy when storage fails, and fails only when it never had one", async () => {
     const { store, clock, registry } = await setup();
     vi.spyOn(console, "warn").mockImplementation(() => undefined);
