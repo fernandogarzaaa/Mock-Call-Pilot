@@ -275,6 +275,8 @@ const INCOMPLETE_REASONS: Record<string, string> = {
   candidate_voice_missing: "The candidate was not heard on the recording.",
   prospect_voice_missing: "The prospect was not heard on the recording.",
   prospect_dual_track_missing: "The separate prospect track was not saved.",
+  prospect_cut_off:
+    "Most of the prospect's lines were cut off within a second. The microphone was picking up other sound, or the candidate talked over them.",
   prospect_line_missing_outcome: "The playback report is missing for at least one line.",
   prospect_line_missing_recording: "At least one prospect line is missing from the recording.",
   prospect_line_silent_in_recording: "At least one prospect line is silent on the recording.",

@@ -142,6 +142,7 @@ const VOICE_FAULTS = new Set([
   "line_not_heard",
   "prospect_voice_missing",
   "prospect_dual_track_missing",
+  "prospect_cut_off",
   "prospect_line_silent_in_recording",
 ]);
 const SCORING_PATIENCE_MS = 10 * 60_000;
@@ -168,6 +169,9 @@ export function unscoredReason(
   if (!state.interview) return "Not scored: pilot calls have no scorecard";
   if (state.duplicateFinal) return "Not scored: a finished call already has this name";
   if (state.harnessComplete === false) {
+    if (state.harnessIncompleteReasons?.includes("prospect_cut_off")) {
+      return "Not scored: other sound kept cutting the prospect off, so the candidate hardly heard them";
+    }
     return state.harnessIncompleteReasons?.some((reason) => VOICE_FAULTS.has(reason))
       ? "Not scored: the prospect's voice failed, which is not the candidate's fault"
       : "Not scored: the recording is not complete";

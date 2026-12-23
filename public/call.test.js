@@ -116,6 +116,7 @@ async function openCall({
   client = CLIENT,
   hears = null,
   practice = false,
+  noise = null,
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "mock-call-client-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -200,8 +201,9 @@ async function openCall({
       const data = new Blob([this.stream.kind === "turn" ? room.says : bytes], {
         type: this.mimeType,
       });
+      const nothing = this.stream.kind === "prospect" && !room.wired.flat().includes("prospect");
       queueMicrotask(() => {
-        this.dispatchEvent(Object.assign(new Event("dataavailable"), { data }));
+        if (!nothing) this.dispatchEvent(Object.assign(new Event("dataavailable"), { data }));
         this.dispatchEvent(new Event("stop"));
       });
     }
@@ -223,8 +225,15 @@ async function openCall({
     createDelay = () => node({ delayTime: { value: 0 } });
     createMediaStreamDestination = () => node({ stream: { kind: kinds.shift() } });
   }
+  const makeNoise = () => {
+    room.level = 0.2;
+    setTimeout(() => {
+      room.level = 0.0005;
+    }, 700);
+  };
   class Player extends EventTarget {
     play() {
+      if (noise === "playing") makeNoise();
       room.playing++;
       setTimeout(() => this.dispatchEvent(new Event("playing")), 40);
       this.end = setTimeout(() => {
@@ -280,6 +289,10 @@ async function openCall({
     room.requests.push(url);
     room.sent.push([url, init?.body]);
     if (room.editsEnd && url.endsWith("/end")) init.body.set("line", "dropped");
+    if (noise === "loading" && url === "/api/speech") {
+      makeNoise();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
     if (room.offline) throw new TypeError("network");
     if (room.refusesEnd && url.endsWith("/end")) return new Response("", { status: 403 });
     if (room.refuses && url.endsWith("/turn")) {
@@ -382,8 +395,10 @@ async function openCall({
     await tick("final-tick");
     await press("Start final call");
   }
-  await until(() => room.playing === 1, "the opening line");
-  await quiet();
+  if (!noise) {
+    await until(() => room.playing === 1, "the opening line");
+    await quiet();
+  }
   const saved = async () => {
     const key = (await storage.list("sessions/")).find((entry) => entry.endsWith("state.json"));
     return (await storage.getJson(key)).value;
@@ -479,6 +494,30 @@ describe("a final call in the browser client", () => {
     expect(bodies("/turn").map((form) => form.get("voice"))).toEqual(["male"]);
     expect(bodies("/api/speech").every((form) => form.get("definition") === CLIENT.id)).toBe(true);
   }, 30_000);
+
+  it.each([
+    ["before its sound comes", "loading"],
+    ["as it starts", "playing"],
+  ])(
+    "does not count a call where noise cuts every line off %s",
+    async (_when, noise) => {
+      const call = await openCall({ noise });
+      call.room.says = PITCH;
+      const lines = () => call.root.querySelectorAll(".prospect-lines")[0].childNodes.length;
+      await call.until(() => lines() >= 3, "two replies to the noise");
+      await call.wait(1000);
+      await call.press("End Call");
+      await call.until(
+        () => /headphones|Call complete/.test(call.root.textContent),
+        "the last screen",
+      );
+      const state = await call.saved();
+      expect(state.voice.map((line) => line.status)).not.toContain("played");
+      expect(state.harnessIncompleteReasons).toContain("prospect_cut_off");
+      expect(call.root.textContent).toContain("headphones");
+    },
+    60_000,
+  );
 
   it("drops a cough, and does not send a silent turn", async () => {
     const call = await openCall();

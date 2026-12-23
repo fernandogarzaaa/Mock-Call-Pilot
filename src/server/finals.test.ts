@@ -394,6 +394,28 @@ describe("one completed final", () => {
 });
 
 describe("the recording receipt", () => {
+  it("does not score or count a call where the prospect kept being cut off", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app } = await harness({ scorer: { score } });
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await say(app, id, 1, BOOKING[0] as string);
+    const voice = [0, 1].map((turnIndex) => ({
+      turnIndex,
+      status: "interrupted",
+      chunks: 1,
+      playMs: turnIndex * 202,
+    }));
+    const form = endForm(2, { reason: "candidate_ended", voice: JSON.stringify(voice) });
+    expect((await end(app, id, form)).body).toMatchObject({
+      receipt: "incomplete",
+      incompleteReasons: ["prospect_cut_off"],
+    });
+    expect(score).not.toHaveBeenCalled();
+    expect((await start(app)).status).toBe(201);
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    expect(await page.text()).toContain("other sound kept cutting the prospect off");
+  });
+
   it("takes the spoken yes from the server transcript, never from the browser's claim", async () => {
     const { app } = await harness();
     const { id } = (await (await start(app)).json()) as { id: string };

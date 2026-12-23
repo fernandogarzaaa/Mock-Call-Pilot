@@ -1981,7 +1981,9 @@ async function sendRecording() {
     );
     state.warning =
       result.receipt === "incomplete" && !state.stopped && !state.redo && !state.checking
-        ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
+        ? result.incompleteReasons?.includes("prospect_cut_off")
+          ? "This call doesn't count as your final, because your microphone kept picking up other sound and cut the prospect off. Use headphones or a quieter room, then open the link and start again."
+          : "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
         : "";
     go({ type: "uploaded" });
     return;
