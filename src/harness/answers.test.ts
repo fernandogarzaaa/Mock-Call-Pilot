@@ -496,3 +496,42 @@ it("still moves the meeting when asked to", async () => {
   );
   expect(state.interview?.slot?.day).toMatch(/thursday/i);
 });
+
+describe("another time offered beside the agreed one", () => {
+  const set = { ...agreed, slot: { day: "Wednesday", time: "ten" }, inviteSent: true };
+
+  it.each([
+    ["Wednesday at ten works, but Thursday at two would work better.", "Thursday", "two"],
+    ["Wednesday at ten is fine, but I'd prefer Thursday at two.", "Thursday", "two"],
+    ["I know we said Wednesday at ten, but let's do Thursday at two.", "Thursday", "two"],
+    ["We said Wednesday at ten, but could you do Friday at three?", "Friday", "three"],
+    ["We have Wednesday at ten, but I only have Thursday at two now.", "Thursday", "two"],
+    ["Thursday at two would be better, I know we said Wednesday at ten.", "Thursday", "two"],
+    ["Wednesday at ten works, but Thursday would be easier.", "Thursday", "ten"],
+    ["Wednesday at ten works, though Friday at one suits me better.", "Friday", "one"],
+    ["Wednesday at ten works, but would Thursday at two be better for you?", "Thursday", "two"],
+    [
+      "Wednesday at ten works, but 2 in the afternoon would work better.",
+      "Wednesday",
+      "2 in the afternoon",
+    ],
+  ])("moves the meeting: %s", async (line, day, time) => {
+    const { state } = await hears(cafe, set, line);
+    expect(state.interview?.slot).toEqual({ day, time });
+  });
+
+  it.each([
+    "So that's Wednesday at ten. Have fun with the kids on Saturday!",
+    "Great, Wednesday at ten. I'll call you Tuesday at nine to remind you.",
+    "Wednesday at ten it is. We'll send a reminder on Tuesday at nine.",
+    "You're set for Wednesday at ten. My colleague calls on Monday at three.",
+    "So Wednesday at ten is better than Thursday at two, right?",
+    "I offered Thursday at two, and you picked Wednesday at ten.",
+    "Wednesday at ten. Enjoy the game on Friday!",
+    "Wednesday at ten still works, or Thursday at two if you prefer.",
+    "So Wednesday at ten. Better rest up on Saturday!",
+  ])("keeps the meeting: %s", async (line) => {
+    const { state } = await hears(cafe, set, line);
+    expect(state.interview?.slot).toEqual({ day: "Wednesday", time: "ten" });
+  });
+});

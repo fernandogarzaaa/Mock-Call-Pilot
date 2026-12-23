@@ -591,6 +591,12 @@ describe("ordinary ways a candidate talks", () => {
     "Let's not book anything, I can't meet.",
     "You don't need to book a meeting.",
     "No, I don't want the call.",
+    "You know I don't want to meet.",
+    "You don't want to meet.",
+    "You don't have to meet with us.",
+    "You know we can't meet.",
+    "You know I don't want the call.",
+    "You don't want this call.",
   ])("still hears a real refusal: %s", async (line) => {
     const { state, last } = await talk(town, seeded(town), [line]);
     expect(last).toMatch(/no meeting/i);
@@ -604,6 +610,12 @@ describe("ordinary ways a candidate talks", () => {
     "You never have to call three different people again.",
     "On a weekend there's no one to call.",
     "I know you were not expecting this call.",
+    "You don't want to call around all day.",
+    "You don't have to call anyone else.",
+    "You never have to meet with three different vendors.",
+    "You don't need to meet another repair guy.",
+    "You don't want a call center answering for you.",
+    "You know nobody likes to call around for quotes.",
   ])("does not hear a refusal in: %s", async (line) => {
     const { last } = await talk(town, seeded(town), [line]);
     expect(last).not.toMatch(/no meeting/i);
