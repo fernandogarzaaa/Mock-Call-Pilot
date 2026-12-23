@@ -10,7 +10,7 @@ import { buildApp } from "../src/server/app.ts";
 import { FsStorage } from "../src/storage/fs.ts";
 import { FakeTranscriber } from "../src/stt/fake.ts";
 import { FakeSynthesizer } from "../src/tts/fake.ts";
-import { SynthesizeError } from "../src/types/index.ts";
+import { SynthesizeError, TranscribeError } from "../src/types/index.ts";
 
 const CODE = "open-sesame";
 const CLIENT = {
@@ -114,6 +114,8 @@ async function openCall({
   trackLevel = 0.3,
   breakUploads = false,
   client = CLIENT,
+  hears = null,
+  practice = false,
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "mock-call-client-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -137,7 +139,9 @@ async function openCall({
       accessCode: CODE,
     },
     storage,
-    transcriber: new FakeTranscriber(),
+    transcriber: hears
+      ? { transcribe: async (audio) => hears(new TextDecoder().decode(audio)) }
+      : new FakeTranscriber(),
     synthesizer: {
       synthesize: async (text, voice) => {
         spoken.push(text);
@@ -342,9 +346,12 @@ async function openCall({
   await wait(200);
   room.level = 0.0005;
   await press("Continue");
-  await press("Make my final call");
-  await tick("final-tick");
-  await press("Start final call");
+  if (practice) await press("Start practice call");
+  else {
+    await press("Make my final call");
+    await tick("final-tick");
+    await press("Start final call");
+  }
   await until(() => room.playing === 1, "the opening line");
   await quiet();
   const saved = async () => {
@@ -590,4 +597,41 @@ describe("a final call in the browser client", () => {
     expect(call.root.textContent).toContain("Your microphone is back");
     await call.speak(PITCH, 2500);
   }, 30_000);
+});
+
+describe("when speech-to-text stops working", () => {
+  const until = (good) => (text) => {
+    if (good-- > 0) return text;
+    throw new TranscribeError("stt_error", "Vendor answered 429: slow");
+  };
+  const outage = async (call) => {
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.speak(ANSWER, 2500);
+    await call.quiet();
+    await call.speak(ANSWER, 2500);
+    expect(call.root.textContent).toContain("Something isn't working on our side");
+    await call.quiet();
+    await call.talk(ANSWER, 2500);
+  };
+
+  it("stops the final, saves it, and says it does not count", async () => {
+    const call = await openCall({ hears: until(1) });
+    await outage(call);
+    await call.until(() => call.root.textContent.includes("had to stop"), "the last screen");
+    const text = call.root.textContent;
+    expect(text).toContain("doesn't count as your final");
+    expect(text).not.toMatch(/429|vendor|Call complete|Paid Test|check your microphone/i);
+    const state = await call.saved();
+    expect(state.harnessComplete).toBe(false);
+    expect(state.harnessIncompleteReasons).toContain("transcription_failed");
+    expect((await call.storage.read(state.audio.key)).bytes.byteLength).toBe(600_000);
+  }, 60_000);
+
+  it("stops practice and says to come back later", async () => {
+    const call = await openCall({ hears: until(1), practice: true });
+    await outage(call);
+    await call.until(() => call.root.textContent.includes("Practice had to stop"), "the note");
+    expect(call.root.textContent).toContain("come back later");
+  }, 60_000);
 });

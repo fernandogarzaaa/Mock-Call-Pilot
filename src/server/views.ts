@@ -176,6 +176,7 @@ const INCOMPLETE_REASONS: Record<string, string> = {
   media_too_small: "The recording file is too small to hold a call.",
   media_corrupt_or_unsupported: "The recording file is damaged or in a format we don't take.",
   media_truncated: "The recording file is cut off.",
+  transcription_failed: "Speech-to-text stopped working, so the call could not go on.",
   duplicate_event: "The call log lists the same line twice.",
   nonpositive_interval: "The call log has a line with no length.",
 };
