@@ -148,6 +148,16 @@ pass) with at least 1.5 points between neighbouring personas. With
 stub and says so in the report. A stubbed pass proves the pipeline and transcript
 spread, never model judgement. The real run is the go-live gate.
 
+To check a mock call's scoring against grades people agreed on beforehand, keep the sample
+calls, `expected.json` and the clients' definitions outside this repository and run:
+
+```bash
+SCORING_CASES_DIR=/path/to/cases CLIENT_SCRIPTS_DIR=/path/to/definitions node scripts/scoring-check.ts
+```
+
+That lists the calls and estimates the cost, and sends nothing. Add `--live` to score them with
+Claude. It costs money, and it stops at `--max-cost` dollars (2 unless you say otherwise).
+
 ## Checks
 
 ```sh

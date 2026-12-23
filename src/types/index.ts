@@ -115,6 +115,7 @@ export interface InterviewProgress {
   confirmPending?: boolean;
   openBankIds?: string[];
   reaskedBankIds?: string[];
+  askedBankIds?: string[];
   currentBankId?: string;
   slot?: { day?: string; time?: string };
   awaitingSlot?: boolean;

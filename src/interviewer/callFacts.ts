@@ -46,7 +46,9 @@ export function callFacts(
   const { asked, agreed, time, invite } = outcome;
   const settled = time !== null;
   const confirmed = progress.confirmedTurnIndex !== undefined;
-  const answered = raised.filter((topic) => handled.includes(topic));
+  const open = raised.filter((topic) => !handled.includes(topic));
+  const onlyAsked = open.filter((topic) => progress.askedBankIds?.includes(topic));
+  const voiced = raised.filter((topic) => !onlyAsked.includes(topic));
   const required = objections.filter((objection) => objection.required);
   const lines = objections.flatMap((objection) => {
     const was = raised.includes(objection.topic);
@@ -55,6 +57,11 @@ export function callFacts(
     }
     if (!was) {
       return [`Concern "${objection.line}": the call never got to it. Do not count it.`];
+    }
+    if (onlyAsked.includes(objection.topic)) {
+      return [
+        `Optional concern "${objection.line}": came up only because the candidate asked about it. This record does not say whether they answered it, so read the transcript. Asking is not a fault.`,
+      ];
     }
     const again = progress.reaskedBankIds?.includes(objection.topic)
       ? ", and had to repeat it"
@@ -82,7 +89,7 @@ export function callFacts(
     stages: {
       opening: status(true, false),
       discovery: status(asked || agreed, false),
-      objections: status(raised.length > 0, answered.length === raised.length && raised.length > 0),
+      objections: status(voiced.length > 0, voiced.length > 0 && open.length === onlyAsked.length),
       ask: status(
         required.some((objection) => raised.includes(objection.topic)),
         asked,
