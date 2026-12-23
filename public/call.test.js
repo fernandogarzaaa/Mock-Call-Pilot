@@ -908,10 +908,32 @@ describe("a final call in the browser client", () => {
       expect(call.room.requests.some((url) => url.endsWith("/end"))).toBe(false);
       call.room.confirms = true;
       await call.press("End Call");
-      await call.until(() => call.room.requests.some((url) => url.endsWith("/end")), "the end");
+      await call.until(
+        () => call.root.textContent.includes("Your call was saved"),
+        "the last screen",
+      );
     },
     60_000,
   );
+
+  it("does not send an answer again by itself once the server turned it down", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.refuses = [503, "down"];
+    await call.talk(ANSWER, 2500);
+    await call.until(
+      () => call.root.textContent.includes("Connection lost"),
+      "the lost connection",
+    );
+    call.room.refuses = [429, "too_many_turns"];
+    await call.press("Done");
+    await call.until(() => call.root.textContent.includes("Too many turns at once"), "the refusal");
+    const turns = () => call.room.requests.filter((url) => url.endsWith("/turn")).length;
+    const before = turns();
+    await call.wait(40_000);
+    expect(turns() - before).toBe(0);
+  }, 60_000);
 
   it("sends the lost answer by itself once the line is back, and the call goes on", async () => {
     const call = await openCall();

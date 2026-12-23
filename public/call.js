@@ -1780,6 +1780,7 @@ async function submitPending() {
     state.lineLost = true;
     state.outage = status === 0 || status >= 500;
     if (state.outage) retryLater();
+    else state.retryAt = null;
     setStatus(next.message);
   }
 }
