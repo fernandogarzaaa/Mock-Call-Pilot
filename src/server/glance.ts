@@ -1,4 +1,5 @@
 import { callOutcome } from "../interviewer/callFacts.ts";
+import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, EndReason, SessionState } from "../types/index.ts";
 
 export type GlanceTone = "good" | "part" | "none";
@@ -120,4 +121,38 @@ export function callGlance(state: SessionState): CallGlance {
     unheard: taken.filter(wasLost).length,
     silent,
   };
+}
+
+const VOICE_FAULTS = new Set([
+  "line_not_heard",
+  "prospect_voice_missing",
+  "prospect_dual_track_missing",
+  "prospect_line_silent_in_recording",
+]);
+const SCORING_PATIENCE_MS = 10 * 60_000;
+
+export function unscoredReason(
+  state: SessionState,
+  card: ScoreCard | null,
+  nowMs: number,
+): string | null {
+  if (card?.status === "scored") return null;
+  const problem = card?.unavailableReason;
+  if (problem !== undefined) {
+    if (/ended too early/.test(problem)) return "Not scored: the call ended too early to grade";
+    if (/Insufficient evidence/.test(problem)) {
+      return "Not scored: the scorer found no usable quote from the candidate";
+    }
+    return "Not scored: the scorer failed. The call itself is fine";
+  }
+  if (!state.interview) return "Not scored: pilot calls have no scorecard";
+  if (state.duplicateFinal) return "Not scored: a finished call already has this name";
+  if (state.harnessComplete === false) {
+    return state.harnessIncompleteReasons?.some((reason) => VOICE_FAULTS.has(reason))
+      ? "Not scored: the prospect's voice failed, which is not the candidate's fault"
+      : "Not scored: the recording is not complete";
+  }
+  return nowMs - Date.parse(state.endedAt ?? state.startedAt) < SCORING_PATIENCE_MS
+    ? "Being scored now"
+    : "Not scored: the scorer never answered";
 }

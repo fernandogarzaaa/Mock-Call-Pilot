@@ -84,7 +84,7 @@ import {
   sameOrigin,
   startAdminSession,
 } from "./access.ts";
-import { type CallStatus, callGlance, callStatus } from "./glance.ts";
+import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
 import {
   asSession,
@@ -1360,6 +1360,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.html(
       await recordingPage(loaded.value, demo, card?.value ?? null, admin, {
         status,
+        unscored: unscoredReason(loaded.value, card?.value ?? null, nowMs()),
         sameNameId: admin && loaded.value.duplicateFinal ? await firstFinal(loaded.value) : null,
       }),
     );
@@ -1490,6 +1491,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         mode: state.interview ? (state.interview.mode ?? "interviewer") : "mock-call",
         overallScore: card?.overallScore ?? null,
         recommendation: card?.recommendation ?? null,
+        unscored: unscoredReason(state, card ?? null, nowMs()),
         decision: card?.humanOverride,
         status: await statusOf(state),
         attempt: state.attempt ?? 1,

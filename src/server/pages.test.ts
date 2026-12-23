@@ -3,13 +3,19 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadCalls, SYNTHETIC_CALLS } from "../harness/calls.fixture.ts";
+import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { FakeInterviewer } from "../interviewer/engine.ts";
-import type { ScoreCard } from "../interviewer/score.ts";
+import {
+  parseScoreCard,
+  type ScoreCard,
+  type Scorer,
+  unavailableScoreCard,
+} from "../interviewer/score.ts";
 import { FakePicker } from "../picker/fake.ts";
 import { fixtureScript } from "../script/fixture.ts";
 import { FsStorage } from "../storage/fs.ts";
 import { FakeSynthesizer } from "../tts/fake.ts";
-import { type SessionState, type Storage, TranscribeError } from "../types/index.ts";
+import { type CallTurn, type SessionState, type Storage, TranscribeError } from "../types/index.ts";
 import { buildApp } from "./app.ts";
 
 const MINUTE = 60_000;
@@ -23,6 +29,15 @@ const dirs: string[] = [];
 afterEach(async () => {
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
+
+const NOTHING_REACHED = {
+  opening: "missed",
+  discovery: "not_reached",
+  objections: "not_reached",
+  ask: "not_reached",
+  time: "not_reached",
+  confirmation: "not_reached",
+} as const;
 
 const card = (extra: Partial<ScoreCard> = {}): ScoreCard => ({
   status: "scored",
@@ -388,5 +403,78 @@ describe("finals that were left, or share a name", () => {
     const html = await h.page(`/r/${two.id}`);
     expect(html).toContain("not scored. Check whether it is the same person");
     expect(html).toContain(`href="/r/${one.id}"`);
+  });
+});
+
+describe("why a call has no score", () => {
+  const graded = (definition: InterviewDefinition, quote: string, turns: CallTurn[]) => {
+    const result = parseScoreCard(
+      definition,
+      turns,
+      {
+        competencies: definition.competencies.map(({ id }, i) => ({
+          competencyId: id,
+          level: "good",
+          evidence: i === 0 ? [quote] : [],
+          rationale: "r",
+        })),
+      },
+      { stages: NOTHING_REACHED, lines: [] },
+    );
+    if (!result) throw new Error("no card");
+    return result;
+  };
+
+  it("gives each cause its own words, in the list and on the page", async () => {
+    let next: Scorer["score"] = async () => card();
+    const h = await harness({ scorer: { score: (...given) => next(...given) } });
+    const lines = linesOf("cafe-full");
+    const cases: [string, Scorer["score"], string][] = [
+      [
+        "Scorer Down",
+        async (def, turns) => ({
+          ...unavailableScoreCard(def, turns, "Scoring failed (interviewer_timeout)."),
+          retryable: true,
+        }),
+        "Not scored: the scorer failed",
+      ],
+      [
+        "Early",
+        async (def, turns) => graded(def, turns[1]?.candidateText ?? "", turns),
+        "Not scored: the call ended too early to grade",
+      ],
+      [
+        "No Quote",
+        async (def, turns) => graded(def, "never said", turns),
+        "Not scored: the scorer found no usable quote",
+      ],
+    ];
+    for (const [name, score, words] of cases) {
+      next = score;
+      const call = await talk(h, name, lines);
+      await finish(h, call);
+      expect(await h.row(name)).toContain(words);
+      expect(await h.page(`/r/${call.id}`)).toContain(words);
+    }
+    const voiceless = await talk(h, "Voiceless", lines);
+    await finish(h, voiceless, (index) => (index === 3 ? { status: "failed" } : {}));
+    expect(await h.row("Voiceless")).toContain("voice failed, which is not");
+    const cut = await talk(h, "Cut", lines);
+    await finish(h, cut, (index) => (index === 11 ? { status: "interrupted" } : {}));
+    expect(await h.row("Cut")).toContain("Not scored: the recording is not complete");
+    const twin = await talk(h, "Twin", lines);
+    const second = await talk(h, "Twin", lines);
+    next = async () => card();
+    await finish(h, twin);
+    await finish(h, second);
+    expect(await h.page(`/r/${second.id}`)).toContain("a finished call already has this name");
+  });
+
+  it("says a call is being scored, and later that the scorer never answered", async () => {
+    const h = await harness({ scorer: { score: () => new Promise<ScoreCard>(() => undefined) } });
+    await finish(h, await talk(h, "Waiting", linesOf("cafe-full")));
+    expect(await h.row("Waiting")).toContain("Being scored now");
+    h.clock.now += 11 * MINUTE;
+    expect(await h.row("Waiting")).toContain("Not scored: the scorer never answered");
   });
 });

@@ -158,11 +158,9 @@ function unheardText({ unheard, answers }: CallGlance): string {
 export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
-    if (card.unavailableReason === undefined) return "";
-    return html`<section class="scorecard">
-<h2>Scorecard</h2>
-<p>Scoring unavailable. ${card.unavailableReason ?? ""}</p>
-</section>`;
+    return card.unavailableReason === undefined
+      ? ""
+      : html`<p class="field-hint">Detail: ${card.unavailableReason}</p>`;
   }
   const rows = card.competencies.map(
     (c) => html`<li>
@@ -296,6 +294,7 @@ ${nameAndNote("rt", "Reason")}
 export interface PageContext {
   status?: CallStatus;
   sameNameId?: string | null;
+  unscored?: string | null;
 }
 
 export async function recordingPage(
@@ -303,7 +302,7 @@ export async function recordingPage(
   demo: boolean,
   scoreCard: ScoreCard | null = null,
   admin = false,
-  { status = "finished", sameNameId = null }: PageContext = {},
+  { status = "finished", sameNameId = null, unscored = null }: PageContext = {},
 ): Promise<string> {
   const finished = status === "finished";
   const glance = callGlance(state);
@@ -328,6 +327,7 @@ ${trackCheckView(state)}
 ${incompleteView(state)}
 ${state.duplicateFinal ? html`<p class="voice voice-failed">A finished call already had this name, so this one was kept but not scored. Check whether it is the same person.${sameNameId ? html` <a href="/r/${sameNameId}">Open the other call</a>` : ""}</p>` : ""}
 ${overrideView(scoreCard, admin)}
+${finished && unscored !== null ? html`<h2>Scorecard</h2><p>${unscored}.</p>` : ""}
 ${scoreCardView(scoreCard)}
 ${admin ? reviewerTools(state, scoreCard, finished) : ""}
 <ol class="turns">${turns}</ol>
@@ -356,6 +356,7 @@ export interface SessionSummary {
   mode: string;
   overallScore: number | null;
   recommendation: string | null;
+  unscored: string | null;
   decision?: HumanOverride;
   status: CallStatus;
   attempt: number;
@@ -440,8 +441,12 @@ function decisionChip(recommendation: string) {
   return html`<span class="score ${toneOf(recommendation)}">${recommendationText(recommendation)}</span>`;
 }
 
-function result({ decision, overallScore, recommendation }: SessionSummary) {
-  if (decision === undefined) return scoreChip(overallScore, recommendation);
+function result({ decision, overallScore, recommendation, unscored }: SessionSummary) {
+  if (decision === undefined) {
+    return overallScore === null && unscored
+      ? html`<span class="cell-muted">${unscored}</span>`
+      : scoreChip(overallScore, recommendation);
+  }
   return html`${decisionChip(decision.recommendation)}
 <span class="cell-sub">decided by ${decision.by}</span>
 ${overallScore === null ? "" : html`<span class="cell-sub">machine: ${machineText(overallScore, recommendation)}</span>`}`;
