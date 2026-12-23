@@ -54,6 +54,27 @@ describe("generating a mock call", () => {
     expect(openQuestions[0]).toBe("What e-mail should the invite go to?");
   });
 
+  it("replaces a spoken line that names a time the brief never gave", async () => {
+    const answer = gutterAnswer();
+    answer.harness.close.final = "See you at 4 PM, {day}.";
+    answer.harness.close.pick = "{when} Pacific is fine.";
+    const { definition, openQuestions } = await generateDefinition(answering(answer), GUTTER_BRIEF);
+    expect(definition.harness?.close?.final).not.toContain("4 PM");
+    expect(definition.harness?.close?.pick).not.toContain("Pacific");
+    expect(openQuestions.join("\n")).toContain("See you at 4 PM");
+  });
+
+  it("puts a line that still does its job where an invented time was", async () => {
+    const answer = gutterAnswer();
+    answer.harness.close.final = "See you at 4 PM, {day}.";
+    answer.harness.close.pick = "4 PM is good.";
+    answer.harness.close.invite.confirm = "Got it, 4 PM.";
+    const { definition } = await generateDefinition(answering(answer), GUTTER_BRIEF);
+    expect(definition.harness?.close?.final).toContain("{day}");
+    expect(definition.harness?.close?.pick).toContain("{when}");
+    expect(definition.harness?.close?.invite.confirm).toBe("Yep, I got the invite.");
+  });
+
   it("asks once more with the problems listed, and keeps the repaired answer", async () => {
     const wordy = { ...gutterAnswer(), opening: "Welcome to this practice call. ".repeat(8) };
     const generator = answering(wordy, gutterAnswer());

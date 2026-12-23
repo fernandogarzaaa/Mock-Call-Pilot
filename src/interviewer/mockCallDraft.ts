@@ -2,6 +2,7 @@ import { figuresIn } from "../harness/invented.ts";
 import { matcher, says } from "../harness/match.ts";
 import { lintDefinition } from "../harness/router.ts";
 import { ConfigError } from "../types/index.ts";
+import { briefGivesTime, briefGivesZone, namesOtherTime } from "./briefTimes.ts";
 import { type InterviewDefinition, parseDefinition } from "./definition.ts";
 import type { IngestInput } from "./generate.ts";
 
@@ -14,6 +15,7 @@ export interface MockCallDraft {
 
 const MAX_WORDS = 35;
 const MAX_KEYWORD = 60;
+const ASK_TIME = "When were you thinking?";
 
 export function mockCallSystemPrompt(): string {
   return [
@@ -109,11 +111,28 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     if (!kept) leftOut.push(line);
     return kept;
   };
+  const timed = (line: string): boolean => {
+    const zones = ["eastern", "central", "mountain", "pacific"].filter((zone) =>
+      new RegExp(`\\b${zone}(?:\\s+time)?\\b`, "i").test(line),
+    );
+    const kept =
+      !namesOtherTime(line, input.material) &&
+      zones.every((zone) => briefGivesZone(zone, input.material));
+    if (!kept) leftOut.push(line);
+    return kept;
+  };
+  // A required spoken line with a time the brief never gave is replaced, never kept.
+  const safe = (line: string, fallback: string): string => (timed(line) ? line : fallback);
   const pickup = fields(raw.pickup);
   const figures = fields(raw.figures);
   const close = fields(raw.close);
   const invite = fields(close.invite);
-  const materials = texts(fields(raw.materials).lines);
+  const zone = text(close.zone);
+  const zoneGiven = zone === "" || briefGivesZone(zone, input.material);
+  if (!zoneGiven) leftOut.push(`${zone} time`);
+  const askTimes = texts(close.askTimes);
+  const askable = askTimes.filter(timed);
+  const materials = texts(fields(raw.materials).lines).filter(timed);
   const doubts = texts(figures.lines);
   const approved = texts(figures.approved);
   const script = filled({
@@ -126,17 +145,17 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
       text(pickup.casual) && text(pickup.formal)
         ? { casual: text(pickup.casual), formal: text(pickup.formal) }
         : undefined,
-    intro: text(raw.intro),
+    intro: safe(text(raw.intro), ""),
     objections: list(raw.objections)
       .map(fields)
       .map((given) => {
-        const line = text(given.line);
+        const line = safe(text(given.line), "I am not sure about that.");
         const own = [line, ...texts(given.again)].join(" ");
         return filled({
           topic: slug(given.topic),
           label: text(given.label),
           line,
-          again: texts(given.again),
+          again: texts(given.again).filter(timed),
           keywords: words(given.keywords),
           need: given.need,
           after: given.after,
@@ -147,40 +166,47 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
       }),
     facts: list(raw.facts)
       .map(fields)
-      .filter((given) => stated(text(given.line)))
+      .filter((given) => stated(text(given.line)) && timed(text(given.line)))
       .map((given) =>
         filled({
           id: slug(given.id),
           keywords: words(given.keywords),
           line: text(given.line),
-          again: texts(given.again).filter((line) => !unsupported(line, input.material)),
+          again: texts(given.again).filter(
+            (line) => !unsupported(line, input.material) && timed(line),
+          ),
         }),
       ),
-    persona: texts(raw.persona).filter(stated),
-    offProduct: texts(raw.offProduct),
-    backToTopic: texts(raw.backToTopic),
+    persona: texts(raw.persona).filter(stated).filter(timed),
+    offProduct: texts(raw.offProduct).filter(timed),
+    backToTopic: texts(raw.backToTopic).filter(timed),
     materials: materials.length > 0 ? { lines: materials } : undefined,
     figures: doubts.length > 0 ? { approved: approved.filter(stated), lines: doubts } : undefined,
-    silence: texts(raw.silence),
-    noQuestions: text(raw.noQuestions),
+    silence: texts(raw.silence).filter(timed),
+    noQuestions: safe(text(raw.noQuestions), ""),
     close: {
-      agree: text(close.agree),
-      askTimes: texts(close.askTimes),
+      agree: safe(text(close.agree), "Okay, that works."),
+      askTimes: askable.length > 0 || askTimes.length === 0 ? askable : [ASK_TIME],
       ...filled({
         times: list(close.times)
           .map(fields)
-          .map(({ day, time }) => ({ day: text(day), time: text(time) })),
-        zone: text(close.zone),
+          .map(({ day, time }) => ({ day: text(day), time: text(time) }))
+          .filter(({ day, time }) => {
+            const kept = briefGivesTime(day, time, input.material);
+            if (!kept) leftOut.push(`${day} at ${time}`);
+            return kept;
+          }),
+        zone: zoneGiven ? zone : "",
       }),
-      pick: text(close.pick),
-      otherTime: texts(close.otherTime),
+      pick: safe(text(close.pick), "{when} works."),
+      otherTime: texts(close.otherTime).filter(timed),
       invite: {
-        confirm: text(invite.confirm),
+        confirm: safe(text(invite.confirm), "Yep, I got the invite."),
         needsAsk: invite.needsAsk === true,
-        noted: text(invite.noted),
+        noted: safe(text(invite.noted), "Got it, thanks."),
       },
-      final: text(close.final),
-      goodbye: text(close.goodbye),
+      final: safe(text(close.final), "Confirmed, thank you. Talk to you {day}."),
+      goodbye: safe(text(close.goodbye), "Thanks, goodbye."),
     },
   });
   return { ...script, onTopicWords: words(raw.onTopicWords), offTopicWords: [] };
@@ -234,7 +260,9 @@ export function draftMockCall(input: IngestInput, answer: unknown): MockCallDraf
   const leftOut: string[] = [];
   const script = scriptFrom(fields(raw.harness), input, leftOut);
   const body = definitionFrom(raw, script, input);
-  const doubtful = spokenLines(script).filter((line) => unsupported(line, input.material));
+  const doubtful = spokenLines(script).filter(
+    (line) => unsupported(line, input.material) || namesOtherTime(line, input.material),
+  );
   const openQuestions = [
     ...texts(raw.openQuestions),
     ...leftOut.map(
@@ -242,7 +270,7 @@ export function draftMockCall(input: IngestInput, answer: unknown): MockCallDraf
     ),
     ...doubtful.map(
       (line) =>
-        `The prospect says "${line}" Is that right? The brief does not give that figure or address.`,
+        `The prospect says "${line}" Is that right? The brief does not give that figure, time or address.`,
     ),
   ];
   try {
