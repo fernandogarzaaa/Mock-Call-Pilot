@@ -979,7 +979,12 @@ async function startCall() {
     response = await fetch("/api/sessions", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, name: state.name.trim(), definitionId: cfg.definitionId }),
+      body: JSON.stringify({
+        code,
+        name: state.name.trim(),
+        definitionId: cfg.definitionId,
+        voice: state.voiceChoice,
+      }),
     });
   } catch {
     state.error = "Could not reach the server. Try again.";
@@ -1045,7 +1050,7 @@ async function startPractice() {
     const response = await fetch("/api/practice", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code, definitionId: cfg.definitionId }),
+      body: JSON.stringify({ code, definitionId: cfg.definitionId, voice: state.voiceChoice }),
     });
     body = await response.json().catch(() => null);
     if (!response.ok) state.error = sessionErrorText(response.status, body?.error);
@@ -1127,12 +1132,11 @@ function speakLine(text, token, turnIndex) {
   if (!text) return Promise.resolve(null);
   const gen = state.callGen;
   const seq = ++speechSeq;
-  const chunks = splitSpeechText(text, undefined, Boolean(cfg.voiceHarness));
   const startedAt = performance.now();
   const outcome = {
     turnIndex: turnIndex ?? state.turnIndex,
     status: "failed",
-    chunks: chunks.length,
+    chunks: splitSpeechText(text, undefined, Boolean(cfg.voiceHarness)).length,
   };
   state.endpointer?.reset();
   setSpeaking(true);
@@ -1161,6 +1165,7 @@ function speakLine(text, token, turnIndex) {
     form.append("chunk", String(index));
     if (state.screen === "call" && state.id) form.append("session", state.id);
     if (cfg.voiceHarness) form.append("lead", "1");
+    if (cfg.definitionId) form.append("definition", cfg.definitionId);
     let response;
     for (let attempt = 0; !response; attempt++) {
       try {
@@ -1183,6 +1188,7 @@ function speakLine(text, token, turnIndex) {
     }
     const blob = await response.blob().catch(() => null);
     if (!blob || blob.size === 0) throw new Error("empty_audio");
+    outcome.chunks = Number(response.headers.get("x-speech-chunks")) || outcome.chunks;
     return blob;
   };
 
@@ -1226,7 +1232,7 @@ function speakLine(text, token, turnIndex) {
       let nextFetch = fetchChunk(0);
       // Avoid an unhandled rejection if playback of an earlier chunk fails first.
       nextFetch.catch(() => {});
-      for (let index = 0; index < chunks.length; index++) {
+      for (let index = 0; index < outcome.chunks; index++) {
         const blob = await Promise.race([nextFetch, interruptWake.then(() => null)]);
         if (interrupted || blob === null) {
           interrupted = true;
@@ -1234,7 +1240,7 @@ function speakLine(text, token, turnIndex) {
         }
         if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
         if (index === 0) outcome.fetchMs = Math.round(performance.now() - startedAt);
-        if (index + 1 < chunks.length) {
+        if (index + 1 < outcome.chunks) {
           nextFetch = fetchChunk(index + 1);
           nextFetch.catch(() => {});
         }
@@ -1440,6 +1446,7 @@ function turnForm(turn) {
   form.append("mime", type);
   form.append("turnIndex", String(turn.index));
   form.append("clientMs", String(turn.clientMs));
+  form.append("voice", state.voiceChoice);
   return form;
 }
 
@@ -1479,6 +1486,7 @@ async function submitPractice() {
   form.append("mime", type);
   form.append("clientMs", String(turn.clientMs));
   form.append("code", code);
+  form.append("voice", state.voiceChoice);
   form.append("state", JSON.stringify(state.practiceState));
 
   const sentAt = performance.now();

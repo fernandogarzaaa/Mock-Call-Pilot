@@ -41,7 +41,8 @@ import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
 import { DefinitionRegistry, DefinitionStore } from "../interviewer/store.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
-import { splitSpeechText } from "../tts/chunk.ts";
+import { speechChunks, splitSpeechText } from "../tts/chunk.ts";
+import { callLines, warmVoice } from "../tts/warm.ts";
 import type {
   BuildStamp,
   CallTurn,
@@ -55,6 +56,7 @@ import type {
   Transcriber,
   Transcript,
   TurnInput,
+  VoiceChoice,
   VoiceOutcome,
 } from "../types/index.ts";
 import {
@@ -196,6 +198,10 @@ function recordingUrl(c: Context, id: string): string {
 /** The MIME type without parameters, so "audio/webm;codecs=opus" becomes "audio/webm". */
 function baseMime(mime: string): string {
   return (mime.split(";")[0] ?? "").trim().toLowerCase();
+}
+
+function voiceOf(value: unknown): VoiceChoice | null {
+  return value === "male" || value === "female" ? value : null;
 }
 
 function nonNegativeNumber(value: unknown): number | null {
@@ -426,6 +432,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       ? (state.interview.harnessEnabled ??
         harnessEnabled(deps.voiceHarnessDefinitions, state.interview.definitionId))
       : (state.harness ?? harnessEnabled(deps.voiceHarnessDefinitions, undefined));
+  const harnessChunks = (text: string, def: InterviewDefinition | null | undefined): string[] =>
+    speechChunks(text, def ? definitionLines(def) : []);
+  const startSpeaking = (
+    text: string,
+    def: InterviewDefinition | null | undefined,
+    given: unknown,
+  ): void => {
+    const voice = voiceOf(given);
+    const [first] = harnessChunks(text, def);
+    if (voice && first) synthesizer.synthesize(first, voice).catch(() => undefined);
+  };
+  const warmCall = (def: InterviewDefinition, given: unknown): void => {
+    const voice = voiceOf(given);
+    if (voice && harnessEnabled(deps.voiceHarnessDefinitions, def.id)) {
+      void warmVoice(synthesizer, callLines(def), [voice]);
+    }
+  };
   const signPractice = (state: unknown) =>
     ({
       ...(state as Record<string, unknown>),
@@ -624,6 +647,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (harnessFor(state)) Object.assign(state, await stampStart(def.id, name, id));
       await storage.putJson(stateKey(id), state, "0");
       await definitions.pin(id, def);
+      warmCall(def, fields.voice);
       return c.json(
         {
           id,
@@ -668,7 +692,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const given =
       typeof body === "object" && body !== null
-        ? (body as { code?: unknown; definitionId?: unknown })
+        ? (body as { code?: unknown; definitionId?: unknown; voice?: unknown })
         : {};
     if (given.definitionId !== undefined) {
       const resolved =
@@ -685,6 +709,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           harnessEnabled(deps.voiceHarnessDefinitions, def.id),
         ),
       );
+      warmCall(def, given.voice);
       return c.json(
         {
           state: signPractice(state),
@@ -765,6 +790,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           at,
           harnessFor(state),
         );
+    if (harnessFor(state)) startSpeaking(step.displayText, resolved?.definition, form.voice);
     const result: TurnResult & { state: ReturnType<typeof toPractice> } = {
       text: step.displayText,
       ended: step.ended,
@@ -810,12 +836,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const tokenOk =
       isScriptText(config, text, known) || speechTokenMatches(speechSecret, text, form.token);
     if (!tokenOk) return c.json({ error: "bad_text" }, 422);
-    const voice = form.voice === undefined ? "male" : form.voice;
-    if (voice !== "male" && voice !== "female") return c.json({ error: "bad_voice" }, 422);
+    const voice = form.voice === undefined ? "male" : voiceOf(form.voice);
+    if (!voice) return c.json({ error: "bad_voice" }, 422);
     // Long lines are spoken in chunks under the vendor cap. The page sends the full
     // authorized text plus a chunk index; the server splits and synthesizes that
     // chunk, so authorization always covers the whole line and nothing is truncated.
-    const chunks = splitSpeechText(text, undefined, form.lead === "1");
+    const named = typeof form.definition === "string" ? form.definition : null;
+    const own = named === null ? null : (pinned ?? known.get(named));
+    const chunks = form.lead === "1" ? harnessChunks(text, own) : splitSpeechText(text);
     const chunkIndex = form.chunk === undefined ? 0 : turnIndexOf(form.chunk);
     if (chunkIndex === null || chunkIndex >= chunks.length) {
       return c.json({ error: "bad_chunk" }, 422);
@@ -889,6 +917,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             harnessFor(state),
           );
 
+    if (harnessFor(state)) startSpeaking(step.displayText, def, form.voice);
     try {
       await storage.putJson(stateKey(id), step.state, generation);
     } catch (error) {

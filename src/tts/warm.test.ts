@@ -1,14 +1,13 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { parseDefinition } from "../interviewer/definition.ts";
+import { definitionLines, parseDefinition } from "../interviewer/definition.ts";
 import { fixtureScript } from "../script/fixture.ts";
 import { CachedSynthesizer } from "./cache.ts";
-import { splitSpeechText } from "./chunk.ts";
-import { warmLines, warmVoice } from "./warm.ts";
+import { speechChunks } from "./chunk.ts";
+import { callLines, warmLines, warmVoice } from "./warm.ts";
 
-const raw = JSON.parse(
-  readFileSync(new URL("../../config/definitions/demo-va.json", import.meta.url), "utf8"),
-);
+const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
+const raw = read("../../config/definitions/demo-va.json");
 const client = parseDefinition("acme-va", {
   ...raw,
   demo: false,
@@ -19,8 +18,9 @@ describe("warming the voice cache", () => {
   it("prepares openings and goodbyes in the same pieces the call will ask for", () => {
     const lines = warmLines(fixtureScript, [client], "pilot,acme-va");
     const opening = `${client.opening} ${client.questions[0]?.text}`;
-    expect(lines).toEqual(expect.arrayContaining(splitSpeechText(opening, undefined, true)));
-    expect(lines).toEqual(expect.arrayContaining(splitSpeechText(client.closing, undefined, true)));
+    const scripted = definitionLines(client);
+    expect(lines).toEqual(expect.arrayContaining(speechChunks(opening, scripted)));
+    expect(lines).toEqual(expect.arrayContaining(speechChunks(client.closing, scripted)));
     expect(lines).toContain("FIXTURE d4.seeinvite");
     expect(lines).toContain("FIXTURE fallback");
     expect(new Set(lines).size).toBe(lines.length);
@@ -40,6 +40,34 @@ describe("warming the voice cache", () => {
     await Promise.all(both);
     await cached.synthesize("Hello?");
     expect(synthesize).toHaveBeenCalledTimes(1);
+  });
+
+  it("picks a call's likely lines, each one spoken whole, without the ones that need a day", () => {
+    const cafe = parseDefinition("cafe", read("../harness/fixtures/test-cafe-sdr.json"));
+    const lines = callLines(cafe);
+    expect(lines.slice(0, 5)).toEqual([
+      "Uh-huh, and you are?",
+      "You've got the counter. Who wants to know?",
+      "The rush just ended, so you caught a lull. Go ahead.",
+      "We wash everything here, in the back.",
+      "We're moving to a bigger place in March.",
+    ]);
+    expect(lines).toContain("Go on then, come and measure.");
+    expect(lines).toContain("Hello? It went quiet.");
+    expect(lines).not.toContain("There's no spare corner back there for bins.");
+    expect(lines.some((line) => line.includes("{"))).toBe(false);
+    const silence = Array.from({ length: 40 }, (_, i) => `Are you still there, number ${i}?`);
+    const wordy = { ...cafe, harness: { ...cafe.harness, silence } } as typeof cafe;
+    expect(callLines(wordy)).toHaveLength(20);
+  });
+
+  it("warms only the voice that was chosen", async () => {
+    const synthesize = vi.fn(async () => ({ audio: new Uint8Array([1]), mime: "audio/mpeg" }));
+    expect(await warmVoice({ synthesize }, ["a", "b"], ["female"])).toBe(2);
+    expect(synthesize.mock.calls).toEqual([
+      ["a", "female"],
+      ["b", "female"],
+    ]);
   });
 
   it("stops asking a provider that keeps refusing", async () => {

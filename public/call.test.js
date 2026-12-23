@@ -145,7 +145,7 @@ async function openCall({
     synthesizer: {
       synthesize: async (text, voice) => {
         spoken.push(text);
-        if (speechFails?.(text)) throw speechFails(text);
+        if (speechFails?.(text, room)) throw speechFails(text, room);
         return fakeVoice.synthesize(text, voice);
       },
     },
@@ -165,6 +165,8 @@ async function openCall({
     lineMs: 1500,
     mics: 0,
     wired: [],
+    voiceFailures: 0,
+    sent: [],
   };
   const page = await (await app.request(`/call?code=${CODE}&definition=${CLIENT.id}`)).text();
   const root = new El("main");
@@ -274,6 +276,7 @@ async function openCall({
   vi.stubGlobal("Audio", Player);
   vi.stubGlobal("fetch", async (url, init) => {
     room.requests.push(url);
+    room.sent.push([url, init?.body]);
     if (room.hang && url.endsWith("/turn")) {
       return new Promise((_, reject) => {
         init.signal.addEventListener("abort", () => reject(new Error("aborted")));
@@ -282,7 +285,9 @@ async function openCall({
     if (breakUploads && url.startsWith("/api/uploads/")) throw new TypeError("network");
     room.inFlight++;
     try {
-      return await app.request(url, init);
+      const response = await app.request(url, init);
+      if (url === "/api/speech" && response.status === 502) room.voiceFailures++;
+      return response;
     } finally {
       room.inFlight--;
     }
@@ -449,6 +454,16 @@ describe("a final call in the browser client", () => {
     expect(state.harnessComplete).toBe(true);
   }, 30_000);
 
+  it("names the chosen voice with each turn and the client with each line, so sound is ready early", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    const bodies = (end) =>
+      call.room.sent.filter(([url]) => url.endsWith(end)).map(([, body]) => body);
+    expect(JSON.parse(bodies("/api/sessions")[0]).voice).toBe("male");
+    expect(bodies("/turn").map((form) => form.get("voice"))).toEqual(["male"]);
+    expect(bodies("/api/speech").every((form) => form.get("definition") === CLIENT.id)).toBe(true);
+  }, 30_000);
+
   it("drops a cough, and does not send a silent turn", async () => {
     const call = await openCall();
     await call.speak(PITCH, 2500);
@@ -588,10 +603,9 @@ describe("a final call in the browser client", () => {
   );
 
   it("asks for a line's sound again when the voice provider fails once", async () => {
-    let failures = 0;
     const call = await openCall({
-      speechFails: (text) =>
-        !text.startsWith("Hello") && failures++ === 0
+      speechFails: (text, room) =>
+        !text.startsWith("Hello") && room.voiceFailures === 0
           ? new SynthesizeError("tts_error", "Deepgram answered 503: busy")
           : null,
     });
@@ -599,7 +613,7 @@ describe("a final call in the browser client", () => {
     await call.quiet();
     await call.press("End Call");
     await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
-    expect(failures).toBeGreaterThan(1);
+    expect(call.room.voiceFailures).toBe(1);
     expect((await call.saved()).voice.every((line) => line.status === "played")).toBe(true);
   }, 30_000);
 

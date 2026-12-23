@@ -93,3 +93,32 @@ export function splitSpeechText(
   }
   return chunks;
 }
+
+const MIN_SCRIPTED_WORDS = 3;
+
+export function speechChunks(text: string, scripted: Iterable<string>): string[] {
+  const known = new Set<string>();
+  for (const line of scripted) {
+    const clean = line.trim().replace(/\s+/g, " ");
+    if (clean.length > MAX_SPEECH_CHUNK_CHARS) continue;
+    if (clean.split(" ").length >= MIN_SCRIPTED_WORDS) known.add(clean);
+  }
+  const sentences = sentencesOf(text);
+  const parts: { text: string; scripted: boolean }[] = [];
+  for (let at = 0; at < sentences.length; ) {
+    let end = sentences.length;
+    while (end > at && !known.has(sentences.slice(at, end).join(" "))) end--;
+    const found = end > at;
+    if (!found) end = at + 1;
+    const piece = sentences.slice(at, end).join(" ");
+    const last = parts[parts.length - 1];
+    if (last && !found && !last.scripted) last.text += ` ${piece}`;
+    else if (last && !(last.scripted && found) && last.text.length < LEAD_MIN_CHARS) {
+      parts[parts.length - 1] = { text: `${last.text} ${piece}`, scripted: false };
+    } else parts.push({ text: piece, scripted: found });
+    at = end;
+  }
+  return parts.flatMap((part, i) =>
+    splitSpeechText(part.text, MAX_SPEECH_CHUNK_CHARS, i === 0 && !part.scripted),
+  );
+}
