@@ -17,6 +17,7 @@ import { FsStorage } from "../storage/fs.ts";
 import { FakeSynthesizer } from "../tts/fake.ts";
 import { type CallTurn, type SessionState, type Storage, TranscribeError } from "../types/index.ts";
 import { buildApp } from "./app.ts";
+import { recordingPage } from "./views.ts";
 
 const MINUTE = 60_000;
 const START = Date.parse("2026-12-23T10:00:00Z");
@@ -476,5 +477,106 @@ describe("why a call has no score", () => {
     expect(await h.row("Waiting")).toContain("Being scored now");
     h.clock.now += 11 * MINUTE;
     expect(await h.row("Waiting")).toContain("Not scored: the scorer never answered");
+  });
+});
+
+describe("jumping to the moment", () => {
+  it("gives every quote and turn its stored start time, readable without a script", async () => {
+    const quote = "Any preference?";
+    const h = await harness({
+      scorer: {
+        score: async () =>
+          card({
+            competencies: [
+              {
+                competencyId: "concerns",
+                label: "Concerns",
+                level: "good",
+                score: 8,
+                evidence: [quote],
+                rationale: "r",
+              },
+            ],
+          }),
+      },
+    });
+    const call = await talk(h, "Booker", linesOf("cafe-full"));
+    await finish(h, call);
+    const html = await h.page(`/r/${call.id}`);
+    expect(html).toContain(
+      `<blockquote>${quote} <span class="seek" data-ms="80000">Heard at 1:20</span>`,
+    );
+    expect(html).toMatch(/Bye now\. <span class="seek" data-ms="110000">1:50</);
+    expect(html).toMatch(/Cheerio\. <span class="seek" data-ms="115000">1:55</);
+  });
+
+  const player = async (duration: number) => {
+    const html = await recordingPage(
+      { id: "x", name: "n", stage: "d1_attention", usedObjections: [], turns: [], startedAt: "" },
+      false,
+    );
+    const script = /<script>(.*?)<\/script>/s.exec(html)?.[1] ?? "";
+    const listeners = new Map<string, () => void>();
+    const audio = {
+      duration,
+      readyState: duration > 0 ? 1 : 0,
+      at: [] as number[],
+      playing: false,
+      set currentTime(seconds: number) {
+        this.at.push(seconds);
+      },
+      addEventListener: (name: string, run: () => void) => listeners.set(name, run),
+      removeEventListener: (name: string) => listeners.delete(name),
+      play: async () => {
+        audio.playing = true;
+      },
+      pause: () => {
+        audio.playing = false;
+      },
+    };
+    let click = () => undefined as unknown;
+    const button = {
+      setAttribute: vi.fn(),
+      addEventListener: (_name: string, run: () => unknown) => {
+        click = run;
+      },
+    };
+    const mark = { textContent: "1:05", dataset: { ms: "65000" }, replaceWith: vi.fn() };
+    new Function("document", script)({
+      querySelector: () => audio,
+      querySelectorAll: () => [mark],
+      createElement: () => button,
+    });
+    expect(mark.replaceWith).toHaveBeenCalledWith(button);
+    return { audio, click: () => click(), fire: (name: string) => listeners.get(name)?.() };
+  };
+
+  it("turns a time into a button that plays from there", async () => {
+    const { audio, click } = await player(120);
+    await click();
+    expect(audio.at).toEqual([65]);
+    expect(audio.playing).toBe(true);
+  });
+
+  it("finds the length first when the browser's recording does not carry one", async () => {
+    const { audio, click, fire } = await player(Number.POSITIVE_INFINITY);
+    const done = click();
+    expect(audio.at).toEqual([1e101]);
+    expect(audio.playing).toBe(false);
+    audio.duration = 120;
+    fire("durationchange");
+    await done;
+    expect(audio.at).toEqual([1e101, 65]);
+    expect(audio.playing).toBe(true);
+  });
+
+  it("waits for the file when it has not loaded yet", async () => {
+    const { audio, click, fire } = await player(Number.NaN);
+    const done = click();
+    expect(audio.at).toEqual([]);
+    audio.duration = 120;
+    fire("loadedmetadata");
+    await done;
+    expect(audio.at).toEqual([65]);
   });
 });

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
-import type { HumanOverride, ScoreCard } from "../interviewer/score.ts";
-import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
+import type { CompetencyScore, HumanOverride, ScoreCard } from "../interviewer/score.ts";
+import type { CallTurn, SessionState, TurnManifestEntry, VoiceOutcome } from "../types/index.ts";
 import {
   type CallGlance,
   type CallStatus,
@@ -44,6 +44,48 @@ audio.addEventListener("error", () => {
   audio.dataset.retried = "1";
   audio.src = audio.getAttribute("src").split("?")[0] + "?t=" + Date.now();
 });
+let latest = 0;
+const lengthKnown = () => Number.isFinite(audio.duration);
+const findLength = () =>
+  new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      audio.removeEventListener("durationchange", check);
+      audio.removeEventListener("loadedmetadata", probe);
+      resolve();
+    };
+    const check = () => {
+      if (lengthKnown()) done();
+    };
+    const probe = () => {
+      if (lengthKnown()) done();
+      else audio.currentTime = 1e101;
+    };
+    const timer = setTimeout(done, 8000);
+    audio.addEventListener("durationchange", check);
+    if (audio.readyState > 0) probe();
+    else audio.addEventListener("loadedmetadata", probe);
+  });
+const playFrom = async (seconds) => {
+  const mine = ++latest;
+  audio.play().catch(() => undefined);
+  if (!lengthKnown()) {
+    audio.pause();
+    await findLength();
+  }
+  if (mine !== latest) return;
+  audio.currentTime = seconds;
+  audio.play().catch(() => undefined);
+};
+for (const mark of document.querySelectorAll(".seek")) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "seek";
+  button.textContent = mark.textContent;
+  button.setAttribute("aria-label", "Play: " + mark.textContent);
+  button.addEventListener("click", () => playFrom(Number(mark.dataset.ms) / 1000));
+  mark.replaceWith(button);
+}
 `;
 
 const INGEST_SCRIPT = `
@@ -124,14 +166,21 @@ function voiceBadge(outcome: VoiceOutcome | undefined) {
   return parts.length === 0 ? "" : html`<p class="voice voice-played">${parts.join(", ")}.</p>`;
 }
 
-function turnView(turn: CallTurn, voice: VoiceOutcome | undefined) {
+type StartOf = (turnIndex: number, speaker: TurnManifestEntry["speaker"]) => number | undefined;
+
+function seekMark(ms: number | undefined, lead = "") {
+  if (ms === undefined) return "";
+  return html` <span class="seek" data-ms="${String(ms)}">${lead}${clock(ms)}</span>`;
+}
+
+function turnView(turn: CallTurn, voice: VoiceOutcome | undefined, startOf: StartOf) {
   let candidate = turn.candidateText;
   const greeting = turn.index === 0 && candidate === "" && turn.fallbackCause === undefined;
   if (candidate === "" && isSilent(turn)) candidate = "[said nothing]";
   if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
   return html`<li class="turn" data-index="${String(turn.index)}"${causeAttr(turn.fallbackCause)}>
-${greeting ? "" : html`<p class="candidate"><strong>Candidate:</strong> ${candidate}</p>`}
-<p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}</p>
+${greeting ? "" : html`<p class="candidate"><strong>Candidate:</strong> ${candidate}${seekMark(startOf(turn.index, "candidate"))}</p>`}
+<p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}${seekMark(startOf(turn.index, "prospect"))}</p>
 ${voiceBadge(voice)}
 ${replyBox(turn.prospect.callerReply)}
 </li>`;
@@ -155,6 +204,12 @@ function unheardText({ unheard, answers }: CallGlance): string {
   return `We did not hear ${unheard} of ${answers} ${answers === 1 ? "answer" : "answers"}`;
 }
 
+function quotes({ evidence, evidenceTimestampsMs: times = [] }: CompetencyScore) {
+  const paired = times.length === evidence.length;
+  return html`${evidence.map((quote, i) => html`<blockquote>${quote}${paired ? seekMark(times[i], "Heard at ") : ""}</blockquote>`)}
+${paired ? "" : html`<p class="cell-muted">${times.map((ms) => seekMark(ms, "Heard at "))}</p>`}`;
+}
+
 export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
@@ -167,8 +222,7 @@ export function scoreCardView(card: ScoreCard | null) {
 <strong>${c.label}: ${c.notObserved ? "not observed, not counted" : `${c.level} (${String(c.score)}/10)`}</strong>
 ${c.missed ? html`<p>The call reached this point and the candidate did not do it.</p>` : ""}
 <p>${c.rationale}</p>
-${c.evidence.map((quote) => html`<blockquote>${quote}</blockquote>`)}
-${c.evidenceTimestampsMs?.length ? html`<p class="cell-muted">Heard at ${c.evidenceTimestampsMs.map(clock).join(", ")}</p>` : ""}
+${quotes(c)}
 </li>`,
   );
   const list = (items: string[]) =>
@@ -307,7 +361,10 @@ export async function recordingPage(
   const finished = status === "finished";
   const glance = callGlance(state);
   const voiceByTurn = new Map((state.voice ?? []).map((outcome) => [outcome.turnIndex, outcome]));
-  const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index)));
+  const startOf: StartOf = (turnIndex, speaker) =>
+    state.manifest?.find((entry) => entry.turnIndex === turnIndex && entry.speaker === speaker)
+      ?.startMs;
+  const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index), startOf));
   const body = html`<main class="recording">
 <h1>${finished ? (state.interview ? "Interview recording" : "Mock call recording") : "Unfinished call"}</h1>
 <p>${finished ? outcomeChip(glance) : `${unfinishedText(status, glance.answers)}. There is no recording and no score, only the text below.`}</p>
@@ -321,7 +378,7 @@ ${glance.unheard === 0 ? "" : html`<dt>Not heard</dt><dd>${unheardText(glance)}.
 ${glance.silent === 0 ? "" : html`<dt>Silent</dt><dd>${String(glance.silent)} ${glance.silent === 1 ? "turn" : "turns"} where the candidate said nothing</dd>`}
 ${state.attempt && state.attempt > 1 ? html`<dt>Attempt</dt><dd>${String(state.attempt)}, counting finals started and left</dd>` : ""}
 </dl>
-${finished ? html`<div role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>` : ""}
+${finished ? html`<div class="player" role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>` : ""}
 ${state.prospectAudio ? html`<p>Prospect track only</p><audio class="prospect-track" controls preload="none" src="/r/${state.id}/prospect-audio" aria-label="Prospect track only"></audio>` : ""}
 ${trackCheckView(state)}
 ${incompleteView(state)}
