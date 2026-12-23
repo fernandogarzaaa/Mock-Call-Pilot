@@ -9,7 +9,7 @@ import { SERVICE_CHECK_LINE, SERVICE_END_LINE, transcriptionOutage } from "./con
 import { lintDefinition, unraisedRequired } from "./router.ts";
 import { scenarioFor } from "./scenario.ts";
 import { townDefinition } from "./town.fixture.ts";
-import { isAffirmation, isEchoOf, spokenSlot } from "./utterance.ts";
+import { isAffirmation, isEchoOf, saysAddress, spokenSlot } from "./utterance.ts";
 
 const NOW = new Date("2026-12-23T00:00:00Z");
 
@@ -589,10 +589,64 @@ describe("ordinary ways a candidate talks", () => {
     "I don't want to schedule a meeting.",
     "There's no need for a meeting.",
     "Let's not book anything, I can't meet.",
+    "You don't need to book a meeting.",
+    "No, I don't want the call.",
+    "You know I don't want to meet.",
+    "You don't want to meet.",
+    "You don't have to meet with us.",
+    "You know we can't meet.",
+    "You know I don't want the call.",
+    "You don't want this call.",
   ])("still hears a real refusal: %s", async (line) => {
     const { state, last } = await talk(town, seeded(town), [line]);
     expect(last).toMatch(/no meeting/i);
     expect(state.interview?.confirmPending).toBe(false);
+  });
+
+  it.each([
+    "This is not a sales call, I promise.",
+    "It's not a long call, just fifteen minutes.",
+    "You don't need to call around anymore, you just call our one number.",
+    "You never have to call three different people again.",
+    "On a weekend there's no one to call.",
+    "I know you were not expecting this call.",
+    "You don't want to call around all day.",
+    "You don't have to call anyone else.",
+    "You never have to meet with three different vendors.",
+    "You don't need to meet another repair guy.",
+    "You don't want a call center answering for you.",
+    "You know nobody likes to call around for quotes.",
+  ])("does not hear a refusal in: %s", async (line) => {
+    const { last } = await talk(town, seeded(town), [line]);
+    expect(last).not.toMatch(/no meeting/i);
+  });
+
+  it.each([
+    "Our team will take care of everything for you.",
+    "You have a great shop, and we help shops like yours.",
+    "We have a great program for a place like yours.",
+    "You can say goodbye to calling around.",
+    "We have a nice morning spot on Thursday.",
+  ])("does not hang up on: %s", async (line) => {
+    const { state } = await talk(town, seeded(town), [line]);
+    expect(state.endReason).toBeUndefined();
+  });
+
+  it.each([
+    "Okay, take care.",
+    "Have a great day!",
+    "Have a good one.",
+    "Have a nice rest of your day.",
+    "Goodbye.",
+  ])("still hears a goodbye: %s", async (line) => {
+    const { state } = await talk(town, seeded(town), [line]);
+    expect(state.endReason).toBe("prospect_ended");
+  });
+
+  it("knows its own address read back as all one word", () => {
+    const own = "pat@fernhilllinen.com";
+    expect(saysAddress("So that's Pat, at fernhill linen, all one word, dot com.", own)).toBe(true);
+    expect(saysAddress("Matt, at fernhill linen, all one word, dot com.", own)).toBe(false);
   });
 
   it.each(["10 o'clock.", "10.", "Ten.", "10 in the morning.", "Let's say 10."])(
