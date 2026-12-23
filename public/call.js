@@ -130,6 +130,7 @@ const state = {
   stopped: false,
   harnessInterrupted: false,
   lineLost: false,
+  outage: false,
   redo: false,
   checking: false,
   pinger: null,
@@ -1145,6 +1146,7 @@ function resetCall() {
   state.warning = "";
   state.harnessInterrupted = false;
   state.lineLost = false;
+  state.outage = false;
   state.retryAt = null;
   state.retries = 0;
   state.redo = false;
@@ -1748,6 +1750,7 @@ async function submitPending() {
   if (status === 200 && typeof body?.text === "string") {
     state.pending = null;
     state.lineLost = false;
+    state.outage = false;
     state.retryAt = null;
     state.retries = 0;
     if (body.progress) state.progress = body.progress;
@@ -1775,7 +1778,8 @@ async function submitPending() {
     await submitPending();
   } else {
     state.lineLost = true;
-    if (status === 0 || status >= 500) retryLater();
+    state.outage = status === 0 || status >= 500;
+    if (state.outage) retryLater();
     setStatus(next.message);
   }
 }
@@ -1786,7 +1790,7 @@ function onEndCall() {
     return;
   }
   // A lost call ends at the first press: some browsers never show the question.
-  if (state.lineLost) {
+  if (state.outage) {
     beginFinish("candidate_ended");
     return;
   }

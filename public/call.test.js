@@ -281,7 +281,10 @@ async function openCall({
     room.sent.push([url, init?.body]);
     if (room.editsEnd && url.endsWith("/end")) init.body.set("line", "dropped");
     if (room.offline) throw new TypeError("network");
-    if (room.refuses && url.endsWith("/turn")) return new Response("", { status: 503 });
+    if (room.refuses && url.endsWith("/turn")) {
+      const [status, error] = room.refuses;
+      return new Response(JSON.stringify({ error }), { status });
+    }
     if (room.hang && url.endsWith("/turn")) {
       return new Promise((_, reject) => {
         init.signal.addEventListener("abort", () => reject(new Error("aborted")));
@@ -886,6 +889,30 @@ describe("a final call in the browser client", () => {
     expect(call.room.requests.length).toBe(asked);
   }, 60_000);
 
+  it.each([
+    [429, "too_many_turns", "Too many turns at once"],
+    [422, "bad_request", "That turn could not be saved"],
+    [409, "gap", "That turn could not be saved"],
+  ])(
+    "still asks before ending when the server turned an answer down with %i",
+    async (status, error, says) => {
+      const call = await openCall();
+      await call.speak(PITCH, 2500);
+      await call.quiet();
+      call.room.refuses = [status, error];
+      await call.talk(ANSWER, 2500);
+      await call.until(() => call.root.textContent.includes(says), "the refusal");
+      call.room.confirms = false;
+      await call.press("End Call");
+      await call.wait(5000);
+      expect(call.room.requests.some((url) => url.endsWith("/end"))).toBe(false);
+      call.room.confirms = true;
+      await call.press("End Call");
+      await call.until(() => call.room.requests.some((url) => url.endsWith("/end")), "the end");
+    },
+    60_000,
+  );
+
   it("sends the lost answer by itself once the line is back, and the call goes on", async () => {
     const call = await openCall();
     await cutOff(call);
@@ -906,7 +933,7 @@ describe("a final call in the browser client", () => {
     const call = await openCall();
     await call.speak(PITCH, 2500);
     await call.quiet();
-    call.room.refuses = true;
+    call.room.refuses = [503, "down"];
     await call.talk(ANSWER, 2500);
     await call.until(
       () => call.root.textContent.includes("Connection lost"),
