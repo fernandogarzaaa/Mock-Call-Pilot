@@ -125,6 +125,28 @@ describe("the meeting, read from what both people meant", () => {
     });
   });
 
+  it("does not take a yes put together from two of the prospect's answers", async () => {
+    const { def, turns, facts } = await playedCall();
+    const lines = ["No, not Tuesday at three", "works for me to read it later"];
+    const own = turns.map((turn, i) => {
+      const text = lines[i - (turns.length - lines.length)];
+      return text ? { ...turn, prospect: { ...turn.prospect, text } } : turn;
+    });
+    const record = { ...facts, meeting: { booked: false, when: null } } as typeof facts;
+    for (const quote of ["Tuesday at three works for me", "Tuesday at three ... works for me"]) {
+      const card = parseScoreCard(
+        def,
+        own,
+        said(def, own, reading({ prospectWords: [quote] })),
+        record,
+      );
+      expect(card, quote).toMatchObject({
+        recommendation: "hold",
+        meeting: { booked: false, from: "record" },
+      });
+    }
+  });
+
   it("uses the app's own notes for an answer saved before the scorer was asked", async () => {
     const { def, turns, facts } = await playedCall();
     expect(parseScoreCard(def, turns, said(def, turns), facts)).toMatchObject({

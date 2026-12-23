@@ -94,6 +94,23 @@ describe("the scoring check", () => {
     expect(compare(entry, lost).problems).toEqual(["no score: it broke"]);
   });
 
+  it("names a verdict the reviewers did not give, even when every grade is in range", async () => {
+    const { cases } = loadCases(await folder(), SYNTHETIC_CALLS);
+    const [entry] = cases;
+    if (!entry) throw new Error("case");
+    const card = await scorerThatSays("good").score(entry.def, entry.turns, entry.facts);
+    const against = (reviewers: string[], recommendation = card.recommendation) =>
+      compare({ ...entry, expected: { ...entry.expected, reviewers } }, { ...card, recommendation })
+        .problems;
+    expect(against(["advance", "advance", "hold"])).toEqual([]);
+    expect(against(["advance"], "hold")).toEqual(["verdict hold, reviewers said advance"]);
+    expect(against(["hold", "pass", "pass"], "hold")).toEqual([
+      "verdict hold, reviewers said pass",
+    ]);
+    expect(against(["hold", "pass"], "hold")).toEqual([]);
+    expect(against([])).toEqual([]);
+  });
+
   it("stops before the next call once the limit is reached", async () => {
     const { cases } = loadCases(await folder(), SYNTHETIC_CALLS);
     expect(
