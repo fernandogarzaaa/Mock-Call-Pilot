@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
 import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
+import { type CallGlance, callGlance, type GlanceTone, isSilent } from "./glance.ts";
 
 export const DEMO_BANNER = "DEMO: placeholder content, not client-approved";
 
@@ -118,10 +119,11 @@ function voiceBadge(outcome: VoiceOutcome | undefined) {
 
 function turnView(turn: CallTurn, voice: VoiceOutcome | undefined) {
   let candidate = turn.candidateText;
-  if (turn.silent) candidate = "[said nothing]";
-  else if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
+  const greeting = turn.index === 0 && candidate === "" && turn.fallbackCause === undefined;
+  if (candidate === "" && isSilent(turn)) candidate = "[said nothing]";
+  if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
   return html`<li class="turn" data-index="${String(turn.index)}"${causeAttr(turn.fallbackCause)}>
-<p class="candidate"><strong>Candidate:</strong> ${candidate}</p>
+${greeting ? "" : html`<p class="candidate"><strong>Candidate:</strong> ${candidate}</p>`}
 <p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}</p>
 ${voiceBadge(voice)}
 ${replyBox(turn.prospect.callerReply)}
@@ -130,6 +132,21 @@ ${replyBox(turn.prospect.callerReply)}
 
 const clock = (ms: number): string =>
   `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
+const OUTCOME_TONE: Record<GlanceTone, string> = {
+  good: "score-advance",
+  part: "score-hold",
+  none: "pill-draft",
+};
+
+function outcomeChip(glance: CallGlance) {
+  if (glance.headline === null) return "";
+  return html`<span class="score outcome ${OUTCOME_TONE[glance.tone]}">${glance.headline}</span>`;
+}
+
+function unheardText({ unheard, answers }: CallGlance): string {
+  return `We did not hear ${unheard} of ${answers} ${answers === 1 ? "answer" : "answers"}`;
+}
 
 export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
@@ -264,14 +281,20 @@ export async function recordingPage(
   scoreCard: ScoreCard | null = null,
   admin = false,
 ): Promise<string> {
+  const glance = callGlance(state);
   const voiceByTurn = new Map((state.voice ?? []).map((outcome) => [outcome.turnIndex, outcome]));
   const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index)));
   const body = html`<main class="recording">
 <h1>${state.interview ? "Interview recording" : "Mock call recording"}</h1>
+<p>${outcomeChip(glance)}</p>
 <dl>
 <dt>Candidate</dt><dd>${state.name}</dd>
 <dt>Started</dt><dd>${humanDate(state.startedAt)}</dd>
-<dt>End reason</dt><dd>${state.endReason ?? ""}</dd>
+${glance.lengthMs === null ? "" : html`<dt>Length</dt><dd>${clock(glance.lengthMs)}</dd>`}
+${glance.facts.map((fact) => html`<dt>${fact.label}</dt><dd>${fact.value}</dd>`)}
+${glance.ended === null ? "" : html`<dt>How it ended</dt><dd>${glance.ended}</dd>`}
+${glance.unheard === 0 ? "" : html`<dt>Not heard</dt><dd>${unheardText(glance)}. That is our side, not the candidate, so listen before deciding.</dd>`}
+${glance.silent === 0 ? "" : html`<dt>Silent</dt><dd>${String(glance.silent)} ${glance.silent === 1 ? "turn" : "turns"} where the candidate said nothing</dd>`}
 ${state.attempt && state.attempt > 1 ? html`<dt>Attempt</dt><dd>${String(state.attempt)}, counting finals started and left</dd>` : ""}
 </dl>
 <div role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>
@@ -309,6 +332,7 @@ export interface SessionSummary {
   overallScore: number | null;
   recommendation: string | null;
   hasAudio: boolean;
+  glance: CallGlance;
 }
 
 export interface DefinitionSummary {
@@ -351,10 +375,11 @@ function statusPill(status: string) {
   return html`<span class="pill ${tone}">${status}</span>`;
 }
 
+const modeLabel = (mode: string): string =>
+  mode === "interviewer" ? "AI interviewer" : mode === "mock-call" ? "Mock call" : mode;
+
 function modeChip(mode: string) {
-  const label =
-    mode === "interviewer" ? "AI interviewer" : mode === "mock-call" ? "Mock call" : mode;
-  return html`<span class="chip chip-${mode}">${label}</span>`;
+  return html`<span class="chip chip-${mode}">${modeLabel(mode)}</span>`;
 }
 
 /** Score with its recommendation, coloured by the call the scorecard made.
@@ -379,17 +404,25 @@ function scoreChip(score: number | null, recommendation: string | null) {
   return html`<span class="score ${tone}">${String(score)}/10${label ? ` · ${label}` : ""}</span>`;
 }
 
+function happened({ hasAudio, glance }: SessionSummary) {
+  if (!hasAudio) return "";
+  return html`${outcomeChip(glance)}
+${glance.ended === null ? "" : html`<span class="cell-sub">${glance.ended}</span>`}
+${glance.unheard === 0 ? "" : html`<span class="cell-sub cell-warn">${unheardText(glance)}</span>`}
+${glance.silent === 0 ? "" : html`<span class="cell-sub">Candidate silent: ${String(glance.silent)}</span>`}`;
+}
+
 function sessionRows(sessions: SessionSummary[]) {
   if (sessions.length === 0) return html`<p>No sessions yet.</p>`;
   return html`<table>
-<thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>Mode</th><th>Score</th><th>Review</th></tr></thead>
+<thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>What happened</th><th>Score</th><th>Review</th></tr></thead>
 <tbody>
 ${sessions.map(
   (s) => html`<tr>
 <td class="cell-main">${s.name}</td>
-<td class="cell-muted">${humanDate(s.startedAt)}</td>
-<td class="cell-muted">${s.definitionId ?? "mock-call pilot"}</td>
-<td>${modeChip(s.mode)}</td>
+<td class="cell-muted">${humanDate(s.startedAt)}${s.glance.lengthMs === null ? "" : html`<span class="cell-sub">${clock(s.glance.lengthMs)} long</span>`}</td>
+<td class="cell-muted">${s.definitionId ?? "mock-call pilot"}<span class="cell-sub">${modeLabel(s.mode)}</span></td>
+<td>${happened(s)}</td>
 <td>${scoreChip(s.overallScore, s.recommendation)}</td>
 <td>${s.hasAudio ? html`<a href="/r/${s.id}">Recording and scorecard</a>` : html`<span class="cell-muted">in progress</span>`}</td>
 </tr>`,

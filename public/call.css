@@ -1248,6 +1248,13 @@ main.admin .problems {
 .cell-muted {
   color: var(--muted);
 }
+.cell-warn {
+  color: var(--danger);
+  font-weight: 600;
+}
+.score.outcome {
+  white-space: normal;
+}
 .pill,
 .chip,
 .score {

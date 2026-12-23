@@ -1,0 +1,102 @@
+import { callOutcome } from "../interviewer/callFacts.ts";
+import type { CallTurn, EndReason, SessionState } from "../types/index.ts";
+
+export type GlanceTone = "good" | "part" | "none";
+
+export interface CallGlance {
+  headline: string | null;
+  tone: GlanceTone;
+  facts: { label: string; value: string }[];
+  ended: string | null;
+  lengthMs: number | null;
+  answers: number;
+  unheard: number;
+  silent: number;
+}
+
+const ENDED: Record<EndReason, string> = {
+  booked: "Ended with the meeting booked",
+  interview_complete: "Ran to its end",
+  prospect_ended: "The prospect ended the call",
+  candidate_ended: "Ended from the candidate's side: hung up, or the line dropped",
+  limit_reached: "Time ran out",
+};
+
+export const isSilent = (turn: CallTurn): boolean => (turn as { silent?: boolean }).silent === true;
+const wasLost = (turn: CallTurn): boolean =>
+  !isSilent(turn) &&
+  (turn.fallbackCause === "stt_error" ||
+    turn.fallbackCause === "stt_timeout" ||
+    (turn.fallbackCause === "empty" && turn.prospect.text !== ""));
+
+function howItEnded(state: SessionState): string | null {
+  if (state.endReason === undefined) return null;
+  const last = state.turns[state.turns.length - 1];
+  if (state.endReason === "prospect_ended" && last && wasLost(last)) {
+    return "Ended because our side could not hear the candidate";
+  }
+  return ENDED[state.endReason];
+}
+
+function callLength(state: SessionState): number | null {
+  if (state.recordingCheck?.durationMs) return state.recordingCheck.durationMs;
+  const spokenUntil = Math.max(0, ...(state.manifest ?? []).map((entry) => entry.endMs));
+  if (spokenUntil > 0) return spokenUntil;
+  return state.endedAt ? Date.parse(state.endedAt) - Date.parse(state.startedAt) : null;
+}
+
+function meeting(state: SessionState): Pick<CallGlance, "headline" | "tone" | "facts"> {
+  const yesNo = (value: boolean) => (value ? "yes" : "no");
+  if (!state.interview) {
+    if (state.endReason === undefined) return { headline: null, tone: "none", facts: [] };
+    const booked = state.endReason === "booked";
+    return {
+      headline: booked ? "Meeting booked" : "No meeting booked",
+      tone: booked ? "good" : "none",
+      facts: [{ label: "Prospect agreed", value: yesNo(booked) }],
+    };
+  }
+  const outcome = callOutcome(state.interview);
+  if (!outcome) return { headline: null, tone: "none", facts: [] };
+  const { asked, agreed, time, invite } = outcome;
+  const facts = [
+    { label: "Asked for the meeting", value: yesNo(asked) },
+    { label: "Prospect agreed", value: yesNo(agreed) },
+    { label: "Time agreed", value: (agreed && time) || "no" },
+    ...(invite === null
+      ? []
+      : [
+          {
+            label: "Invite confirmed",
+            value:
+              agreed && invite === "mentioned"
+                ? "no, only mentioned"
+                : yesNo(agreed && invite === "confirmed"),
+          },
+        ]),
+  ];
+  if (!agreed) {
+    const headline = asked ? "Asked, prospect did not agree" : "Never asked for the meeting";
+    return { headline, tone: "none", facts };
+  }
+  if (!time) return { headline: "Agreed, but no time set", tone: "part", facts };
+  if (invite === "confirmed" || invite === null) {
+    return { headline: `Booked: ${time}`, tone: "good", facts };
+  }
+  return { headline: `Agreed ${time}, invite not confirmed`, tone: "part", facts };
+}
+
+export function callGlance(state: SessionState): CallGlance {
+  const taken = state.turns.filter(
+    (turn) => turn.candidateText !== "" || isSilent(turn) || wasLost(turn),
+  );
+  const silent = taken.filter(isSilent).length;
+  return {
+    ...meeting(state),
+    ended: howItEnded(state),
+    lengthMs: callLength(state),
+    answers: taken.length - silent,
+    unheard: taken.filter(wasLost).length,
+    silent,
+  };
+}

@@ -82,6 +82,7 @@ import {
   sameOrigin,
   startAdminSession,
 } from "./access.ts";
+import { callGlance } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
 import {
   asSession,
@@ -1445,6 +1446,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         overallScore: card?.value.overallScore ?? null,
         recommendation: card?.value.recommendation ?? null,
         hasAudio: state.audio !== undefined,
+        glance: callGlance(state),
       });
     }
     return summaries.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
