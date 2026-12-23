@@ -1,4 +1,4 @@
-import { type Slot, sameSlot, spokenSlot } from "../harness/utterance.ts";
+import { normalTime, type Slot, sameSlot, spokenSlot } from "../harness/utterance.ts";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES = "monday|tuesday|wednesday|thursday|friday|saturday|sunday".split("|");
@@ -7,12 +7,7 @@ const MONTH_NAMES =
     "|",
   );
 const NUMBERED = /\d|\b(?:first|second|third|\w+th|twent(?:y|ieth)|thirt(?:y|ieth))\b/i;
-const ZONES: Record<string, RegExp> = {
-  eastern: /\b[Ee]astern\b|\bE[SD]?T\b/,
-  central: /\b[Cc]entral\b|\bC[SD]?T\b/,
-  mountain: /\b[Mm]ountain\b|\bM[SD]?T\b/,
-  pacific: /\b[Pp]acific\b|\bP[SD]?T\b/,
-};
+const ZONE_NAMES = ["eastern", "central", "mountain", "pacific"];
 
 const spelled = (text: string): string =>
   text
@@ -52,12 +47,18 @@ function slotsIn(text: string): Slot[] {
     });
 }
 
-const halfOf = (time?: string): string =>
-  /(am|pm|morning|afternoon|evening|night)\b/i.exec(time ?? "")?.[1]?.toLowerCase() ?? "";
+const officeHalf = (time: string): string => {
+  const { clock, half } = normalTime(time);
+  const hour = Number.parseInt(clock, 10);
+  return half || (hour >= 7 && hour < 12 ? "am" : "pm");
+};
+const sameHalf = (given = "", said = ""): boolean =>
+  !normalTime(said).half || officeHalf(given) === officeHalf(said);
+
 const covers = (given: Slot, said: Slot): boolean =>
   (!said.day || Boolean(given.day)) &&
   (!NUMBERED.test(said.day ?? "") || NUMBERED.test(given.day ?? "")) &&
-  (!/^(?:pm|afternoon|evening|night)$/.test(halfOf(said.time)) || Boolean(halfOf(given.time))) &&
+  sameHalf(given.time, said.time) &&
   sameSlot(given, said);
 
 export function briefGivesTime(day: string, time: string, material: string): boolean {
@@ -72,7 +73,26 @@ export function namesOtherTime(line: string, material: string): boolean {
     .some((said) => !given.some((slot) => covers(slot, said)));
 }
 
+const anyCase = (text: string): string =>
+  text.replace(/[a-z]/gi, (letter) => `[${letter.toUpperCase()}${letter.toLowerCase()}]`);
+const AFTER_TIME =
+  "(?:\\d|\\}|\\w{3,6}day|\\b(?:[apAP]\\.?[mM]\\.?|o'?clock|noon|morning|afternoon)),?\\s+";
+const ZONES = ZONE_NAMES.map((name) => {
+  const word = anyCase(name);
+  const two = `${name.charAt(0)}t`;
+  const three = `${anyCase(name.charAt(0))}[SsDd][Tt]\\b(?!\\.?\\s*(?:in\\s+)?\\d{4}\\b)`;
+  const afterTime = `${AFTER_TIME}(?:${word}|${two.toUpperCase()}|${two})\\b`;
+  const whole = `${word}(?= (?:standard |daylight )?time\\b|\\s*(?:[.,?!]|$))`;
+  return {
+    given: new RegExp(`${afterTime}|\\b(?:${word}|${two.toUpperCase()})\\b|\\b${three}`),
+    said: new RegExp(`${afterTime}|\\b(?:${whole}|${three})`),
+  };
+});
+
 export function briefGivesZone(zone: string, material: string): boolean {
-  const known = Object.entries(ZONES).find(([, pattern]) => pattern.test(zone))?.[1];
+  const known = ZONES.find(({ given }) => given.test(zone.toUpperCase()))?.given;
   return known ? known.test(material) : material.toLowerCase().includes(zone.toLowerCase());
 }
+
+export const namesOtherZone = (line: string, material: string): boolean =>
+  ZONES.some(({ given, said }) => said.test(line) && !given.test(material));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { briefGivesTime, briefGivesZone, namesOtherTime } from "./briefTimes.ts";
+import { briefGivesTime, briefGivesZone, namesOtherTime, namesOtherZone } from "./briefTimes.ts";
 import type { IngestInput } from "./generate.ts";
 import { draftMockCall } from "./mockCallDraft.ts";
 
@@ -9,6 +9,7 @@ describe("a meeting time the brief gives", () => {
   it.each([
     ["Tuesday", "10 AM", TIMES],
     ["Thursday", "2 PM", TIMES],
+    ["Thursday", "2 PM", "Tuesday at 10 or Thursday at 2."],
     ["Tuesday, December 8", "10 AM", "Times: Tuesday, December 8 at 10 AM"],
     ["Tuesday, December 8", "10 AM", "Dec 8 at 10am"],
     ["Thursday", "2 PM", "Tues 10am / Thurs 2pm"],
@@ -22,6 +23,7 @@ describe("a meeting time the brief gives", () => {
     ["Tuesday", "10 AM", "A twenty minute kiln check."],
     ["Tuesday", "2 PM", TIMES],
     ["Tuesday", "10 PM", TIMES],
+    ["Thursday", "2 AM", "Tuesday at 10 or Thursday at 2."],
     ["Tuesday, December 8", "10 AM", "Tuesday at 10 AM"],
     ["Thursday, December 8", "10 AM", "Tuesday, December 8 at 10 AM"],
     ["Friday", "9 AM", "Fri 2:30 pm\nMon 9 am"],
@@ -41,6 +43,48 @@ describe("a meeting time the brief gives", () => {
     for (const line of ["I've got Friday at 9.", "How about 4 PM?"]) {
       expect(namesOtherTime(line, TIMES), line).toBe(true);
     }
+  });
+
+  it("tells a time zone from an ordinary word", () => {
+    const brief = "Marlow repairs kilns. Offer Thursday at 10.";
+    for (const line of ["10 AM EST works.", "At 10 AM ET.", "I'm on CST.", "Make it Central."]) {
+      expect(namesOtherZone(line, brief), line).toBe(true);
+    }
+    for (const line of [
+      "We've got a central office for that.",
+      "Our shop is in Mt. Laurel.",
+      "I'm over on Pacific Avenue.",
+    ]) {
+      expect(namesOtherZone(line, brief), line).toBe(false);
+    }
+    expect(namesOtherZone("10 AM EST works.", "Thursday at 10 ET")).toBe(false);
+  });
+
+  it("hears a time zone however it is typed", () => {
+    const brief = "Marlow repairs kilns. Offer Thursday at 10.";
+    for (const line of [
+      "10 AM est works.",
+      "At 10 am et.",
+      "10 AM EASTERN works.",
+      "Say 2 pm Pst.",
+      "I'm on cst.",
+      "Make it CENTRAL.",
+    ]) {
+      expect(namesOtherZone(line, brief), line).toBe(true);
+    }
+    for (const line of [
+      "We've been here since, est. 1998.",
+      "On Thursday, Mt. Laurel is busy.",
+      "We've got a CENTRAL office for that.",
+    ]) {
+      expect(namesOtherZone(line, brief), line).toBe(false);
+    }
+    for (const given of ["Thursday at 10 am est", "thursday at 10 et", "10 AM EASTERN"]) {
+      expect(namesOtherZone("10 AM EST works.", given), given).toBe(false);
+      expect(briefGivesZone("Eastern", given), given).toBe(true);
+    }
+    expect(briefGivesZone("est", "10 AM Eastern")).toBe(true);
+    expect(briefGivesZone("Eastern", "Marlow, est. 1998")).toBe(false);
   });
 
   it("takes a time zone only from the brief", () => {
