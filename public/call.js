@@ -1266,6 +1266,8 @@ function speakLine(text, token, turnIndex) {
   const timing = state.timing;
   state.timing = null;
   let firstAudioAt = null;
+  let partStartedAt = null;
+  let heardMs = 0;
   let interrupted = false;
   let interruptPlayback = null;
   let wakeInterrupt;
@@ -1284,7 +1286,8 @@ function speakLine(text, token, turnIndex) {
     return blob;
   };
   const playing = () => {
-    firstAudioAt ??= performance.now();
+    partStartedAt ??= performance.now();
+    firstAudioAt ??= partStartedAt;
   };
 
   const run = (async () => {
@@ -1309,13 +1312,15 @@ function speakLine(text, token, turnIndex) {
         const playback = await playBlob(blob, playing, (fn) => {
           interruptPlayback = fn;
         });
+        if (partStartedAt !== null) heardMs += performance.now() - partStartedAt;
+        partStartedAt = null;
         if (playback === "interrupted" || interrupted) {
           interrupted = true;
           break;
         }
         if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
       }
-      outcome.playMs = firstAudioAt === null ? 0 : Math.round(performance.now() - firstAudioAt);
+      outcome.playMs = Math.round(heardMs);
       if (interrupted) {
         outcome.status = "interrupted";
         outcome.reason = "barge_in";

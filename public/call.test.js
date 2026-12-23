@@ -102,6 +102,13 @@ class El extends EventTarget {
   }
 }
 
+const twoParts = (text) => `${"You have reached me at a busy moment today. ".repeat(5)}${text}`;
+const TWO_PARTS = {
+  ...CLIENT,
+  opening: twoParts(CLIENT.opening),
+  questions: CLIENT.questions.map((question) => ({ ...question, text: twoParts(question.text) })),
+};
+
 const cleanups = [];
 afterEach(async () => {
   vi.useRealTimers();
@@ -163,7 +170,7 @@ async function openCall({
     playing: 0,
     requests: [],
     inFlight: 0,
-    lineMs: 1500,
+    lineMs: noise === "pausing" ? 400 : 1500,
     mics: 0,
     wired: [],
     voiceFailures: 0,
@@ -290,6 +297,11 @@ async function openCall({
     room.sent.push([url, init?.body]);
     if (room.editsEnd && url.endsWith("/end")) init.body.set("line", "dropped");
     if (noise === "loading" && url === "/api/speech") {
+      makeNoise();
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    if (noise === "pausing" && url === "/api/speech" && init.body.get("chunk") !== "0") {
+      await new Promise((resolve) => setTimeout(resolve, 1200));
       makeNoise();
       await new Promise((resolve) => setTimeout(resolve, 800));
     }
@@ -498,10 +510,11 @@ describe("a final call in the browser client", () => {
   it.each([
     ["before its sound comes", "loading"],
     ["as it starts", "playing"],
+    ["while the rest of it loads", "pausing"],
   ])(
     "does not count a call where noise cuts every line off %s",
     async (_when, noise) => {
-      const call = await openCall({ noise });
+      const call = await openCall({ noise, client: TWO_PARTS });
       call.room.says = PITCH;
       const lines = () => call.root.querySelectorAll(".prospect-lines")[0].childNodes.length;
       await call.until(() => lines() >= 3, "two replies to the noise");
@@ -512,7 +525,10 @@ describe("a final call in the browser client", () => {
         "the last screen",
       );
       const state = await call.saved();
-      expect(state.voice.map((line) => line.status)).not.toContain("played");
+      expect(state.voice.slice(0, 2).map((line) => line.status)).toEqual([
+        "interrupted",
+        "interrupted",
+      ]);
       expect(state.harnessIncompleteReasons).toContain("prospect_cut_off");
       expect(call.root.textContent).toContain("headphones");
     },
