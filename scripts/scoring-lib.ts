@@ -149,6 +149,12 @@ export interface CaseResult {
   problems: string[];
 }
 
+function reviewersSay(reviewers: string[]): string[] {
+  const votes = (verdict: string) => reviewers.filter((given) => given === verdict).length;
+  const most = Math.max(...reviewers.map(votes));
+  return [...new Set(reviewers)].filter((verdict) => votes(verdict) === most);
+}
+
 export function compare({ id, expected }: ScoringCase, card: ScoreCard): CaseResult {
   const parts: Record<string, string> = {};
   const problems: string[] = [];
@@ -169,6 +175,10 @@ export function compare({ id, expected }: ScoringCase, card: ScoreCard): CaseRes
     problems.push(`no score: ${card.unavailableReason ?? "no reason given"}`);
   } else if (overall < expected.overall[0] || overall > expected.overall[1]) {
     problems.push(`overall ${overall}, expected ${expected.overall.join(" to ")}`);
+  }
+  const agreed = reviewersSay(expected.reviewers);
+  if (overall !== null && agreed.length > 0 && !agreed.includes(recommendation ?? "none")) {
+    problems.push(`verdict ${recommendation ?? "none"}, reviewers said ${agreed.join(" or ")}`);
   }
   return {
     id,
