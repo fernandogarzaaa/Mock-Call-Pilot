@@ -168,6 +168,7 @@ async function openCall({
     voiceFailures: 0,
     silences: 0,
     sent: [],
+    confirms: true,
   };
   const page = await (await app.request(`/call?code=${CODE}&definition=${CLIENT.id}`)).text();
   const root = new El("main");
@@ -261,7 +262,7 @@ async function openCall({
     Object.assign(new EventTarget(), {
       AudioContext: Context,
       OfflineAudioContext: Offline,
-      confirm: () => true,
+      confirm: () => room.confirms,
     }),
   );
   vi.stubGlobal("navigator", {
@@ -280,6 +281,7 @@ async function openCall({
     room.sent.push([url, init?.body]);
     if (room.editsEnd && url.endsWith("/end")) init.body.set("line", "dropped");
     if (room.offline) throw new TypeError("network");
+    if (room.refuses && url.endsWith("/turn")) return new Response("", { status: 503 });
     if (room.hang && url.endsWith("/turn")) {
       return new Promise((_, reject) => {
         init.signal.addEventListener("abort", () => reject(new Error("aborted")));
@@ -852,6 +854,69 @@ describe("a final call in the browser client", () => {
     expect(dropped.root.textContent).toContain("doesn't count as your final");
     expect(dropped.root.textContent).toContain("Take the call again");
     expect(await dropped.saved()).toMatchObject({ line: "dropped", endReason: "candidate_ended" });
+  }, 60_000);
+
+  const cutOff = async (call) => {
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.offline = true;
+    await call.talk(ANSWER, 2500);
+    await call.until(
+      () => call.root.textContent.includes("Connection lost"),
+      "the lost connection",
+    );
+    await call.wait(10_000);
+  };
+
+  it("ends a lost call at the first press, in a browser that shows no question", async () => {
+    const call = await openCall();
+    await cutOff(call);
+    call.room.confirms = false;
+    await call.press("End Call");
+    await call.wait(40_000);
+    expect(call.root.textContent).toContain("Upload failed");
+    call.room.offline = false;
+    await call.until(
+      () => call.root.textContent.includes("Take the call again"),
+      "the redo, with nothing pressed",
+    );
+    expect(await call.saved()).toMatchObject({ line: "dropped", endReason: "candidate_ended" });
+    const asked = call.room.requests.length;
+    await call.wait(20_000);
+    expect(call.room.requests.length).toBe(asked);
+  }, 60_000);
+
+  it("sends the lost answer by itself once the line is back, and the call goes on", async () => {
+    const call = await openCall();
+    await cutOff(call);
+    const lines = call.root.querySelectorAll(".prospect-lines")[0].childNodes.length;
+    call.room.offline = false;
+    await call.until(
+      () => call.root.querySelectorAll(".prospect-lines")[0].childNodes.length > lines,
+      "the prospect's answer",
+    );
+    expect(call.root.textContent).not.toContain("Connection lost");
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    expect(await call.saved()).toMatchObject({ line: "held" });
+  }, 60_000);
+
+  it("does not hammer a server that takes check-ins but no answers", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.refuses = true;
+    await call.talk(ANSWER, 2500);
+    await call.until(
+      () => call.root.textContent.includes("Connection lost"),
+      "the lost connection",
+    );
+    const turns = () => call.room.requests.filter((url) => url.endsWith("/turn")).length;
+    const before = turns();
+    await call.wait(60_000);
+    expect(turns() - before).toBeGreaterThan(0);
+    expect(turns() - before).toBeLessThanOrEqual(15);
   }, 60_000);
 
   it("gives no redo to someone who only edits the last request", async () => {
