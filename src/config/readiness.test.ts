@@ -30,4 +30,13 @@ describe("readiness", () => {
       "REVIEWER_GRANT_SECRET",
     ]);
   });
+
+  it("holds AI calls to the same setup, and says so when their key is missing", () => {
+    const only = { ...ready, VOICE_HARNESS_DEFINITIONS: undefined, AI_CALLS: "acme-setter" };
+    expect(names({ ...only, REVIEWER_GRANT_SECRET: undefined })).toEqual([
+      "REVIEWER_GRANT_SECRET",
+      "ANTHROPIC_API_KEY",
+    ]);
+    expect(names({ ...only, ANTHROPIC_API_KEY: "x" })).toEqual([]);
+  });
 });

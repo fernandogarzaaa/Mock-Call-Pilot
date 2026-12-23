@@ -67,7 +67,8 @@ describe("one turn of a call run by the AI", () => {
   });
 
   it("settles the meeting, and ends as booked only with a day and a time", () => {
-    const before = start(both).interview as InterviewProgress;
+    const before = start({ ...both, handledBankIds: both.raisedBankIds })
+      .interview as InterviewProgress;
     const vague = applyReply(script, before, reply({ agreed: true, end: "booked" }), 5);
     expect(vague).toMatchObject({ end: "no", progress: { agreed: true } });
     const done = applyReply(
@@ -84,6 +85,37 @@ describe("one turn of a call run by the AI", () => {
     expect(off.progress).toMatchObject({ agreed: false, calledOff: true });
     expect(off.progress.slot).toBeUndefined();
     expect(off.progress.confirmedTurnIndex).toBeUndefined();
+  });
+
+  it("refuses a yes while a required concern was raised but not answered", () => {
+    const before = start(both).interview as InterviewProgress;
+    const yes = reply({ agreed: true, day: "Tuesday", time: "2 PM", end: "booked", say: "Sure." });
+    const early = applyReply(script, before, yes, 5);
+    expect(early).toMatchObject({ say: "My staff can't teach pottery.", end: "no" });
+    expect(early.progress).toMatchObject({ agreed: false, handledBankIds: ["floor-space"] });
+    expect(early.progress.slot).toBeUndefined();
+    const heard = applyReply(script, before, { ...yes, answered: ["teaching"] }, 5);
+    expect(heard).toMatchObject({ say: "Sure.", end: "booked" });
+    expect(heard.progress).toMatchObject({
+      agreed: true,
+      handledBankIds: ["floor-space", "teaching"],
+    });
+  });
+
+  it("asks the AI to look again before it refuses an early yes", async () => {
+    const yes = { agreed: true, day: "Tuesday", time: "2 PM", say: "Tuesday at two, then." };
+    let asked = 0;
+    const answered = await play(
+      () => reply({ ...yes, answered: asked++ === 0 ? [] : ["teaching"] }),
+      [{ text: "A course comes with it. Tuesday at 2?" }],
+      start(both),
+    );
+    expect(answered.jobs[1]?.message).toContain("you_cannot_agree_yet");
+    expect(answered.said).toEqual(["Tuesday at two, then."]);
+    expect(answered.state.interview?.agreed).toBe(true);
+    const stubborn = await play(() => reply(yes), [{ text: "So, Tuesday?" }], start(both));
+    expect(stubborn.said).toEqual(["My staff can't teach pottery."]);
+    expect(stubborn.state.interview?.agreed).toBe(false);
   });
 
   it("counts an answer only to a concern that was raised", () => {
@@ -151,6 +183,24 @@ describe("trouble on the line", () => {
     expect(state.endReason).toBe("prospect_ended");
     expect(prospectOutage(state)).toBe(true);
     expect(state.interview?.raisedBankIds).toEqual([]);
+  });
+
+  it("stops after three failures in a row on silence and unclear words too", async () => {
+    const down = () => {
+      throw new Error("model timeout");
+    };
+    const { said, state } = await play(down, [{ silence: true }, { text: "" }, { silence: true }]);
+    expect(said).toEqual([STILL_THERE, OUR_SIDE, OUR_SIDE_END]);
+    expect(state.endReason).toBe("prospect_ended");
+    expect(prospectOutage(state)).toBe(true);
+  });
+
+  it("shows the AI what it already said into the silence", async () => {
+    const { jobs } = await play(
+      () => reply({ say: "You there?" }),
+      [{ silence: true }, { silence: true }],
+    );
+    expect(jobs[1]?.message).toContain("You there?");
   });
 
   it("forgets an earlier failure once the AI answers again", async () => {

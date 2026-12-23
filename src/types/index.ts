@@ -97,6 +97,7 @@ export interface CallTurn {
   cutIn?: boolean;
   silent?: boolean;
   meaning?: string;
+  aiFailed?: boolean;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
@@ -225,7 +226,8 @@ export interface SessionState {
   confirmedTurnIndex?: number;
   recordingCheck?: RecordingCheck;
   duplicateFinal?: boolean;
-  line?: "held" | "dropped";
+  line?: "held" | "dropped" | "unconfirmed";
+  lineQuietMs?: number;
   attempt?: number;
   build?: BuildStamp;
 }

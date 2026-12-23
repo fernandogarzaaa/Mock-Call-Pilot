@@ -1,5 +1,5 @@
 import type { InterviewDefinition } from "../interviewer/definition.ts";
-import { repliesOnly } from "../interviewer/interject.ts";
+import { replyText } from "../interviewer/interject.ts";
 import type {
   CallTurn,
   InterviewProgress,
@@ -28,16 +28,14 @@ export const OUR_SIDE_END =
 const FAILURES_TO_STOP = 3;
 const QUICK_FAILURE_MS = 1500;
 
-const failed = (turn: CallTurn): boolean => turn.fallbackCause?.startsWith("picker_") ?? false;
+const RETRY_WITHIN_MS = 4000;
+
+const failed = (turn: CallTurn): boolean =>
+  turn.aiFailed === true || (turn.fallbackCause?.startsWith("picker_") ?? false);
 const runOf = (turns: CallTurn[], kind: (turn: CallTurn) => boolean): number =>
   turns.length - 1 - turns.findLastIndex((turn) => !kind(turn));
 
-function failedRun(turns: CallTurn[]): number {
-  return runOf(
-    turns.filter((turn) => !turn.silent),
-    failed,
-  );
-}
+const failedRun = (turns: CallTurn[]): number => runOf(turns, failed);
 
 export const prospectOutage = (state: SessionState): boolean =>
   state.interview?.scriptCall === true && failedRun(state.turns) >= FAILURES_TO_STOP;
@@ -52,9 +50,10 @@ function heldBack(
   reply: ProspectReply,
 ): ScriptConcern | undefined {
   if (!reply.agreed || progress.agreed) return undefined;
-  const heard = progress.raisedBankIds ?? [];
+  const raised = progress.raisedBankIds ?? [];
+  const answered = [...(progress.handledBankIds ?? []), ...reply.answered];
   return script.concerns.find(
-    (concern) => concern.need === "required" && !heard.includes(concern.id),
+    ({ id, need }) => need === "required" && !(raised.includes(id) && answered.includes(id)),
   );
 }
 
@@ -76,7 +75,7 @@ export function applyReply(
   const raisedBefore = before.raisedBankIds ?? [];
   const answered = reply.answered.filter((id) => raisedBefore.includes(id));
   const agreed = reply.agreed && !held;
-  const handled = add(before.handledBankIds, agreed ? raisedBefore : answered);
+  const handled = add(before.handledBankIds, answered);
   const slot = { day: reply.day.trim(), time: reply.time.trim() };
   const settled = agreed && slot.day !== "" && slot.time !== "";
   const count = (note: ProspectReply["notes"][number], sofar = 0) =>
@@ -172,7 +171,9 @@ export async function scriptTurn(
   if (!progress) throw new Error("scriptTurn on a session with no interview progress");
   const said = "text" in input ? input.text.trim() : "";
   const base: TurnBase = { index: state.turns.length, clientMs, candidateText: said };
-  const history = repliesOnly(def, state.turns).slice(-RECENT_TURNS);
+  const history = state.turns
+    .slice(-RECENT_TURNS)
+    .map((turn) => ({ ...turn, prospect: { ...turn.prospect, text: replyText(def, turn) } }));
   const finish = (
     turn: Omit<Partial<CallTurn>, "prospect"> & { text: string },
     interview: InterviewProgress,
@@ -197,12 +198,22 @@ export async function scriptTurn(
   };
 
   const heard = [def.client.name, ...history.map((turn) => turn.candidateText), said].join("\n");
-  const ask = async (message: string): Promise<ProspectReply> => {
+  const ask = async (message: string, moves: boolean): Promise<ProspectReply> => {
+    const started = Date.now();
     const reply = await askProspect(ai, def, script, message);
     const first = checkedLine(reply.say, script.text, heard);
-    if (!first.empty) return reply;
-    const note = JSON.stringify({ you_cannot_say: first.removed, because: "not in the script" });
-    return askProspect(ai, def, script, `${message}\n${note}`).catch(() => reply);
+    const early = moves ? heldBack(script, progress, reply) : undefined;
+    const note = {
+      ...(first.empty ? { you_cannot_say: first.removed, because: "not in the script" } : {}),
+      ...(early
+        ? {
+            you_cannot_agree_yet: `"${early.line}" (${early.id}) has not been both raised and answered. If what they said does answer it, list it in answered. If not, do not agree: raise it or come back to it.`,
+          }
+        : {}),
+    };
+    if (Object.keys(note).length === 0 || Date.now() - started > RETRY_WITHIN_MS) return reply;
+    const again = `${message}\n${JSON.stringify(note)}`;
+    return askProspect(ai, def, script, again).catch(() => reply);
   };
   const checked = (say: string): string => {
     const { text, removed } = checkedLine(say, script.text, heard);
@@ -226,17 +237,21 @@ export async function scriptTurn(
     }
     try {
       const message = turnMessage(history, progress, { trouble, inARow: inARow + 1 });
-      const reply = await ask(message);
+      const reply = await ask(message, false);
       return finish({ ...mark, text: checked(reply.say) }, again);
     } catch {
+      const failure = { ...mark, aiFailed: true };
+      if (failedRun(state.turns) + 1 >= FAILURES_TO_STOP) {
+        return finish({ ...failure, text: OUR_SIDE_END }, again, "prospect_ended");
+      }
       const text = trouble === "nothing_heard" ? STILL_THERE : SAY_AGAIN;
-      return finish({ ...mark, text: inARow > 0 ? OUR_SIDE : text }, again);
+      return finish({ ...failure, text: inARow > 0 ? OUR_SIDE : text }, again);
     }
   }
 
   let reply: ProspectReply;
   try {
-    reply = await ask(turnMessage(history, progress, { said }));
+    reply = await ask(turnMessage(history, progress, { said }), true);
   } catch (error) {
     const run = failedRun(state.turns) + 1;
     const stops = run >= FAILURES_TO_STOP;

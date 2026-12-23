@@ -49,7 +49,7 @@ export function readMeeting(
   if (typeof said.booked !== "boolean") return fallback;
   const spoken = turns.filter((turn) => !turn.echo);
   const quotes = (value: unknown, lines: string[]) =>
-    Array.isArray(value) ? value.flatMap(quoteFinder(lines.join("\n"))) : [];
+    Array.isArray(value) ? value.flatMap(quoteFinder(lines)) : [];
   const prospectWords = quotes(
     said.prospectWords,
     spoken.map((turn) => turn.prospect.text),

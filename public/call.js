@@ -46,6 +46,7 @@ const SPEECH_TAIL_MS = 350;
 // Hard cap on waiting for a line to fetch and play before finishing anyway. A hung
 // vendor must not trap the candidate; the outcome is recorded as failed/timeout.
 const TURN_TIMEOUT_MS = 40_000;
+const CHECK_IN_MS = 2000;
 const SAVE_TIMEOUT_MS = 120_000;
 const BUSY_WAIT_MS = 20_000;
 const QUIET_TURN = "We did not hear you in that turn. Check that your microphone is not muted.";
@@ -128,6 +129,8 @@ const state = {
   harnessInterrupted: false,
   lineLost: false,
   redo: false,
+  checking: false,
+  pinger: null,
   cutIn: null,
   cuttingIn: null,
   noticesSilence: false,
@@ -588,11 +591,20 @@ const views = {
                 "We saved what you did. Keep this link in case the hiring team asks for it.",
               ),
             ]
-          : [
-              h("div", { className: "tick-mark", "aria-hidden": "true" }),
-              h("h1", {}, copy.doneHeading),
-              h("p", {}, copy.doneLine),
-            ]),
+          : state.checking
+            ? [
+                h("h1", {}, "Your call was saved"),
+                h(
+                  "p",
+                  { role: "alert" },
+                  "It looks like something went wrong with the connection. The hiring team will listen and tell you if you need to take the call again.",
+                ),
+              ]
+            : [
+                h("div", { className: "tick-mark", "aria-hidden": "true" }),
+                h("h1", {}, copy.doneHeading),
+                h("p", {}, copy.doneLine),
+              ]),
       ...(state.warning ? [h("p", { className: "error", role: "alert" }, state.warning)] : []),
       h("div", { className: "link-row" }, link, copyButton),
     );
@@ -875,6 +887,9 @@ async function askIfStillThere() {
   state.lines.push(body.text);
   addLine(body.text);
   speakLine(body.text, body.speechToken, index);
+  if (!body.ended) return;
+  if (practice) finishPractice(body.stopped ?? body.endReason);
+  else beginFinish("candidate_ended");
 }
 
 function noticeSilence(now) {
@@ -1092,6 +1107,8 @@ async function startCall() {
     cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
+  clearInterval(state.pinger);
+  state.pinger = setInterval(checkIn, CHECK_IN_MS);
   go({ type: "start", confirmed: state.confirmTicked });
   // The prospect picks up first: speak the opening greeting, then the candidate answers.
   if (session.openingText) {
@@ -1124,6 +1141,7 @@ function resetCall() {
   state.harnessInterrupted = false;
   state.lineLost = false;
   state.redo = false;
+  state.checking = false;
   state.cutIn = null;
   state.cuttingIn = null;
   state.noticesSilence = false;
@@ -1196,9 +1214,11 @@ async function finishPractice(reason) {
   resetCall();
   state.practiceState = null;
   state.practiceNote =
-    reason === "transcription_failed"
-      ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
-      : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
+    reason === "prospect_unavailable"
+      ? "Practice had to stop, because the AI prospect isn't answering right now. It's not you. Please come back later."
+      : reason === "transcription_failed"
+        ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
+        : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
   go({ type: "end" });
 }
 
@@ -1870,7 +1890,19 @@ function endForm(chunked) {
   return form;
 }
 
+function checkIn() {
+  fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" }).catch(() => null);
+}
+
 async function upload() {
+  try {
+    await sendRecording();
+  } finally {
+    clearInterval(state.pinger);
+  }
+}
+
+async function sendRecording() {
   state.error = "";
   if (cfg.voiceHarness && state.prospectBlob) state.trackCheck ??= await checkRecording();
   const chunked = Boolean(cfg.voiceHarness) && (await sendTracksInChunks());
@@ -1891,13 +1923,14 @@ async function upload() {
   if (typeof result?.url === "string") {
     state.link = result.url;
     state.redo = result.redo === true;
+    state.checking = result.checking === true;
     state.stopped = Boolean(
       result.incompleteReasons?.some((reason) =>
         ["transcription_failed", "prospect_unavailable"].includes(reason),
       ),
     );
     state.warning =
-      result.receipt === "incomplete" && !state.stopped && !state.redo
+      result.receipt === "incomplete" && !state.stopped && !state.redo && !state.checking
         ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
         : "";
     go({ type: "uploaded" });

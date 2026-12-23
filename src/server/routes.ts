@@ -50,7 +50,7 @@ import {
   silentStep,
   withoutUnplayedSilence,
 } from "../interviewer/interject.ts";
-import { CALL_RULES, mustRedo, usesUpFinal } from "../interviewer/rules.ts";
+import { CALL_RULES, mustRedo, needsPerson, usesUpFinal } from "../interviewer/rules.ts";
 import type { HumanOverride, ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
@@ -92,6 +92,7 @@ import {
 } from "./access.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
+import { LineWatch } from "./line.ts";
 import {
   asSession,
   freshPractice,
@@ -168,7 +169,7 @@ const SAVED_NOTICES: Record<string, string> = {
 interface TurnResult {
   text: string;
   ended: boolean;
-  stopped?: "transcription_failed";
+  stopped?: "transcription_failed" | "prospect_unavailable";
   /** Interview question position after this turn, for the progress bar. Interviewer only. */
   progress?: { question: number; total: number };
   endReason?: EndReason;
@@ -409,9 +410,16 @@ function decideEndReason(
     : null;
 }
 
-function lineOf(state: SessionState, claimed: unknown): Pick<SessionState, "line"> {
+function lineOf(
+  state: SessionState,
+  claimed: unknown,
+  server: { seen: boolean; quietMs: number },
+): Pick<SessionState, "line" | "lineQuietMs"> {
   if (claimed !== "held" && claimed !== "dropped") return {};
-  return { line: state.endReason === undefined ? claimed : "held" };
+  if (claimed === "held" || state.endReason !== undefined) return { line: "held" };
+  return server.seen
+    ? { line: "dropped", lineQuietMs: server.quietMs }
+    : { line: "unconfirmed", lineQuietMs: server.quietMs };
 }
 
 function parseRange(header: string, size: number): { start: number; end: number } | null {
@@ -490,6 +498,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       : (state.harness ?? harnessEnabled(deps.voiceHarnessDefinitions, undefined));
   const aiCall = (def: InterviewDefinition): boolean =>
     Boolean(deps.ai && def.script && harnessEnabled(deps.aiCalls, def.id));
+  const voiceHarnessOn = (def: InterviewDefinition): boolean =>
+    aiCall(def) || harnessEnabled(deps.voiceHarnessDefinitions, def.id);
   const freshCall = (def: InterviewDefinition, id: string, name: string): SessionState =>
     aiCall(def)
       ? startScriptCall(freshInterviewState(def, id, name, now()))
@@ -542,6 +552,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       ? { silence: true }
       : {}),
   });
+  const quietResult = async (
+    { state, displayText }: { state: SessionState; displayText: string },
+    def: InterviewDefinition | undefined,
+  ) => ({
+    text: displayText,
+    ended: state.endReason !== undefined,
+    ...(state.endReason ? { endReason: state.endReason } : {}),
+    ...(prospectOutage(state) ? { stopped: "prospect_unavailable" as const } : {}),
+    ...(isScriptText(config, displayText, await activeDefs())
+      ? {}
+      : { speechToken: speechToken(speechSecret, displayText) }),
+    ...cutInOffer(def, state),
+  });
   const usedCutIn = (
     def: InterviewDefinition | null | undefined,
     state: SessionState,
@@ -550,7 +573,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     given && given === cutInOffer(def, state).cutIn?.text ? String(given) : null;
   const warmCall = (def: InterviewDefinition, given: unknown): void => {
     const voice = voiceOf(given);
-    if (voice && harnessEnabled(deps.voiceHarnessDefinitions, def.id)) {
+    if (voice && voiceHarnessOn(def)) {
       void warmVoice(synthesizer, callLines(def), [voice]);
     }
   };
@@ -693,7 +716,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           noticeText: def.candidate.recordingNotice,
           maxCallMinutes: def.maxCallMinutes,
           maxCallMinutesIsDemo: false,
-          voiceHarness: harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+          voiceHarness: voiceHarnessOn(def),
         }),
       );
     }
@@ -862,10 +885,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!quiet) return c.json({ error: "quiet" }, 409);
       startSpeaking(quiet.displayText, def, form.voice);
       return c.json({
-        text: quiet.displayText,
-        ended: false,
+        ...(await quietResult(quiet, def)),
         state: signPractice(toPractice(quiet.state)),
-        ...cutInOffer(def, quiet.state),
       });
     }
     const timing = turnTimer();
@@ -902,7 +923,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
+    if (step.ended && prospectOutage(step.state)) result.stopped = "prospect_unavailable";
+    else if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
@@ -965,6 +987,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
   });
 
+  const line = new LineWatch();
+  app.post("/api/s/:id/here", async (c) => {
+    const id = c.req.param("id");
+    if (!ID_PATTERN.test(id)) return c.notFound();
+    if (!line.knows(id) && !(await storage.getJson(stateKey(id)))) return c.notFound();
+    line.heard(id, nowMs());
+    return c.body(null, 204);
+  });
+
+  app.use("/api/s/:id/turn", async (c, next) => {
+    const id = c.req.param("id");
+    if (!line.knows(id)) return next();
+    const out = line.incoming(id, nowMs());
+    await next();
+    out(c.res.status, nowMs());
+  });
+
   app.post("/api/s/:id/turn", turnLimit, async (c) => {
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
@@ -984,7 +1023,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const { generation } = loaded;
     let state = loaded.value;
 
+    const lastWords = form.last === "1" && harnessFor(state);
     const replay = async (turn: CallTurn, call: SessionState) => {
+      if (!lastWords && !silent) line.answered(id);
       const def = await definitions.for(call);
       const result = storedResult(config, turn, call, speechSecret, await activeDefs(), def);
       return c.json({ ...result, ...cutInOffer(def, call) });
@@ -1011,11 +1052,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         if (!(error instanceof PreconditionFailed)) throw error;
         return c.json({ error: "conflict" }, 409);
       }
-      return c.json({ text: quiet.displayText, ended: false, ...cutInOffer(def, quiet.state) });
+      return c.json(await quietResult(quiet, def));
     }
     // Past the limit the step ends the call before using the input, so skip the vendor call.
     const timing = turnTimer();
-    const lastWords = form.last === "1" && harnessFor(state);
     const input: TurnInput =
       limitPassed(state, maxMinutes, at) && !lastWords
         ? { text: "" }
@@ -1056,6 +1096,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.json({ error: "conflict" }, 409);
     }
 
+    if (!lastWords) line.answered(id);
+
     const last = step.state.turns[step.state.turns.length - 1];
     if (last?.fallbackCause !== undefined && last.index === turnIndex) {
       const entry = { event: "fallback", session: id, cause: last.fallbackCause };
@@ -1091,6 +1133,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.post("/api/s/:id/end", endLimit, async (c) => {
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
+    const seenOfLine = line.dropped(id, nowMs());
 
     let loaded = await storage.getJson<SessionState>(stateKey(id));
     if (!loaded) return c.notFound();
@@ -1107,6 +1150,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           : {}),
         ...(scoring ? { scoring: "queued" } : {}),
         ...(mustRedo(state) ? { redo: true } : {}),
+        ...(needsPerson(state) ? { checking: true } : {}),
       });
     if (loaded.value.audio) {
       if (shouldScore(loaded.value)) await worker.submit(id);
@@ -1193,7 +1237,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           ? {}
           : { harnessComplete: complete, harnessIncompleteReasons: reasons, recordingCheck }),
         ...(confirmedTurnIndex === null ? {} : { confirmedTurnIndex }),
-        ...lineOf(state, form.line),
+        ...lineOf(state, form.line, seenOfLine),
       };
       const transcript: Transcript = {
         id,
@@ -1287,6 +1331,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.post("/api/uploads/:uploadId/chunks/:index", chunkLimit, async (c) => {
     if (!c.req.header("x-access-code")) return c.json({ error: "bad_code" }, 403);
     const uploadId = c.req.param("uploadId") ?? "";
+    const calling = uploadOwner(uploadId);
+    if (calling && line.knows(calling)) line.heard(calling, nowMs());
     const index = Number(c.req.param("index"));
     const total = Number(c.req.header("x-total-chunks") ?? "0");
     const digest = c.req.header("x-chunk-sha256") ?? "";
@@ -1969,7 +2015,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         JSON.stringify(definition, null, 2),
         candidateLink,
         await sessionSummaries(id),
-        harnessEnabled(deps.voiceHarnessDefinitions, id),
+        voiceHarnessOn(definition),
         await checksFor(definition),
         stored ? await store.review(id) : null,
         definitionRevision(definition),
