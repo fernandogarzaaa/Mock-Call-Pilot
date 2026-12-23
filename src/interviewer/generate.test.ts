@@ -54,6 +54,14 @@ describe("generating a mock call", () => {
     expect(openQuestions[0]).toBe("What e-mail should the invite go to?");
   });
 
+  it("replaces a spoken line that names a time the brief never gave", async () => {
+    const answer = gutterAnswer();
+    answer.harness.close.final = "See you at 4 PM, {day}.";
+    const { definition, openQuestions } = await generateDefinition(answering(answer), GUTTER_BRIEF);
+    expect(definition.harness?.close?.final).not.toContain("4 PM");
+    expect(openQuestions.join("\n")).toContain("See you at 4 PM");
+  });
+
   it("asks once more with the problems listed, and keeps the repaired answer", async () => {
     const wordy = { ...gutterAnswer(), opening: "Welcome to this practice call. ".repeat(8) };
     const generator = answering(wordy, gutterAnswer());

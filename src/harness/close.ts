@@ -76,7 +76,7 @@ function checkAddress(turn: Turn): { line: string; right: boolean } | null {
   );
   if (read.length === 0) return null;
   const said = read.map(addressIn).find((address) => address !== null);
-  if (said?.endsWith(key)) {
+  if (said === key) {
     return { line: say(turn.spoken, YES), right: true };
   }
   return { line: `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`, right: false };

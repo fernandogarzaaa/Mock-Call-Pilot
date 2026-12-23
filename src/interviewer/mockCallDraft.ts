@@ -116,6 +116,8 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     if (!kept) leftOut.push(line);
     return kept;
   };
+  // A required spoken line with a time the brief never gave is replaced, never kept.
+  const safe = (line: string, fallback: string): string => (timed(line) ? line : fallback);
   const pickup = fields(raw.pickup);
   const figures = fields(raw.figures);
   const close = fields(raw.close);
@@ -125,7 +127,7 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
   if (!zoneGiven) leftOut.push(`${zone} time`);
   const askTimes = texts(close.askTimes);
   const askable = askTimes.filter(timed);
-  const materials = texts(fields(raw.materials).lines);
+  const materials = texts(fields(raw.materials).lines).filter(timed);
   const doubts = texts(figures.lines);
   const approved = texts(figures.approved);
   const script = filled({
@@ -138,17 +140,17 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
       text(pickup.casual) && text(pickup.formal)
         ? { casual: text(pickup.casual), formal: text(pickup.formal) }
         : undefined,
-    intro: text(raw.intro),
+    intro: safe(text(raw.intro), ""),
     objections: list(raw.objections)
       .map(fields)
       .map((given) => {
-        const line = text(given.line);
+        const line = safe(text(given.line), "I am not sure about that.");
         const own = [line, ...texts(given.again)].join(" ");
         return filled({
           topic: slug(given.topic),
           label: text(given.label),
           line,
-          again: texts(given.again),
+          again: texts(given.again).filter(timed),
           keywords: words(given.keywords),
           need: given.need,
           after: given.after,
@@ -159,24 +161,26 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
       }),
     facts: list(raw.facts)
       .map(fields)
-      .filter((given) => stated(text(given.line)))
+      .filter((given) => stated(text(given.line)) && timed(text(given.line)))
       .map((given) =>
         filled({
           id: slug(given.id),
           keywords: words(given.keywords),
           line: text(given.line),
-          again: texts(given.again).filter((line) => !unsupported(line, input.material)),
+          again: texts(given.again).filter(
+            (line) => !unsupported(line, input.material) && timed(line),
+          ),
         }),
       ),
-    persona: texts(raw.persona).filter(stated),
-    offProduct: texts(raw.offProduct),
-    backToTopic: texts(raw.backToTopic),
+    persona: texts(raw.persona).filter(stated).filter(timed),
+    offProduct: texts(raw.offProduct).filter(timed),
+    backToTopic: texts(raw.backToTopic).filter(timed),
     materials: materials.length > 0 ? { lines: materials } : undefined,
     figures: doubts.length > 0 ? { approved: approved.filter(stated), lines: doubts } : undefined,
-    silence: texts(raw.silence),
-    noQuestions: text(raw.noQuestions),
+    silence: texts(raw.silence).filter(timed),
+    noQuestions: safe(text(raw.noQuestions), ""),
     close: {
-      agree: text(close.agree),
+      agree: safe(text(close.agree), "Okay, that works."),
       askTimes: askable.length > 0 || askTimes.length === 0 ? askable : [ASK_TIME],
       ...filled({
         times: list(close.times)
@@ -189,15 +193,15 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
           }),
         zone: zoneGiven ? zone : "",
       }),
-      pick: text(close.pick),
+      pick: safe(text(close.pick), "That time works."),
       otherTime: texts(close.otherTime).filter(timed),
       invite: {
-        confirm: text(invite.confirm),
+        confirm: safe(text(invite.confirm), "Did the invite come through?"),
         needsAsk: invite.needsAsk === true,
-        noted: text(invite.noted),
+        noted: safe(text(invite.noted), "Got it, thanks."),
       },
-      final: text(close.final),
-      goodbye: text(close.goodbye),
+      final: safe(text(close.final), "Confirmed, thank you. Talk then."),
+      goodbye: safe(text(close.goodbye), "Thanks, goodbye."),
     },
   });
   return { ...script, onTopicWords: words(raw.onTopicWords), offTopicWords: [] };

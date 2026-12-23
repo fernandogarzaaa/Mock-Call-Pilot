@@ -297,7 +297,9 @@ export const asksAddress = (sentence: string): boolean =>
 
 const SPOKEN_ADDRESS = /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )[a-z]{2,}\b/i;
 export const addressIn = (text: string): string | null => {
-  const plain = text.replace(/,? with (?:an?|no) \w+,?/gi, "");
+  const plain = text
+    .replace(/,? with (?:an?|no) \w+,?/gi, "")
+    .replace(/\b(?:so\s+)?(?:that'?s|it'?s)\s+(?=[\w.-]+(?:@| at ))/gi, "");
   const said = SPOKEN_ADDRESS.exec(
     plain.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1"),
   )?.[0];
