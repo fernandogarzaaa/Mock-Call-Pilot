@@ -74,7 +74,7 @@ describe("once the meeting is agreed", () => {
     "do you have the invite now yes or no",
   ])("says yes when asked again about an invite it has: %s", async (text) => {
     for (const def of [boats, cafe]) {
-      expect(await says(def, invited, text)).toMatch(/it's here|see it|got it/);
+      expect(await says(def, invited, text)).toMatch(/it's here|see it|got it|accept/);
     }
   });
 
@@ -348,4 +348,54 @@ it("still sees a speech-to-text outage when the prospect filled a silence in bet
     { ...turn, index: 3, fallbackCause: "stt_error" },
   );
   expect(transcriptionOutage(state)).toBe(true);
+});
+
+describe("the last slips from the replayed calls", () => {
+  it.each(["Wednesday the 9th at 11, Central", "Friday the 11th at 4 Central"])(
+    "hears a time zone, not an amount in cents: %s",
+    async (when) => {
+      const step = await hears(boats, pitched, `Can I get you ten minutes, ${when}?`);
+      expect(boats.harness?.figures?.lines).not.toContain(step.displayText);
+      expect(step.state.interview?.figureTurns ?? 0).toBe(0);
+    },
+  );
+
+  it("still doubts a real amount", async () => {
+    const step = await hears(boats, pitched, "It's only 85 cents a booking.");
+    expect(step.state.interview?.figureTurns).toBe(1);
+  });
+
+  it("does not accept an invite that went to the wrong address", async () => {
+    const step = await hears(
+      boats,
+      booked,
+      "So that's theo at salty grass dot com. I just sent it. Can you open it and hit accept?",
+    );
+    expect(step.displayText).toBe("No, theo@saltgrass.example");
+    expect(step.state.interview?.inviteSent).toBeFalsy();
+  });
+
+  it("does not call an address right when it cannot follow it", async () => {
+    const text =
+      "Let me read that back, theo at salty grass, all one word, dot com. Is that right?";
+    expect(await says(boats, booked, text)).toBe("No, theo@saltgrass.example");
+  });
+
+  it("gives the email when it is asked for in the middle of a sentence", async () => {
+    const text = "okay. i will send you invite in the email, what is your email sir";
+    const step = await hears(boats, booked, text);
+    expect(step.displayText).toBe("theo@saltgrass.example");
+    expect(step.state.interview?.inviteSent).toBeFalsy();
+  });
+
+  it("says it accepted when asked about accepting", async () => {
+    expect(await says(boats, invited, "so you accept already sir? or not yet")).toMatch(/accept/i);
+  });
+
+  it("answers the question asked, not the words around it", async () => {
+    const text = "I know you have people on the dock. So how many boats are out there?";
+    const line = await says(boats, { ...pitched, raisedBankIds: ["launching"] }, text);
+    expect(line).toContain("Thirty kayaks");
+    expect(line).not.toContain("Four guides");
+  });
 });

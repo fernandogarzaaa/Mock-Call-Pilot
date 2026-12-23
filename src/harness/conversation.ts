@@ -254,7 +254,9 @@ export function hear(text: string, agreed = false): Heard {
     : rest.filter((sentence) => asksToClose(sentence) || namesTime(sentence));
   const questions = rest.filter(
     (sentence) =>
-      isQuestion(sentence) && (agreed || !asks.includes(sentence)) && !asksPermission(sentence),
+      (isQuestion(sentence) || asksAddress(sentence)) &&
+      (agreed || !asks.includes(sentence)) &&
+      !asksPermission(sentence),
   );
   return {
     text,
@@ -656,7 +658,10 @@ async function answer(turn: Turn): Promise<Answer | null> {
   const asked = heard.questions.map(withoutDisclaimers).join(" ");
   const last = heard.questions.at(-1) ?? "";
   const address = heard.questions.some(asksAddress);
-  const facts = inOrder(scenario.facts, asked)
+  const known = heard.questions.flatMap((question) =>
+    inOrder(scenario.facts, withoutDisclaimers(question)),
+  );
+  const facts = [...new Set(known)]
     .filter((fact) => address || !/^e-?mail/i.test(fact.id) || !asksReceipt(last))
     .slice(0, 2)
     .map((fact) => turn.bankLine(fact));
@@ -673,6 +678,7 @@ async function answer(turn: Turn): Promise<Answer | null> {
     const said = progress.raisedBankIds?.includes(topic.topic);
     const reply = said && facts.length === 0 ? await turn.respond() : null;
     if (reply) return { text: reply, from: null };
+    if (said && facts.length > 0) return { text: facts.join(" "), from: null };
     return { text: join(...facts, topicLine(turn, topic)), from: topic };
   }
   if (facts.length > 0) return { text: facts.join(" "), from: null };
@@ -697,13 +703,14 @@ async function answer(turn: Turn): Promise<Answer | null> {
     !says(scenario.anchors, asked) &&
     wordsOf(asked).length >= 5;
   const chats = (progress.chatTurns ?? 0) + 1;
+  const limit = turn.open ? 2 * CHAT_LIMIT : CHAT_LIMIT;
   if (strays) progress.chatTurns = chats;
   if (told && !progress.agreed) {
-    const reply = strays && chats > CHAT_LIMIT ? null : await turn.respond();
+    const reply = strays && chats > limit ? null : await turn.respond();
     return reply ? { text: reply, from: null, own: true } : null;
   }
   if (strays) {
-    const reply = progress.introduced && chats <= CHAT_LIMIT ? await turn.respond() : null;
+    const reply = progress.introduced && chats <= limit ? await turn.respond() : null;
     if (reply) return { text: reply, from: null, own: true };
     return { text: say(turn.spoken, scenario.config?.offProduct ?? OFF_TOPIC_LINES), from: null };
   }

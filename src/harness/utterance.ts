@@ -284,20 +284,23 @@ export const sendsIt = (text: string): boolean => {
 };
 export const asksReceipt = (text: string): boolean => RECEIPT.test(text);
 const INVITE_GOT = /\b(?:receiv\w+|got|get|accept\w*) (?:the|my|that|it|our)\b/i;
+const ASKS_ADDRESS_PLAINLY =
+  /\b(?:what(?:'?s| is)?|which(?: is)?|give me|need) (?:your|ur|the best|the right|the) (?:e-?mail|address)\b/i;
 const ASKS_ADDRESS =
   /\b(?:what|which|where|give me|have|got|get|need|confirm|spell|use)\b[^.?!]{0,60}\b(?:e-?mail|address|send)\b/i;
 export const asksAddress = (sentence: string): boolean =>
   /\b(?:e-?mail|address|where)\b/i.test(sentence) &&
-  isQuestion(sentence) &&
+  (isQuestion(sentence) || ASKS_ADDRESS_PLAINLY.test(sentence)) &&
   !INVITE_GOT.test(sentence) &&
-  ASKS_ADDRESS.test(sentence) &&
+  (ASKS_ADDRESS.test(sentence) || ASKS_ADDRESS_PLAINLY.test(sentence)) &&
   !/\b(?:check|open|look (?:in|at)|see|in your e-?mail|spam)\b/i.test(sentence);
 
 const SPOKEN_ADDRESS =
   /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )(?:com|org|net|gov|us|co)\b/i;
 export const addressIn = (text: string): string | null => {
+  const plain = text.replace(/,? with (?:an?|no) \w+,?/gi, "");
   const said = SPOKEN_ADDRESS.exec(
-    text.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1"),
+    plain.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1"),
   )?.[0];
   if (!said) return null;
   const plainly = said
@@ -333,7 +336,7 @@ function splitClean(text: string): string[] {
 }
 
 const FIGURE =
-  /(\$\s?\d[\d,.]*(?:\s*(?:hundred|thousand|million|k)\b)?)|(\d[\d,.]*)\s*(?:cents?|dollars?|bucks|percent|%)|\b((?:[a-z]+[- ])?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand))\s+(?:cents?|dollars?|bucks|percent)\b/gi;
+  /(\$\s?\d[\d,.]*(?:\s*(?:hundred|thousand|million|k)\b)?)|(\d[\d,.]*)\s*(?:(?:cents?|dollars?|bucks|percent)\b|%)|\b((?:[a-z]+[- ])?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|fifteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand))\s+(?:cents?|dollars?|bucks|percent)\b/gi;
 
 const PRICED =
   /\b(?:price|cost|fee|charge)s?(?: is| are|'s| would be| will be)? (?:only |just |about |around )?(?:(?:a|one|two|three|four|five|six|seven|eight|nine|ten|twenty|thirty|fifty) (?:hundred|thousand|cents?|dollars?)|\d)/i;

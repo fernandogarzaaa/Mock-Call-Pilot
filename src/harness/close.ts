@@ -61,18 +61,24 @@ const weekday = (slot: Slot): string => {
   return /^(?:to(?:day|morrow)|the )/i.test(day) ? day.toLowerCase() : day || "then";
 };
 
-function checkAddress(turn: Turn): string | null {
-  const said = turn.heard.sentences
-    .filter((sentence) => !/\b(?:from|my|our|me|website)\b/i.test(sentence))
-    .map(addressIn)
-    .find((address) => address !== null);
-  if (!said) return null;
+const ACCEPTED = ["Yep, accepted.", "Yeah, I accepted it.", "Yes, I hit accept."];
+
+function checkAddress(turn: Turn): { line: string; right: boolean } | null {
+  const read = turn.heard.sentences.filter(
+    (sentence) =>
+      /@|\bdot (?:com|org|net|gov)\b/i.test(sentence) &&
+      !/\b(?:from|my|our|website)\b/i.test(sentence),
+  );
+  if (read.length === 0) return null;
+  const said = read.map(addressIn).find((address) => address !== null);
   const own = turn.scenario.facts
     .map((fact) => ({ fact, address: /[\w.-]+@[\w-]+(?:\.[\w-]+)+/.exec(fact.line)?.[0] }))
     .find((entry) => entry.address);
   if (!own?.address) return null;
-  if (said.endsWith(own.address.toLowerCase())) return say(turn.spoken, YES);
-  return `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`;
+  if (said?.endsWith(own.address.toLowerCase())) {
+    return { line: say(turn.spoken, YES), right: true };
+  }
+  return { line: `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`, right: false };
 }
 
 export function arrangeMeeting(
@@ -149,18 +155,20 @@ export function arrangeMeeting(
 
   const time = settled();
   const told = heard.sentences.filter((sentence) => !asksAddress(sentence)).join(" ");
-  const receipt = asksReceipt(told) && ARRIVAL.test(told);
-  const sends = mentionsInvite(told) || sendsIt(told);
+  const receipt = readBack?.right !== false && asksReceipt(told) && ARRIVAL.test(told);
+  const misread = readBack?.right === false;
+  const sends = !misread && (mentionsInvite(told) || sendsIt(told));
   const last = heard.sentences.findLast(isQuestion);
   if (time && sends) progress.inviteSent = true;
-  if (readBack) add(readBack);
+  if (readBack) add(readBack.line);
   if (time && progress.inviteSent && progress.confirmedTurnIndex === undefined) {
     if (receipt || (sends && !close.invite.needsAsk)) {
       progress.confirmedTurnIndex = turn.base.index;
       add(close.invite.confirm);
     } else if (sends && parts.length === 0 && !given) add(close.invite.noted);
   } else if (time && receipt && (!last || (asksReceipt(last) && ARRIVAL.test(last)))) {
-    add(say(spoken, progress.inviteSent ? SEEN : NOT_YET));
+    const got = /\baccept/i.test(last ?? told) ? ACCEPTED : SEEN;
+    add(say(spoken, progress.inviteSent ? got : NOT_YET));
   }
   const words = wordsOf(heard.statements).length;
   const plain = !sends && offered.length === 0 && !asksReceipt(text) && !signsOff(text);
