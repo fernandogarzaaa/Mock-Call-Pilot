@@ -452,3 +452,29 @@ describe("the last slips from the replayed calls", () => {
     });
   });
 });
+
+describe("times offered as a statement", () => {
+  const ready = {
+    ...pitched,
+    raisedBankIds: cafe.harness?.objections.map((objection) => objection.topic) ?? [],
+    handledBankIds: cafe.harness?.objections.map((objection) => objection.topic) ?? [],
+  };
+
+  it.each([
+    [{ asked: true }, "I had Tuesday at ten in the morning, or Wednesday at two in the afternoon."],
+    [
+      {},
+      "I have Tuesday at ten, or Wednesday at two in the afternoon. Which one's easier for you?",
+    ],
+  ])("picks one of them (%j): %s", async (progress, line) => {
+    const { state } = await hears(cafe, { ...ready, ...progress }, line);
+    expect(state.interview?.agreed).toBe(true);
+    expect(state.interview?.slot?.day).toMatch(/tuesday/i);
+  });
+
+  it("still waits for an answer to an open concern", async () => {
+    const open = { ...about("own-washer"), asked: true };
+    const { state } = await hears(cafe, open, "I had Tuesday at ten, or Wednesday at two.");
+    expect(state.interview?.agreed).toBeFalsy();
+  });
+});
