@@ -1,5 +1,6 @@
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import { harnessLines } from "../interviewer/definition.ts";
+import { stillNeeded } from "../scriptcall/script.ts";
 import { checkReply } from "./gate.ts";
 import { says } from "./match.ts";
 import { type Objection, scenarioFor } from "./scenario.ts";
@@ -79,6 +80,9 @@ export interface DefinitionLint {
 export function lintDefinition(def: InterviewDefinition): DefinitionLint {
   const errors: string[] = [];
   const warnings: string[] = [];
+  if (def.script) {
+    return { errors: stillNeeded(def.script).map((gap) => `${gap.what} ${gap.why}`), warnings };
+  }
   const { profile, objections, known, config, close } = scenarioFor(def);
   if (def.opening.trim().length > 120) errors.push("opening too long, greeting only");
   if (def.opening.split("?").length > 2) warnings.push("opening asks multiple questions");

@@ -36,13 +36,26 @@ const status = (reached: boolean, done: boolean): StageStatus => {
   return reached ? "missed" : "not_reached";
 };
 
+const concernsOf = (
+  def: InterviewDefinition,
+): { topic: string; line: string; required: boolean }[] =>
+  def.script
+    ? def.script.concerns.map(({ id, line, need }) => ({
+        topic: id,
+        line,
+        required: need === "required",
+      }))
+    : scenarioFor(def).objections;
+
 export function callFacts(
   def: InterviewDefinition,
   progress: InterviewProgress | undefined,
 ): CallFacts | null {
   const outcome = callOutcome(progress);
-  if (!def.harness?.close || progress?.raisedBankIds === undefined || !outcome) return null;
-  const { objections } = scenarioFor(def);
+  if (!(def.harness?.close || def.script) || progress?.raisedBankIds === undefined || !outcome) {
+    return null;
+  }
+  const objections = concernsOf(def);
   const { raisedBankIds: raised, handledBankIds: handled = [] } = progress;
   const { asked, agreed, time, invite } = outcome;
   const settled = time !== null;

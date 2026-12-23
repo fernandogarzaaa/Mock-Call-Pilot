@@ -175,6 +175,8 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("inviteSent", flag),
       ...keep("sendOver", flag),
       ...keep("harnessEnabled", flag),
+      ...keep("scriptCall", flag),
+      ...keep("scriptCall", flag),
       ...(slot
         ? {
             slot: {
@@ -210,7 +212,8 @@ export function toPractice(session: SessionState): PracticeState {
     usedObjections: session.usedObjections,
     turns: session.turns.map((turn) => {
       const { callerReply: _hidden, ...prospect } = turn.prospect;
-      return { ...turn, prospect };
+      const { meaning: _meaning, ...rest } = turn;
+      return { ...rest, prospect };
     }),
     startedAt: session.startedAt,
   };
