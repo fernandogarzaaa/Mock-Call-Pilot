@@ -178,6 +178,27 @@ describe("a prospect nobody could hear", () => {
     ]);
   });
 
+  const cut: [string, number] = ["interrupted", 410];
+  const heard: [string, number] = ["played", 1500];
+
+  it("allows a candidate who pauses inside each answer, and a burst of noise at the start", () => {
+    expect(reasons([heard, cut, cut, heard, cut, cut, heard, cut, cut, heard])).toEqual([]);
+    expect(reasons([cut, heard])).toEqual([]);
+    expect(reasons([cut, cut, heard])).toEqual([]);
+    expect(reasons([cut, cut, cut, heard, heard, heard])).toEqual([]);
+  });
+
+  it("still refuses a call where the prospect hardly got a word in", () => {
+    for (const lines of [
+      [cut],
+      [cut, cut],
+      [cut, cut, cut, heard, heard],
+      [heard, cut, cut, cut, heard, cut, cut, cut],
+    ]) {
+      expect(reasons(lines)).toEqual(["prospect_cut_off"]);
+    }
+  });
+
   it("allows ordinary talking over, and a short line that played to its end", () => {
     expect(
       reasons([
