@@ -9,19 +9,21 @@ export interface CallRules {
   droppedLineIsRedone: boolean;
   /** Every other finished call is the candidate's one final. */
   oneFinal: boolean;
+  madeUpClaimIsHeld: boolean;
 }
 
 export const CALL_RULES: Readonly<CallRules> = {
   advanceNeedsMeeting: true,
   droppedLineIsRedone: true,
   oneFinal: true,
+  madeUpClaimIsHeld: false,
 };
 
 export type Recommendation = "advance" | "hold" | "pass";
 
 export interface Verdict {
   recommendation: Recommendation | null;
-  heldFor?: "no_meeting";
+  heldFor?: "no_meeting" | "made_up_claim";
 }
 
 /** `meeting` is undefined for a call that has none to book, and null when nobody could tell. */
@@ -35,6 +37,16 @@ export function verdict(
     return { recommendation: "hold", heldFor: "no_meeting" };
   }
   return { recommendation: fromScore };
+}
+
+export function verdictOnClaims(
+  soFar: Verdict,
+  madeUp: string[],
+  rules: CallRules = CALL_RULES,
+): Verdict {
+  return rules.madeUpClaimIsHeld && madeUp.length > 0 && soFar.recommendation === "advance"
+    ? { recommendation: "hold", heldFor: "made_up_claim" }
+    : soFar;
 }
 
 export const mustRedo = (state: Pick<SessionState, "line">, rules: CallRules = CALL_RULES) =>

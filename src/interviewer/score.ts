@@ -36,6 +36,7 @@ export interface CompetencyScore {
   /** True when the competency was never observed. Score must not punish absence. */
   notObserved?: boolean;
   missed?: boolean;
+  unsure?: boolean;
 }
 
 export interface HumanOverride {
@@ -58,6 +59,9 @@ export interface ScoreCard {
   coverage: number;
   summary: string;
   /** Why scoring is unavailable. Present only when status is unavailable. */
+  unsure?: string[];
+  wholeCall?: { outcome: "reached" | "not_reached" | "cut_short"; why: string };
+  invented?: string[];
   unavailableReason?: string;
   retryable?: boolean;
   /** Human reviewer override. Wins over model recommendation in display. */

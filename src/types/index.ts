@@ -96,6 +96,7 @@ export interface CallTurn {
   echo?: boolean;
   cutIn?: boolean;
   silent?: boolean;
+  meaning?: string;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
@@ -138,6 +139,7 @@ export interface InterviewProgress {
   pushyTurns?: number;
   confirmedTurnIndex?: number;
   harnessEnabled?: boolean;
+  scriptCall?: boolean;
 }
 
 /** What happened when the page tried to speak one prospect line. Recorded per turn so a

@@ -10,6 +10,7 @@ interface ContentBlock {
 interface GeneratorResponse {
   stop_reason: string | null;
   content: ContentBlock[];
+  usage?: unknown;
 }
 interface RequestOptions {
   timeout: number;

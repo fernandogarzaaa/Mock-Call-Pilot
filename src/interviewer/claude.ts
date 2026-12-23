@@ -1,4 +1,5 @@
 import type { GeneratorClient } from "../prospect/claude.ts";
+import type { AskAi } from "../scriptcall/ai.ts";
 import type { CallTurn } from "../types/index.ts";
 import type { CallFacts } from "./callFacts.ts";
 import { CALL_STAGES, definitionRevision, type InterviewDefinition } from "./definition.ts";
@@ -294,8 +295,13 @@ async function askJson(
   schema: Record<string, unknown>,
   timeoutMs: number,
   maxTokens: number,
+  onUsage?: (usage: unknown) => void,
 ): Promise<unknown> {
-  let response: { stop_reason: string | null; content: { type: string; text?: string }[] };
+  let response: {
+    stop_reason: string | null;
+    content: { type: string; text?: string }[];
+    usage?: unknown;
+  };
   try {
     response = await client.beta.messages.create(
       {
@@ -319,6 +325,7 @@ async function askJson(
     );
     throw new InterviewerError(isTimeout(err) ? "interviewer_timeout" : "interviewer_error");
   }
+  onUsage?.(response.usage);
   if (response.stop_reason === "refusal") throw new InterviewerError("interviewer_refusal");
   const block = response.content.find((b) => b.type === "text");
   if (block === undefined || typeof block.text !== "string") {
@@ -459,4 +466,29 @@ export class ClaudeDefinitionGenerator implements DefinitionGenerator {
       throw new GenerationUnavailable(`Definition generation failed (${kind}). Try again.`);
     }
   }
+}
+
+export function claudeAi(client: GeneratorClient, model: string, liveModel: string): AskAi {
+  return async ({ name, system, message, format, effort, timeoutMs, maxTokens }) => {
+    const live = name === "prospect" || name === "candidate";
+    const started = Date.now();
+    let usage: unknown;
+    try {
+      return await askJson(
+        client,
+        live ? liveModel : model,
+        effort,
+        system,
+        message,
+        format,
+        timeoutMs,
+        maxTokens,
+        (given) => {
+          usage = given;
+        },
+      );
+    } finally {
+      console.info(JSON.stringify({ event: "ai_job", name, ms: Date.now() - started, usage }));
+    }
+  };
 }

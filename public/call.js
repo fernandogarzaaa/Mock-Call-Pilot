@@ -1891,7 +1891,11 @@ async function upload() {
   if (typeof result?.url === "string") {
     state.link = result.url;
     state.redo = result.redo === true;
-    state.stopped = Boolean(result.incompleteReasons?.includes("transcription_failed"));
+    state.stopped = Boolean(
+      result.incompleteReasons?.some((reason) =>
+        ["transcription_failed", "prospect_unavailable"].includes(reason),
+      ),
+    );
     state.warning =
       result.receipt === "incomplete" && !state.stopped && !state.redo
         ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."

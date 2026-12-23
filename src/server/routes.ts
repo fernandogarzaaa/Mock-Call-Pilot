@@ -36,10 +36,12 @@ import type { DefinitionGenerator, GeneratedDraft } from "../interviewer/generat
 import {
   GenerationUnavailable,
   generateDefinition,
+  type IngestInput,
   slugify,
   UnavailableGenerator,
 } from "../interviewer/generate.ts";
 import {
+  MAX_SILENCES,
   nextCutIn,
   recordCutIn,
   replyText,
@@ -54,6 +56,8 @@ import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
 import { DefinitionRegistry, DefinitionStore } from "../interviewer/store.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
+import type { AskAi } from "../scriptcall/ai.ts";
+import { prospectOutage, scriptTurn, startScriptCall } from "../scriptcall/turn.ts";
 import { speechChunks, splitSpeechText } from "../tts/chunk.ts";
 import { callLines, warmVoice } from "../tts/warm.ts";
 import type {
@@ -95,6 +99,7 @@ import {
   parsePracticeState,
   toPractice,
 } from "./practice.ts";
+import { type PreparedScript, ScriptSetup } from "./scriptSetup.ts";
 import {
   Maintenance,
   PILOT_SCOPE,
@@ -112,6 +117,7 @@ import {
   adminIngestedPage,
   adminLoginPage,
   adminNewPage,
+  adminScriptReadyPage,
   callShell,
   INLINE_SCRIPT_HASHES,
   messagePage,
@@ -129,6 +135,8 @@ export interface AppDeps {
   /** Client interview definitions by id. Empty runs the mock call only. */
   definitions?: Map<string, InterviewDefinition>;
   voiceHarnessDefinitions?: string;
+  ai?: AskAi;
+  aiCalls?: string;
   interviewer?: Interviewer;
   scorer?: Scorer;
   /** Gates ingestion, activation and the dashboard. Unset disables admin routes. */
@@ -152,6 +160,8 @@ const SAVED_NOTICES: Record<string, string> = {
   "new-code":
     "Saved with a new candidate code. The old code no longer opens this call, so send candidates the new one. Final calls already under way carry on. Practice calls have to start again with the new code.",
   "same-code": "Saved. The candidate code is the same as before.",
+  script:
+    "The new script is saved and switched off while the AI tests it with practice callers. Activate it again when that is done.",
   active: "Activated. Candidates with the code can open the link now.",
 };
 
@@ -457,6 +467,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const repoDefinitions = deps.definitions ?? new Map<string, InterviewDefinition>();
   const store = new DefinitionStore(storage, now);
   const registry = new DefinitionRegistry(repoDefinitions, store);
+  const scripts =
+    deps.ai && deps.aiCalls?.trim()
+      ? new ScriptSetup(deps.ai, storage, store, (record) => registry.edited(record), now)
+      : null;
   const interviewer = deps.interviewer ?? new FakeInterviewer();
   const scorer = deps.scorer ?? new UnavailableScorer();
   const generator = deps.generator ?? new UnavailableGenerator();
@@ -474,6 +488,36 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       ? (state.interview.harnessEnabled ??
         harnessEnabled(deps.voiceHarnessDefinitions, state.interview.definitionId))
       : (state.harness ?? harnessEnabled(deps.voiceHarnessDefinitions, undefined));
+  const aiCall = (def: InterviewDefinition): boolean =>
+    Boolean(deps.ai && def.script && harnessEnabled(deps.aiCalls, def.id));
+  const freshCall = (def: InterviewDefinition, id: string, name: string): SessionState =>
+    aiCall(def)
+      ? startScriptCall(freshInterviewState(def, id, name, now()))
+      : freshInterviewState(
+          def,
+          id,
+          name,
+          now(),
+          harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+        );
+  const definitionTurn = (
+    def: InterviewDefinition,
+    state: SessionState,
+    input: TurnInput,
+    clientMs: number,
+    practice: boolean,
+  ) =>
+    deps.ai && def.script && state.interview?.scriptCall
+      ? scriptTurn(deps.ai, def, def.script, state, input, clientMs)
+      : interviewTurnStep(def, state, input, clientMs, interviewer, harnessFor(state), practice);
+  const silentTurn = async (def: InterviewDefinition, state: SessionState, clientMs: number) => {
+    if (!(deps.ai && def.script && state.interview?.scriptCall)) {
+      return silentStep(def, state, clientMs);
+    }
+    const quiet = state.turns.slice(-MAX_SILENCES).filter((turn) => turn.silent).length;
+    if (state.endReason !== undefined || quiet === MAX_SILENCES) return null;
+    return scriptTurn(deps.ai, def, def.script, state, { silence: true }, clientMs);
+  };
   const harnessChunks = (text: string, def: InterviewDefinition | null | undefined): string[] =>
     speechChunks(text, def ? scriptedLines(def) : []);
   const startSpeaking = (
@@ -486,13 +530,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (voice && first) synthesizer.synthesize(first, voice).catch(() => undefined);
   };
   const cutInOffer = (def: InterviewDefinition | null | undefined, state: SessionState) => {
-    if (!def?.harness || !harnessFor(state)) return {};
+    if (!(def?.harness || (def?.script && state.interview?.scriptCall)) || !harnessFor(state)) {
+      return {};
+    }
     const text = nextCutIn(def, state);
     return { cutIn: text === null ? null : { text, token: speechToken(speechSecret, text) } };
   };
   const startOffers = (def: InterviewDefinition, state: SessionState) => ({
     ...cutInOffer(def, state),
-    ...(harnessFor(state) && silenceLines(def).length > 0 ? { silence: true } : {}),
+    ...(harnessFor(state) && (state.interview?.scriptCall || silenceLines(def).length > 0)
+      ? { silence: true }
+      : {}),
   });
   const usedCutIn = (
     def: InterviewDefinition | null | undefined,
@@ -695,13 +743,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (CALL_RULES.oneFinal && (await finalClaim(storage, def.id, name))) {
         return c.json({ error: "final_already_completed" }, 409);
       }
-      const state = freshInterviewState(
-        def,
-        id,
-        name,
-        now(),
-        harnessEnabled(deps.voiceHarnessDefinitions, def.id),
-      );
+      const state = freshCall(def, id, name);
       if (resolved.accessCodeHash) state.accessCodeHash = resolved.accessCodeHash;
       if (harnessFor(state)) Object.assign(state, await stampStart(def.id, name, id));
       await storage.putJson(stateKey(id), state, "0");
@@ -760,15 +802,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!resolved) return c.json({ error: "bad_definition" }, 422);
       if (!codeOpens(resolved, given.code)) return refuseCode(c);
       const def = resolved.definition;
-      const state = toPractice(
-        freshInterviewState(
-          def,
-          "practice",
-          "practice",
-          now(),
-          harnessEnabled(deps.voiceHarnessDefinitions, def.id),
-        ),
-      );
+      const state = toPractice(freshCall(def, "practice", "practice"));
       warmCall(def, given.voice);
       return c.json(
         {
@@ -824,7 +858,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (audio === null || silent) {
       const def = resolved?.definition;
       const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
-      const quiet = open ? silentStep(def, state, clientMs) : null;
+      const quiet = open ? await silentTurn(def, state, clientMs) : null;
       if (!quiet) return c.json({ error: "quiet" }, 409);
       startSpeaking(quiet.displayText, def, form.voice);
       return c.json({
@@ -846,15 +880,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             displayText: "",
             ended: true,
           }
-        : await interviewTurnStep(
-            resolved.definition,
-            state,
-            input,
-            clientMs,
-            interviewer,
-            harnessFor(state),
-            true,
-          )
+        : await definitionTurn(resolved.definition, state, input, clientMs, true)
       : await turnStep(
           config.script,
           config.maxCallMinutes,
@@ -976,7 +1002,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const maxMinutes = def ? def.maxCallMinutes : config.maxCallMinutes;
     if (audio === null || silent) {
       const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
-      const quiet = open ? silentStep(def, state, clientMs) : null;
+      const quiet = open ? await silentTurn(def, state, clientMs) : null;
       if (!quiet) return c.json({ error: "quiet" }, 409);
       startSpeaking(quiet.displayText, def, form.voice);
       try {
@@ -1004,7 +1030,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
               displayText: "",
               ended: true,
             }
-          : await interviewTurnStep(def, state, input, clientMs, interviewer, harnessFor(state))
+          : await definitionTurn(def, state, input, clientMs, false)
         : await turnStep(
             config.script,
             config.maxCallMinutes,
@@ -1144,11 +1170,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             dualTrackPresent: Boolean(prospectAudio && prospectAudio.length > 0),
           })
         : null;
-      const outage = transcriptionOutage(state);
+      const aiOutage = prospectOutage(state);
+      const outage = transcriptionOutage(state) || aiOutage;
       const reasons = [
         ...new Set([
           ...(gate ? [...gate.reasons, ...manifestCheck.reasons, ...mediaCheck.reasons] : []),
-          ...(outage ? ["transcription_failed"] : []),
+          ...(aiOutage ? ["prospect_unavailable"] : outage ? ["transcription_failed"] : []),
         ]),
       ];
       const complete = gate || outage ? reasons.length === 0 : undefined;
@@ -1734,16 +1761,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (problems.length > 0) return c.html(await adminNewPage(demo, problems), 422);
 
     const id = `${clientSlug}-${slugify(role)}`;
+    const input: IngestInput = {
+      id,
+      clientSlug,
+      clientName,
+      role,
+      mode: mode as "interviewer" | "mock-call",
+      material,
+    };
     let draft: GeneratedDraft;
+    let prepared: PreparedScript | null = null;
     try {
-      draft = await generateDefinition(generator, {
-        id,
-        clientSlug,
-        clientName,
-        role,
-        mode: mode as "interviewer" | "mock-call",
-        material,
-      });
+      if (scripts && mode === "mock-call") {
+        prepared = await scripts.prepare(input);
+        draft = { definition: prepared.definition, problems: [], openQuestions: [] };
+      } else {
+        draft = await generateDefinition(generator, input);
+      }
     } catch (error) {
       if (error instanceof GenerationUnavailable) {
         return c.html(await adminNewPage(demo, [error.message]), 503);
@@ -1762,6 +1796,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       }
       throw error;
     }
+    if (scripts && prepared) {
+      await scripts.startCheck(input, prepared);
+      return c.html(await adminScriptReadyPage(demo, prepared.definition, candidateCode), 201);
+    }
     const { problems: left, openQuestions, refusedScript } = draft;
     if (left.length > 0 || openQuestions.length > 0) {
       const problems = refusedScript ? left : [];
@@ -1771,6 +1809,42 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       await adminIngestedPage(demo, id, candidateCode, { problems: left, openQuestions }),
       201,
     );
+  });
+
+  app.post("/admin/definitions/:id/script", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const id = c.req.param("id");
+    const stored = await store.get(id);
+    if (!scripts || !stored?.definition.script) return c.notFound();
+    const material = typeof form.material === "string" ? form.material : "";
+    if (material.trim() === "" || material.length > MAX_MATERIAL_LENGTH) {
+      return definitionPage(c, id, "Not saved. The script is empty or too long.", 422);
+    }
+    const { client, role } = stored.definition;
+    const input: IngestInput = {
+      id,
+      clientSlug: client.slug,
+      clientName: client.name,
+      role,
+      mode: "mock-call",
+      material,
+    };
+    let prepared: PreparedScript;
+    try {
+      prepared = await scripts.prepare(input);
+    } catch (error) {
+      if (error instanceof GenerationUnavailable) {
+        return definitionPage(c, id, `Not saved. ${error.message}`, 422);
+      }
+      throw error;
+    }
+    const replaced = await store.replace(prepared.definition);
+    const off = replaced && (await store.setStatus(id, "draft"));
+    if (off) registry.edited(off);
+    await scripts.startCheck(input, prepared);
+    return c.redirect(`/admin/definitions/${id}?saved=script`, 303);
   });
 
   app.post("/admin/definitions/import", adminLimit, async (c) => {
@@ -1866,7 +1940,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const checksFor = async (def: InterviewDefinition): Promise<MockCallChecks | null> =>
     def.mode === "mock-call"
       ? {
-          hasScript: def.harness !== undefined,
+          hasScript: def.harness !== undefined || def.script !== undefined,
           ...lintDefinition(def),
           rehearsal: await rehearse(def),
         }
@@ -1900,6 +1974,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         stored ? await store.review(id) : null,
         definitionRevision(definition),
         notice,
+        definition.script
+          ? {
+              script: definition.script,
+              on: aiCall(definition),
+              check: (await scripts?.status(id)) ?? null,
+            }
+          : null,
       ),
       status,
     );
@@ -1927,6 +2008,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             ? definitionPage(c, id, "Not activated. The problems are listed below.", 422)
             : c.json({ error: "definition_lint", errors: lint.errors }, 422);
         }
+      }
+      if (stored?.definition.script && (await scripts?.status(id))?.status === "running") {
+        return definitionPage(c, id, "Not activated yet. The AI is still testing its setup.", 422);
       }
       if (form.withoutScript !== "1" && (await store.review(id))?.refusedScript !== undefined) {
         return definitionPage(c, id, "Not activated. Its generated script was refused.", 422);

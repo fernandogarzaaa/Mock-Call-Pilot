@@ -135,7 +135,7 @@ logged with a name and a reason. Everything a candidate leaves is deleted after
 
 ### Hiring rules
 
-`src/interviewer/rules.ts` holds three rules, each switched off by setting it to `false`:
+`src/interviewer/rules.ts` holds four rules, each switched on or off there:
 
 - `advanceNeedsMeeting`: a mock call with no meeting booked is held, whatever its score. The scorer
   reads whether one was booked from what both people meant and must quote the prospect. Without a
@@ -144,6 +144,9 @@ logged with a name and a reason. Everything a candidate leaves is deleted after
   take it again. The line counts as dropped when the candidate's answer could not reach the server
   and they ended the call before it came back. End Call on a working line is hanging up.
 - `oneFinal`: any other finished call with a complete recording is the candidate's one final.
+- `madeUpClaimIsHeld`: off. For calls assessed by the AI from a client's script, a price, saving,
+  customer or guarantee that the script does not back up holds the call. Until it is on, the review
+  page only shows the claim.
 
 ### Synthetic separation gate
 
@@ -211,6 +214,7 @@ Names only. Values go in the Render dashboard, never in the repo.
 | `SPEECH_SECRET` | live | signs spoken lines and practice state; without it a restart breaks calls in progress |
 | `REVIEWER_GRANT_SECRET` | live with the voice harness | signs review links |
 | `VOICE_HARNESS_DEFINITIONS` | voice harness | `pilot` and client ids, comma separated; clear it to roll back new calls |
+| `AI_CALLS` | AI calls, off when empty | client ids, comma separated, or `*`; a mock call pasted in `/admin` is then set up, tested, played and assessed by the AI from the script itself |
 | `REQUIRE_RECORDING_AUTH` | optional | `0` opens recordings to anyone with the link; on by default in live mode |
 | `PRACTICE_TURNS_PER_DAY` | optional | practice turns a day for the whole server, default 5000 |
 
