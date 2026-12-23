@@ -314,7 +314,19 @@ export function saysAddress(text: string, own: string): boolean {
   if (at < 0) return false;
   const before = said.slice(0, at).trim().split(/\s+/);
   const site = addressKey(said.slice(at).replace(/^(?:@| at )/i, ""));
-  return before.some((_, from) => `${addressKey(before.slice(from).join(" "))}@${site}` === own);
+  const lead = /^(?:so|that'?s|it'?s|the|my|your|email|address|is|at|to|for)$/i;
+  return before.some((_, from) => {
+    const rest = before.slice(from);
+    const spelled = rest.every(
+      (word) => /^[A-Za-z]$/.test(word) || /^(?:dash|hyphen|underscore)$/i.test(word),
+    );
+    const plain =
+      rest.length === 1 ||
+      spelled ||
+      rest.some((w) => /^(?:dash|hyphen|underscore)$/i.test(w)) ||
+      rest.slice(0, -1).every((w) => lead.test(w));
+    return plain && `${addressKey(rest.join(" "))}@${site}` === own;
+  });
 }
 export const addressKey = (address: string): string =>
   address

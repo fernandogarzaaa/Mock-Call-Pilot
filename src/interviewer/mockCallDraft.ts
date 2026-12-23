@@ -112,9 +112,15 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     return kept;
   };
   const timed = (line: string): boolean => {
-    const zones = ["eastern", "central", "mountain", "pacific"].filter((zone) =>
-      new RegExp(`\\b${zone}(?:\\s+time)?\\b`, "i").test(line),
-    );
+    const zoneNames: Record<string, string> = {
+      eastern: "eastern|EST|EDT|ET",
+      central: "central|CST|CDT|CT",
+      mountain: "mountain|MST|MDT|MT",
+      pacific: "pacific|PST|PDT|PT",
+    };
+    const zones = Object.entries(zoneNames)
+      .filter(([, pattern]) => new RegExp(`\\b(?:${pattern})(?:\\s+time)?\\b`, "i").test(line))
+      .map(([zone]) => zone);
     const kept =
       !namesOtherTime(line, input.material) &&
       zones.every((zone) => briefGivesZone(zone, input.material));
@@ -133,7 +139,7 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
   const askTimes = texts(close.askTimes);
   const askable = askTimes.filter(timed);
   const materials = texts(fields(raw.materials).lines).filter(timed);
-  const doubts = texts(figures.lines);
+  const doubts = texts(figures.lines).filter(timed);
   const approved = texts(figures.approved);
   const script = filled({
     maxWords: MAX_WORDS,

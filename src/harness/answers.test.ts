@@ -434,6 +434,7 @@ describe("the last slips from the replayed calls", () => {
       ["theo@saltgrass.co", "theo at saltgrass dot co dot uk, right?"],
       ["theo@saltgrass.edu", "So that's not-theo@saltgrass.edu, right?"],
       ["theo@saltgrass.edu", "I have mtheo@saltgrass.edu, is that right?"],
+      ["theo@saltgrass.edu", "So that's th eo at saltgrass dot edu, right?"],
     ])("%s is corrected when read back wrong: %s", async (address, text) => {
       expect(await says(written(address), booked, text)).toBe(`No, ${address}`);
     });

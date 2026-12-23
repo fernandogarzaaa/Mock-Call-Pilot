@@ -52,9 +52,12 @@ function slotsIn(text: string): Slot[] {
     });
 }
 
+const halfOf = (time?: string): string =>
+  /(am|pm|morning|afternoon|evening|night)\b/i.exec(time ?? "")?.[1]?.toLowerCase() ?? "";
 const covers = (given: Slot, said: Slot): boolean =>
   (!said.day || Boolean(given.day)) &&
   (!NUMBERED.test(said.day ?? "") || NUMBERED.test(given.day ?? "")) &&
+  (!/^(?:pm|afternoon|evening|night)$/.test(halfOf(said.time)) || Boolean(halfOf(given.time))) &&
   sameSlot(given, said);
 
 export function briefGivesTime(day: string, time: string, material: string): boolean {

@@ -21,6 +21,7 @@ describe("a meeting time the brief gives", () => {
   it.each([
     ["Tuesday", "10 AM", "A twenty minute kiln check."],
     ["Tuesday", "2 PM", TIMES],
+    ["Tuesday", "10 PM", TIMES],
     ["Tuesday, December 8", "10 AM", "Tuesday at 10 AM"],
     ["Thursday, December 8", "10 AM", "Tuesday, December 8 at 10 AM"],
     ["Friday", "9 AM", "Fri 2:30 pm\nMon 9 am"],
@@ -127,6 +128,26 @@ describe("the close of a generated mock call", () => {
     for (const left of ["Tuesday at 10 AM", "Eastern time", "Tuesday at 10 works", "Friday at 3"]) {
       expect(openQuestions.join("\n")).toContain(left);
     }
+  });
+
+  it("leaves out figure replies naming a time or zone abbreviation the brief never gave", () => {
+    const raw = answer(close) as { harness: Record<string, unknown> };
+    raw.harness.figures = {
+      approved: [],
+      lines: ["That number sounds high.", "Call me Friday at 3 EST.", "Try 10 AM CST."],
+    };
+    const { definition } = draftMockCall(
+      {
+        id: "marlow-sdr",
+        clientSlug: "marlow",
+        clientName: "Marlow",
+        role: "SDR",
+        mode: "mock-call",
+        material: "Marlow repairs kilns. Offer Tuesday at 10 Eastern.",
+      } as IngestInput,
+      raw,
+    );
+    expect(definition?.harness?.figures?.lines).toEqual(["That number sounds high."]);
   });
 
   it("keeps the times and the zone the brief gives", () => {
