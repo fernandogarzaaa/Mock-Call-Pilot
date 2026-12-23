@@ -1736,14 +1736,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const candidateCode = field("candidateCode") || randomBytes(9).toString("base64url");
     try {
-      await store.saveDraft(definition, candidateCode, material);
+      registry.edited(await store.saveDraft(definition, candidateCode, material));
     } catch (error) {
       if (error instanceof ConfigError) {
         return c.html(await adminNewPage(demo, error.problems), 409);
       }
       throw error;
     }
-    registry.invalidate();
     return c.html(await adminIngestedPage(demo, id, candidateCode), 201);
   });
 
@@ -1775,18 +1774,18 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (errors.length > 0) return refuse(errors);
     }
     const replaced = await store.replace(definition);
+    if (replaced) registry.edited(replaced);
     const candidateCode =
       (typeof form.candidateCode === "string" && form.candidateCode.trim()) ||
       randomBytes(9).toString("base64url");
     if (!replaced) {
       try {
-        await store.saveDraft(definition, candidateCode, "Imported by an admin.");
+        registry.edited(await store.saveDraft(definition, candidateCode, "Imported by an admin."));
       } catch (error) {
         if (error instanceof ConfigError) return refuse(error.problems, 409);
         throw error;
       }
     }
-    registry.invalidate();
     await appendAuditDurable(
       storage,
       {
@@ -1867,7 +1866,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     const record = id ? await store.setStatus(id, status) : null;
     if (!record) return c.notFound();
-    registry.invalidate();
+    registry.edited(record);
     return c.redirect(`/admin/definitions/${id}`, 303);
   };
   app.post("/admin/definitions/:id/activate", adminLimit, setStatus("active"));

@@ -204,6 +204,8 @@ export class DefinitionRegistry {
   readonly #now: () => number;
   readonly #opened = new Set<string>();
   #cache: { at: number; active: Map<string, ResolvedDefinition> } | null = null;
+  #loading: Promise<Map<string, ResolvedDefinition>> | null = null;
+  #edits = 0;
 
   constructor(
     repo: Map<string, InterviewDefinition>,
@@ -215,25 +217,56 @@ export class DefinitionRegistry {
     this.#now = now;
   }
 
-  invalidate(): void {
-    this.#cache = null;
+  edited(record: StoredDefinition): void {
+    this.#edits += 1;
+    if (!this.#cache) return;
+    const { id } = record.definition;
+    const active = new Map(this.#cache.active);
+    const shipped = this.#repo.get(id);
+    if (record.status === "active") active.set(id, resolve(record));
+    else if (shipped) active.set(id, { definition: shipped });
+    else active.delete(id);
+    this.#cache = { ...this.#cache, active };
   }
 
   async active(): Promise<Map<string, ResolvedDefinition>> {
-    if (this.#cache && this.#now() - this.#cache.at < REGISTRY_TTL_MS) return this.#cache.active;
+    const cache = this.#cache;
+    if (!cache) return this.#refresh();
+    if (this.#now() - cache.at >= REGISTRY_TTL_MS) {
+      this.#refresh().catch((error: unknown) => {
+        console.warn(JSON.stringify({ event: "definitions_stale", detail: String(error) }));
+      });
+    }
+    return cache.active;
+  }
+
+  #refresh(): Promise<Map<string, ResolvedDefinition>> {
+    this.#loading ??= this.#load().finally(() => {
+      this.#loading = null;
+    });
+    return this.#loading;
+  }
+
+  async #load(): Promise<Map<string, ResolvedDefinition>> {
+    for (;;) {
+      const edits = this.#edits;
+      const active = await this.#read();
+      if (edits !== this.#edits) continue;
+      this.#cache = { at: this.#now(), active };
+      return active;
+    }
+  }
+
+  async #read(): Promise<Map<string, ResolvedDefinition>> {
     const active = new Map<string, ResolvedDefinition>();
     for (const definition of this.#repo.values()) active.set(definition.id, { definition });
     if (this.#store) {
       const { records } = await this.#store.list();
       for (const record of records) {
         if (record.status !== "active") continue;
-        active.set(record.definition.id, {
-          definition: record.definition,
-          accessCodeHash: record.accessCodeHash,
-        });
+        active.set(record.definition.id, resolve(record));
       }
     }
-    this.#cache = { at: this.#now(), active };
     return active;
   }
 
@@ -262,6 +295,10 @@ export class DefinitionRegistry {
       hashes.some((hash) => this.codeOpens(hash, given))
     );
   }
+}
+
+function resolve(record: StoredDefinition): ResolvedDefinition {
+  return { definition: record.definition, accessCodeHash: record.accessCodeHash };
 }
 
 function openedKey(hash: string, given: string): string {
