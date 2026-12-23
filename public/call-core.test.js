@@ -709,6 +709,38 @@ describe("hearing the candidate", async () => {
     expect(events[0][1]).toBeGreaterThanOrEqual(8000);
   });
 
+  it("knows how long someone has talked without a real pause, and only while they are talking", () => {
+    const endpointer = createEndpointer();
+    run(endpointer, [...hold(-70, 1), ...speech(-20, 30), ...hold(-70, 1), ...speech(-20, 9.8)]);
+    expect(endpointer.talkingMs(41_700)).toBeGreaterThan(40_000);
+    endpointer.feed(-70, 41_800);
+    expect(endpointer.talkingMs(41_800)).toBe(0);
+    run(endpointer, [...hold(-70, 3), ...speech(-20, 1)], 41_900);
+    expect(endpointer.talkingMs(45_700)).toBeLessThan(1000);
+  });
+
+  it("does not take someone who keeps talking for a barge-in until they have gone quiet once", () => {
+    const over = (from, frames, endpointer) => {
+      const events = [];
+      frames.forEach((db, i) => {
+        const event = endpointer.feed(db, from + i * 100, true);
+        if (event) events.push(event);
+      });
+      return events;
+    };
+    const endpointer = createEndpointer();
+    run(endpointer, [...hold(-70, 1), ...speech(-20, 5)]);
+    endpointer.waitForQuiet();
+    endpointer.reset();
+    expect(over(6000, hold(-20, 6), endpointer)).toEqual([]);
+    expect(over(12_000, [...hold(-70, 1), ...hold(-20, 1)], endpointer)).toEqual(["barge_in"]);
+
+    endpointer.waitForQuiet();
+    expect(run(endpointer, speech(-20, 1), 14_000)).toEqual([]);
+    endpointer.stopWaiting();
+    expect(run(endpointer, speech(-20, 1), 15_000)[0]?.[0]).toBe("speech_start");
+  });
+
   it("waits less after a short answer and longer after a long one", () => {
     const pause = (seconds) => {
       const endpointer = createEndpointer();

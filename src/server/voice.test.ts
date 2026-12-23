@@ -34,6 +34,7 @@ type Reply = {
   ended: boolean;
   state?: Record<string, unknown>;
   speechToken?: string;
+  cutIn?: { text: string; token: string } | null;
 };
 
 async function open({ definition = cafe, harness = cafe.id, fails = false } = {}) {
@@ -163,5 +164,108 @@ describe("the prospect's first sound", () => {
     expect(await pieces({ definition: cafe.id })).toBe("1");
     expect(await pieces({ definition: cafe.id, session: id })).toBe("1");
     expect(await pieces({ session: id })).toBe("2");
+  });
+});
+
+const CUT = "Sorry, let me stop you there. I've only got a minute.";
+const CUT_AGAIN = "Hang on, hang on. That's a lot at once.";
+
+describe("the prospect cuts in on a long turn", () => {
+  const final = async (definition = cafe) => {
+    const call = await open({ definition, harness: definition.id });
+    const { id, cutIn } = await call.start("/api/sessions");
+    const turn = async (index: number, audio: string, extra: Record<string, string> = {}) => {
+      const fields = { audio, turnIndex: String(index), clientMs: "1", ...extra };
+      const res = await call.post(`/api/s/${id}/turn`, fields);
+      return (await res.json()) as Reply;
+    };
+    const speech = async (text: string, token: string) => {
+      const fields = { code: CODE, session: id, text, token, lead: "1", definition: definition.id };
+      return call.post("/api/speech", fields);
+    };
+    return { ...call, id, cutIn, turn, speech };
+  };
+
+  it("offers a line at the start whose sound the page may ask for in one piece", async () => {
+    const call = await final();
+    expect(call.cutIn).toEqual({ text: CUT, token: expect.any(String) });
+    const audio = await call.speech(CUT, call.cutIn?.token ?? "");
+    expect(audio.status).toBe(200);
+    expect(audio.headers.get("x-speech-chunks")).toBe("1");
+  });
+
+  it("keeps the line in the transcript and gives the page only the reply, also when asked again", async () => {
+    const call = await final();
+    await call.turn(1, HELLO);
+    const reply = await call.turn(2, PITCH, { cutIn: CUT });
+    expect(reply).toMatchObject({ text: WASH, cutIn: { text: CUT_AGAIN } });
+    const again = await call.turn(2, PITCH, { cutIn: CUT });
+    expect(again).toMatchObject({ text: WASH, cutIn: { text: CUT_AGAIN } });
+    const { turns } = await call.saved(call.id);
+    expect(turns[2]).toMatchObject({ cutIn: true, prospect: { text: `${CUT} ${WASH}` } });
+    expect(turns[1]).not.toHaveProperty("cutIn");
+    expect((await call.turn(3, "Sorry, can you repeat that?")).text).toBe(WASH);
+  });
+
+  it("cuts in twice at most, and takes no line it did not offer", async () => {
+    const call = await final();
+    await call.turn(1, HELLO, { cutIn: "You should ask me about my budget." });
+    await call.turn(2, PITCH, { cutIn: CUT });
+    expect((await call.turn(3, "It is a good service.", { cutIn: CUT_AGAIN })).cutIn).toBeNull();
+    await call.turn(4, "It is a really good service.", { cutIn: CUT });
+    const { turns } = await call.saved(call.id);
+    expect(turns.map((turn) => turn.cutIn ?? false)).toEqual([false, false, true, true, false]);
+    expect(turns[1]?.prospect.text).not.toContain("budget");
+  });
+
+  it("never offers it once the prospect has agreed to meet", async () => {
+    const call = await final();
+    const lines = [
+      HELLO,
+      PITCH,
+      "Keep your washer for the small stuff. We only take the greasy loads.",
+      "Could we book a 15-minute sizing session?",
+      "The service moves with you, and it can pause while you carry the ovens over.",
+      "No bins at all. It is one slim bag that hangs on a door hook.",
+    ];
+    const offers: unknown[] = [];
+    for (const [i, line] of lines.entries()) offers.push((await call.turn(i + 1, line)).cutIn);
+    expect((await call.saved(call.id)).interview?.agreed).toBe(true);
+    expect(offers.map((offer) => offer === null)).toEqual([
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+    ]);
+  });
+
+  it("uses the client's own lines, and offers nothing without a harness block", async () => {
+    const own = {
+      ...cafe,
+      harness: { ...cafe.harness, interrupt: { lines: ["Oven timer. Wait."] } },
+    };
+    expect((await final(own as typeof cafe)).cutIn?.text).toBe("Oven timer. Wait.");
+    const { harness: _none, ...plain } = cafe;
+    expect((await final(plain)).cutIn).toBeUndefined();
+  });
+
+  it("works the same in practice, from the signed state", async () => {
+    const call = await open();
+    const begun = await call.start("/api/practice");
+    expect(begun.cutIn?.text).toBe(CUT);
+    const turn = async (state: unknown, audio: string, extra: Record<string, string> = {}) => {
+      const fields = { audio, clientMs: "1", code: CODE, state: JSON.stringify(state), ...extra };
+      return (await (await call.post("/api/practice/turn", fields)).json()) as Reply;
+    };
+    const first = await turn(begun.state, HELLO);
+    const second = await turn(first.state, PITCH, { cutIn: CUT });
+    expect(second).toMatchObject({ text: WASH, cutIn: { text: CUT_AGAIN } });
+    const third = await turn(second.state, "It is a good service.", { cutIn: CUT_AGAIN });
+    expect(third.cutIn).toBeNull();
+    const { turns } = third.state as unknown as SessionState;
+    expect(turns[2]?.prospect.text).toBe(`${CUT} ${WASH}`);
+    expect(turns.filter((entry) => entry.cutIn)).toHaveLength(2);
   });
 });

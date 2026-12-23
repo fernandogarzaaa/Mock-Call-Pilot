@@ -54,6 +54,7 @@ describe("warming the voice cache", () => {
     ]);
     expect(lines).toContain("Go on then, come and measure.");
     expect(lines).toContain("Hello? It went quiet.");
+    expect(lines).toContain("Sorry, let me stop you there. I've only got a minute.");
     expect(lines).not.toContain("There's no spare corner back there for bins.");
     expect(lines.some((line) => line.includes("{"))).toBe(false);
     const silence = Array.from({ length: 40 }, (_, i) => `Are you still there, number ${i}?`);

@@ -602,6 +602,88 @@ describe("a final call in the browser client", () => {
     60_000,
   );
 
+  describe("cutting in on a rambler", () => {
+    const { definitions } = loadCalls(SYNTHETIC_CALLS);
+    const client = { ...definitions.get("test-cafe-sdr"), id: CLIENT.id };
+    const HELLO = "Morning, I'm Priya with Fernwood Linen. Have you got a quick minute?";
+    const RAMBLE = "We pick up dirty aprons and towels from bakeries and launder them overnight.";
+    const CUT = "Sorry, let me stop you there. I've only got a minute.";
+    const WASH = "We wash everything here, in the back.";
+
+    it("speaks over a turn of 40 seconds, then replies, and keeps both in the recording", async () => {
+      const call = await openCall({ client });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      const wiredBefore = call.room.wired.length;
+      await call.talk(RAMBLE, 39_000);
+      expect(call.room.playing).toBe(0);
+      call.room.level = 0.2;
+      await call.until(() => call.room.playing === 1, "the cut-in");
+      expect(call.room.requests.filter((url) => url.endsWith("/turn"))).toHaveLength(1);
+      await call.until(() => call.root.textContent.includes(WASH), "the reply");
+      await call.until(() => call.room.wired.length === wiredBefore + 2, "the reply's sound");
+      await call.wait(900);
+      expect(call.room.playing).toBe(1);
+      call.room.level = 0.0005;
+      await call.quiet();
+      expect(call.room.wired.slice(wiredBefore)).toEqual([
+        ["speakers", "mix", "prospect"],
+        ["speakers", "mix", "prospect"],
+      ]);
+      await call.press("End Call");
+      await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+      const state = await call.saved();
+      expect(state.turns).toHaveLength(3);
+      expect(state.turns[2]).toMatchObject({
+        candidateText: RAMBLE,
+        cutIn: true,
+        prospect: { text: `${CUT} ${WASH}` },
+      });
+      expect(state.voice.map((line) => line.status)).toEqual(["played", "played", "played"]);
+      const said = state.manifest.filter(
+        (entry) => entry.speaker === "prospect" && entry.turnIndex === 2,
+      );
+      expect(said.map((entry) => entry.text)).toEqual([CUT, WASH]);
+      expect(said[0].endMs).toBeLessThanOrEqual(said[1].startMs);
+      expect(said.some((entry) => "speechEndToFirstAudioMs" in entry.latency)).toBe(false);
+      expect(state.harnessIncompleteReasons).toEqual([]);
+    }, 60_000);
+
+    it("lets someone who never stopped talking go on after the reply, and hears it", async () => {
+      const call = await openCall({ client });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      await call.talk(RAMBLE, 39_000);
+      call.room.level = 0.2;
+      call.room.lineMs = 200;
+      await call.until(() => call.room.playing === 1, "the cut-in");
+      call.room.lineMs = 1500;
+      await call.until(() => call.root.textContent.includes(WASH), "the reply");
+      await call.until(() => call.room.playing === 1, "the reply's sound");
+      await call.wait(1000);
+      expect(call.room.playing).toBe(1);
+      await call.quiet();
+      await call.speak("Keep your washer. We only take the greasy loads.", 2000);
+      const state = await call.saved();
+      expect(state.turns[3].candidateText).toContain("greasy loads");
+      expect(call.room.wired).toHaveLength(5);
+    }, 60_000);
+
+    it("does not cut in when the line's sound never came", async () => {
+      const call = await openCall({
+        client,
+        speechFails: (text) =>
+          text === CUT ? new SynthesizeError("tts_error", "Deepgram answered 503: busy") : null,
+      });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      await call.talk(RAMBLE, 45_000);
+      expect(call.room.playing).toBe(0);
+      await call.until(() => call.root.textContent.includes(WASH), "the reply");
+      expect((await call.saved()).turns[2]).not.toHaveProperty("cutIn");
+    }, 60_000);
+  });
+
   it("asks for a line's sound again when the voice provider fails once", async () => {
     const call = await openCall({
       speechFails: (text, room) =>

@@ -1,7 +1,7 @@
 import { harnessEnabled } from "../harness/gate.ts";
 import { scenarioFor } from "../harness/scenario.ts";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
-import { definitionLines } from "../interviewer/definition.ts";
+import { cutInLines, scriptedLines } from "../interviewer/interject.ts";
 import type { ScriptConfig, Synthesizer, VoiceChoice } from "../types/index.ts";
 import { speechChunks, splitSpeechText } from "./chunk.ts";
 
@@ -15,7 +15,7 @@ export function warmLines(
     const lead = harnessEnabled(harnessDefinitions, def?.id);
     for (const text of texts) {
       const parts = lead
-        ? speechChunks(text, def ? definitionLines(def) : [])
+        ? speechChunks(text, def ? scriptedLines(def) : [])
         : splitSpeechText(text);
       for (const part of parts) lines.add(part);
     }
@@ -55,9 +55,10 @@ export function callLines(def: InterviewDefinition): string[] {
           close.goodbye,
         ]
       : [def.closing]),
+    ...cutInLines(def),
     ...(harness?.silence ?? []),
   ];
-  const scripted = definitionLines(def);
+  const scripted = scriptedLines(def);
   const chunks = likely
     .filter((line) => line !== undefined && !line.includes("{"))
     .flatMap((line) => speechChunks(line as string, scripted));

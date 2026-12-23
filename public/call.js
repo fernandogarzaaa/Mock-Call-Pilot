@@ -1,4 +1,5 @@
 import {
+  CUT_IN_AFTER_MS,
   callControls,
   callCopy,
   callPhase,
@@ -124,6 +125,8 @@ const state = {
   warning: "",
   stopped: false,
   harnessInterrupted: false,
+  cutIn: null,
+  cuttingIn: null,
   prospectDest: null,
   prospectFull: null,
   prospectBlob: null,
@@ -818,8 +821,10 @@ function readMeter() {
 }
 
 function hearCandidate(db) {
-  const event = state.endpointer.feed(db, performance.now(), state.speech !== null);
-  if (state.finishing) return;
+  const now = performance.now();
+  if (!state.busy && !state.speech && !state.cuttingIn) state.endpointer.stopWaiting();
+  const event = state.endpointer.feed(db, now, state.speech !== null || state.cuttingIn !== null);
+  if (state.finishing || state.cuttingIn) return;
   if (event === "barge_in" && state.speech) {
     state.harnessInterrupted = true;
     stopVoice();
@@ -833,6 +838,10 @@ function hearCandidate(db) {
     return;
   }
   if (!state.turn || state.busy) return;
+  if (state.cutIn?.blob && state.endpointer.talkingMs(now) >= CUT_IN_AFTER_MS) {
+    cutInOnCandidate();
+    return;
+  }
   const next = turnAfterSpeech(event, state.lines[state.lines.length - 1]);
   if (next === "send") onDone();
   else if (next === "discard") {
@@ -1003,6 +1012,7 @@ async function startCall() {
   state.limitMs = session.maxCallMinutes * 60000;
   resetCall();
   state.progress = session.progress ?? null;
+  prepareCutIn(session.cutIn);
   state.full = record(state.mixStream ?? state.stream, 5000);
   state.prospectFull =
     cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
@@ -1038,6 +1048,8 @@ function resetCall() {
   state.timing = null;
   state.warning = "";
   state.harnessInterrupted = false;
+  state.cutIn = null;
+  state.cuttingIn = null;
   state.lines = [];
   state.status = "";
 }
@@ -1064,6 +1076,7 @@ async function startPractice() {
   }
   resetCall();
   state.progress = body.progress ?? null;
+  prepareCutIn(body.cutIn);
   state.practiceState = body.state;
   state.practiceNote = "";
   state.limitMs = body.maxCallMinutes * 60000;
@@ -1157,74 +1170,12 @@ function speakLine(text, token, turnIndex) {
   };
 
   const fetchChunk = async (index) => {
-    const form = new FormData();
-    form.append("code", code);
-    form.append("text", text);
-    if (token) form.append("token", token);
-    form.append("voice", state.voiceChoice);
-    form.append("chunk", String(index));
-    if (state.screen === "call" && state.id) form.append("session", state.id);
-    if (cfg.voiceHarness) form.append("lead", "1");
-    if (cfg.definitionId) form.append("definition", cfg.definitionId);
-    let response;
-    for (let attempt = 0; !response; attempt++) {
-      try {
-        response = await fetchWithin(TURN_TIMEOUT_MS)("/api/speech", {
-          method: "POST",
-          body: form,
-        });
-      } catch {
-        if (attempt === 2) throw new Error("network");
-        await sleep(500 * (attempt + 1));
-      }
-      if (response?.status >= 500 && attempt < 2) {
-        response = undefined;
-        await sleep(500 * (attempt + 1));
-      }
-    }
-    if (!response.ok) {
-      const body = await response.json().catch(() => null);
-      throw new Error(voiceErrorCode(response.status, body?.detail));
-    }
-    const blob = await response.blob().catch(() => null);
-    if (!blob || blob.size === 0) throw new Error("empty_audio");
-    outcome.chunks = Number(response.headers.get("x-speech-chunks")) || outcome.chunks;
+    const { blob, chunks } = await fetchSpeech(text, token, index);
+    outcome.chunks = chunks || outcome.chunks;
     return blob;
   };
-
-  const playBlob = async (blob) => {
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio(url);
-    state.voice = audio;
-    audio.addEventListener("playing", () => {
-      firstAudioAt ??= performance.now();
-    });
-    // Route through the audio graph when one exists: speakers plus the mix
-    // destination, so the final-call recording has the prospect's voice.
-    if (state.audioCtx && state.mixDest) {
-      try {
-        await state.audioCtx.resume().catch(() => {});
-        if (state.audioCtx.state !== "running") throw new Error("audio_context_suspended");
-        const source = state.audioCtx.createMediaElementSource(audio);
-        state.voiceSource = source;
-        source.connect(state.audioCtx.destination);
-        source.connect(state.mixDest);
-        if (state.prospectDest) source.connect(state.prospectDest);
-      } catch (error) {
-        if (error?.message === "audio_context_suspended") throw error;
-        throw new Error("recording_graph_failed");
-      }
-    }
-    try {
-      return await playInterruptibly(audio, (fn) => {
-        interruptPlayback = fn;
-      });
-    } finally {
-      interruptPlayback = null;
-      if (state.voice === audio) state.voice = null;
-      state.voiceSource = null;
-      URL.revokeObjectURL(url);
-    }
+  const playing = () => {
+    firstAudioAt ??= performance.now();
   };
 
   const run = (async () => {
@@ -1244,7 +1195,11 @@ function speakLine(text, token, turnIndex) {
           nextFetch = fetchChunk(index + 1);
           nextFetch.catch(() => {});
         }
-        const playback = await playBlob(blob);
+        if (state.cuttingIn) await Promise.race([state.cuttingIn.promise, interruptWake]);
+        if (interrupted) break;
+        const playback = await playBlob(blob, playing, (fn) => {
+          interruptPlayback = fn;
+        });
         if (playback === "interrupted" || interrupted) {
           interrupted = true;
           break;
@@ -1266,7 +1221,7 @@ function speakLine(text, token, turnIndex) {
       }
     }
     if (gen === state.callGen) {
-      state.voiceLog.push(outcome);
+      logVoice(outcome);
       state.manifest.push({
         turnIndex: outcome.turnIndex,
         speaker: "prospect",
@@ -1296,6 +1251,141 @@ function speakLine(text, token, turnIndex) {
   return run;
 }
 
+async function fetchSpeech(text, token, index) {
+  const form = new FormData();
+  form.append("code", code);
+  form.append("text", text);
+  if (token) form.append("token", token);
+  form.append("voice", state.voiceChoice);
+  form.append("chunk", String(index));
+  if (state.screen === "call" && state.id) form.append("session", state.id);
+  if (cfg.voiceHarness) form.append("lead", "1");
+  if (cfg.definitionId) form.append("definition", cfg.definitionId);
+  let response;
+  for (let attempt = 0; !response; attempt++) {
+    try {
+      response = await fetchWithin(TURN_TIMEOUT_MS)("/api/speech", {
+        method: "POST",
+        body: form,
+      });
+    } catch {
+      if (attempt === 2) throw new Error("network");
+      await sleep(500 * (attempt + 1));
+    }
+    if (response?.status >= 500 && attempt < 2) {
+      response = undefined;
+      await sleep(500 * (attempt + 1));
+    }
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new Error(voiceErrorCode(response.status, body?.detail));
+  }
+  const blob = await response.blob().catch(() => null);
+  if (!blob || blob.size === 0) throw new Error("empty_audio");
+  return { blob, chunks: Number(response.headers.get("x-speech-chunks")) };
+}
+
+async function playBlob(blob, onPlaying, onInterrupt) {
+  const url = URL.createObjectURL(blob);
+  const audio = new Audio(url);
+  state.voice = audio;
+  audio.addEventListener("playing", onPlaying);
+  // Route through the audio graph when one exists: speakers plus the mix
+  // destination, so the final-call recording has the prospect's voice.
+  if (state.audioCtx && state.mixDest) {
+    try {
+      await state.audioCtx.resume().catch(() => {});
+      if (state.audioCtx.state !== "running") throw new Error("audio_context_suspended");
+      const source = state.audioCtx.createMediaElementSource(audio);
+      state.voiceSource = source;
+      source.connect(state.audioCtx.destination);
+      source.connect(state.mixDest);
+      if (state.prospectDest) source.connect(state.prospectDest);
+    } catch (error) {
+      if (error?.message === "audio_context_suspended") throw error;
+      throw new Error("recording_graph_failed");
+    }
+  }
+  try {
+    return await playInterruptibly(audio, onInterrupt);
+  } finally {
+    onInterrupt(null);
+    if (state.voice === audio) state.voice = null;
+    state.voiceSource = null;
+    URL.revokeObjectURL(url);
+  }
+}
+
+function logVoice(outcome) {
+  const at = state.voiceLog.findIndex((entry) => entry.turnIndex === outcome.turnIndex);
+  if (at < 0) state.voiceLog.push(outcome);
+  else if (state.voiceLog[at].status === "played") state.voiceLog[at] = outcome;
+}
+
+function prepareCutIn(offer) {
+  if (offer && offer.text === state.cutIn?.text) return;
+  const next = offer ? { text: offer.text, blob: null } : null;
+  state.cutIn = next;
+  if (!next) return;
+  fetchSpeech(offer.text, offer.token, 0).then(
+    ({ blob }) => {
+      next.blob = blob;
+    },
+    () => {
+      if (state.cutIn === next) state.cutIn = null;
+    },
+  );
+}
+
+function cutInOnCandidate() {
+  const { text, blob } = state.cutIn;
+  const gen = state.callGen;
+  const turnIndex = state.turnIndex;
+  const calledAt = performance.now();
+  let playingAt = null;
+  let interrupt = null;
+  state.cutIn = null;
+  state.turn.cutIn = text;
+  state.endpointer.waitForQuiet();
+  state.lines.push(text);
+  addLine(text);
+  setSpeaking(true);
+  const play = async () => {
+    let failure = null;
+    const playing = () => {
+      playingAt ??= performance.now();
+    };
+    const played = await playBlob(blob, playing, (fn) => {
+      interrupt = fn;
+    }).catch((error) => {
+      failure = error;
+    });
+    if (gen !== state.callGen) return;
+    const endAt = performance.now();
+    logVoice({
+      turnIndex,
+      status: failure ? "failed" : played === "interrupted" ? "interrupted" : "played",
+      chunks: 1,
+      playMs: playingAt === null ? 0 : Math.round(endAt - playingAt),
+      ...(failure ? { reason: failure.message } : {}),
+    });
+    state.manifest.push({
+      turnIndex,
+      speaker: "prospect",
+      text,
+      startMs: Math.round((playingAt ?? calledAt) - state.startedAt),
+      endMs: Math.round(endAt - state.startedAt),
+      latency: {},
+      cost: { brainUsd: 0 },
+    });
+    state.cuttingIn = null;
+    if (!state.speech) setSpeaking(false);
+  };
+  state.cuttingIn = { promise: play(), interrupt: () => interrupt?.() };
+  onDone();
+}
+
 // Wait for the current line to finish fetching and playing, plus a short tail so the
 // recording keeps its end. Capped: after SPEECH_WAIT_CAP_MS the call finishes anyway
 // and the line is recorded as failed/timeout rather than trapping the candidate.
@@ -1316,6 +1406,7 @@ async function awaitSpeech() {
 
 function stopVoice() {
   state.speech?.interrupt?.();
+  state.cuttingIn?.interrupt();
   if (state.voice) {
     state.voice.pause();
     state.voice = null;
@@ -1436,7 +1527,9 @@ async function takeTurn() {
     latency: {},
     cost: {},
   });
-  return { index: state.turnIndex, clientMs, blob, resent: false, quiet, spokeUntil };
+  const { cutIn } = recording;
+  const turn = { index: state.turnIndex, clientMs, blob, resent: false, quiet };
+  return cutIn ? { ...turn, cutIn } : { ...turn, spokeUntil };
 }
 
 function turnForm(turn) {
@@ -1447,6 +1540,7 @@ function turnForm(turn) {
   form.append("turnIndex", String(turn.index));
   form.append("clientMs", String(turn.clientMs));
   form.append("voice", state.voiceChoice);
+  if (turn.cutIn) form.append("cutIn", turn.cutIn);
   return form;
 }
 
@@ -1487,6 +1581,7 @@ async function submitPractice() {
   form.append("clientMs", String(turn.clientMs));
   form.append("code", code);
   form.append("voice", state.voiceChoice);
+  if (turn.cutIn) form.append("cutIn", turn.cutIn);
   form.append("state", JSON.stringify(state.practiceState));
 
   const sentAt = performance.now();
@@ -1510,6 +1605,7 @@ async function submitPractice() {
   updateProgress();
   state.practiceState = body.state;
   state.turnIndex = turn.index + 1;
+  prepareCutIn(body.cutIn);
   if (body.text !== "") {
     state.lines.push(body.text);
     addLine(body.text);
@@ -1544,6 +1640,7 @@ async function submitPending() {
     if (body.progress) state.progress = body.progress;
     updateProgress();
     state.turnIndex = turn.index + 1;
+    prepareCutIn(body.cutIn);
     if (body.text !== "") {
       state.lines.push(body.text);
       addLine(body.text);

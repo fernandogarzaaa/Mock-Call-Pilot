@@ -437,6 +437,9 @@ export function createNoiseFloor(startDb = -52) {
   };
 }
 
+export const CUT_IN_AFTER_MS = 40_000;
+const GONE_QUIET_MS = 800;
+
 export function createEndpointer({
   marginDb = 10,
   silenceMs = 1200,
@@ -449,6 +452,8 @@ export function createEndpointer({
   let silenceMsRun = 0;
   let lastAt = null;
   let lastVoicedAt = null;
+  let speakingSince = null;
+  let quietMs = null;
   const pauseFor = (spokenMs) => {
     if (spokenMs > 4000) return silenceMs + 400;
     return spokenMs < 1500 ? Math.min(silenceMs, 1000) : silenceMs;
@@ -459,6 +464,17 @@ export function createEndpointer({
     },
     get thresholdDb() {
       return Math.min(LOUD_THRESHOLD_DB, Math.max(QUIET_THRESHOLD_DB, noise.db + marginDb));
+    },
+    talkingMs(nowMs) {
+      return inSpeech && lastVoicedAt === nowMs ? nowMs - speakingSince : 0;
+    },
+    waitForQuiet() {
+      quietMs = 0;
+    },
+    stopWaiting() {
+      if (quietMs === null) return;
+      quietMs = null;
+      this.reset();
     },
     reset() {
       inSpeech = false;
@@ -471,6 +487,11 @@ export function createEndpointer({
       lastAt = nowMs;
       noise.feed(db, nowMs);
       const threshold = this.thresholdDb;
+      if (quietMs !== null) {
+        quietMs = db < threshold + (prospectSpeaking ? 10 : 0) ? quietMs + dt : 0;
+        if (quietMs >= GONE_QUIET_MS) this.stopWaiting();
+        return null;
+      }
       if (prospectSpeaking && !inSpeech) {
         if (db < threshold + 10) {
           bargeMs = 0;
@@ -479,6 +500,7 @@ export function createEndpointer({
         bargeMs += dt;
         if (bargeMs < 450) return null;
         inSpeech = true;
+        speakingSince = nowMs;
         lastVoicedAt = nowMs;
         speechMs = bargeMs;
         silenceMsRun = 0;
@@ -491,6 +513,7 @@ export function createEndpointer({
         silenceMsRun = 0;
         if (inSpeech || speechMs < 200) return null;
         inSpeech = true;
+        speakingSince = nowMs;
         return "speech_start";
       }
       if (!inSpeech) {

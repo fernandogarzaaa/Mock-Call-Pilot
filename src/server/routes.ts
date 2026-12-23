@@ -36,6 +36,7 @@ import {
   slugify,
   UnavailableGenerator,
 } from "../interviewer/generate.ts";
+import { nextCutIn, recordCutIn, replyText, scriptedLines } from "../interviewer/interject.ts";
 import type { HumanOverride, ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
@@ -145,6 +146,7 @@ interface TurnResult {
   speechToken?: string;
   /** Voice harness: prospect sentences for pipelined TTS queue. */
   timing?: { sttMs: number; replyMs: number };
+  cutIn?: { text: string; token: string } | null;
 }
 
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
@@ -274,17 +276,19 @@ function storedResult(
   state: SessionState | undefined,
   speechSecret: string,
   definitions: Map<string, InterviewDefinition>,
+  def: InterviewDefinition | null,
 ): TurnResult {
+  const text = replyText(def, turn);
   const isLast = state !== undefined && turn.index === state.turns.length - 1;
   let result: TurnResult;
   if (isLast && state.endReason !== undefined) {
-    result = { text: turn.prospect.text, ended: true, endReason: state.endReason };
+    result = { text, ended: true, endReason: state.endReason };
   } else {
     const line = config.script.lines.find((candidate) => candidate.id === turn.prospect.lineId);
     result =
       line?.endsCall === undefined
-        ? { text: turn.prospect.text, ended: false }
-        : { text: turn.prospect.text, ended: true, endReason: line.endsCall };
+        ? { text, ended: false }
+        : { text, ended: true, endReason: line.endsCall };
   }
   if (result.text !== "" && !isScriptText(config, result.text, definitions)) {
     result.speechToken = speechToken(speechSecret, result.text);
@@ -433,7 +437,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         harnessEnabled(deps.voiceHarnessDefinitions, state.interview.definitionId))
       : (state.harness ?? harnessEnabled(deps.voiceHarnessDefinitions, undefined));
   const harnessChunks = (text: string, def: InterviewDefinition | null | undefined): string[] =>
-    speechChunks(text, def ? definitionLines(def) : []);
+    speechChunks(text, def ? scriptedLines(def) : []);
   const startSpeaking = (
     text: string,
     def: InterviewDefinition | null | undefined,
@@ -443,6 +447,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const [first] = harnessChunks(text, def);
     if (voice && first) synthesizer.synthesize(first, voice).catch(() => undefined);
   };
+  const cutInOffer = (def: InterviewDefinition | null | undefined, state: SessionState) => {
+    if (!def?.harness || !harnessFor(state)) return {};
+    const text = nextCutIn(def, state);
+    return { cutIn: text === null ? null : { text, token: speechToken(speechSecret, text) } };
+  };
+  const usedCutIn = (
+    def: InterviewDefinition | null | undefined,
+    state: SessionState,
+    given: unknown,
+  ): string | null =>
+    given && given === cutInOffer(def, state).cutIn?.text ? String(given) : null;
   const warmCall = (def: InterviewDefinition, given: unknown): void => {
     const voice = voiceOf(given);
     if (voice && harnessEnabled(deps.voiceHarnessDefinitions, def.id)) {
@@ -654,6 +669,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
           progress: interviewProgress(def, state),
+          ...cutInOffer(def, state),
         },
         201,
       );
@@ -716,6 +732,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
           progress: interviewProgress(def, asSession(state)),
+          ...cutInOffer(def, asSession(state)),
         },
         201,
       );
@@ -791,10 +808,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           harnessFor(state),
         );
     if (harnessFor(state)) startSpeaking(step.displayText, resolved?.definition, form.voice);
+    const cutIn = usedCutIn(resolved?.definition, state, form.cutIn);
+    const next = cutIn ? recordCutIn(step.state, state.turns.length, cutIn) : step.state;
     const result: TurnResult & { state: ReturnType<typeof toPractice> } = {
       text: step.displayText,
       ended: step.ended,
-      state: signPractice(toPractice(step.state)),
+      state: signPractice(toPractice(next)),
+      ...cutInOffer(resolved?.definition, next),
       progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
@@ -878,9 +898,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!loaded) return c.notFound();
     const { value: state, generation } = loaded;
 
+    const replay = async (turn: CallTurn, call: SessionState) => {
+      const def = await definitions.for(call);
+      const result = storedResult(config, turn, call, speechSecret, await activeDefs(), def);
+      return c.json({ ...result, ...cutInOffer(def, call) });
+    };
     const stored = state.turns[turnIndex];
-    if (stored)
-      return c.json(storedResult(config, stored, state, speechSecret, await activeDefs()));
+    if (stored) return replay(stored, state);
     if (state.endReason !== undefined) return c.json({ error: "ended" }, 409);
     if (turnIndex > state.turns.length) return c.json({ error: "gap" }, 409);
 
@@ -918,14 +942,15 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           );
 
     if (harnessFor(state)) startSpeaking(step.displayText, def, form.voice);
+    const cutIn = usedCutIn(def, state, form.cutIn);
+    const next = cutIn ? recordCutIn(step.state, turnIndex, cutIn) : step.state;
     try {
-      await storage.putJson(stateKey(id), step.state, generation);
+      await storage.putJson(stateKey(id), next, generation);
     } catch (error) {
       if (!(error instanceof PreconditionFailed)) throw error;
       const again = await storage.getJson<SessionState>(stateKey(id));
       const winner = again?.value.turns[turnIndex];
-      if (winner)
-        return c.json(storedResult(config, winner, again?.value, speechSecret, await activeDefs()));
+      if (again && winner) return replay(winner, again.value);
       console.warn(JSON.stringify({ event: "conflict", session: id, detail: error.message }));
       return c.json({ error: "conflict" }, 409);
     }
@@ -939,6 +964,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       text: step.displayText,
       ended: step.ended,
       progress: interviewProgress(def, step.state),
+      ...cutInOffer(def, next),
     };
     if (step.ended) result.endReason = step.state.endReason;
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {

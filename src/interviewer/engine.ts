@@ -2,6 +2,7 @@ import { mockTurn, type Phrase, unheardStep, unreadStep } from "../harness/conve
 import { isEchoOf, spokenSlot } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
+import { repliesOnly } from "./interject.ts";
 
 /**
  * The interview live loop, prep/live/post style after DeepInterview (Apache-2.0, see
@@ -190,6 +191,7 @@ export async function interviewTurnStep(
     if (!confirms && spoken.some((line) => isEchoOf(input.text, line))) {
       return unheardStep(state, progress, turnBase, { practice, echo: true });
     }
+    const before = { ...state, turns: repliesOnly(def, state.turns) };
     const phrase: Phrase | null =
       interviewer instanceof FakeInterviewer
         ? null
@@ -199,13 +201,15 @@ export async function interviewTurnStep(
                 def,
                 questionIndex: progress.questionIndex,
                 followUpsUsed: progress.followUpsUsed,
-                recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
+                recentTurns: before.turns.slice(-RECENT_TURN_LIMIT),
                 candidateText: input.text,
                 grounding,
               }),
               PHRASE_DEADLINE_MS,
             );
-    return mockTurn(def, state, progress, turnBase, input.text, phrase, practice);
+    const step = await mockTurn(def, before, progress, turnBase, input.text, phrase, practice);
+    const turns = [...state.turns, ...step.state.turns.slice(state.turns.length)];
+    return { ...step, state: { ...step.state, turns } };
   }
 
   let reply: InterviewerReply;
