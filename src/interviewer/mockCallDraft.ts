@@ -198,14 +198,14 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
           }),
         zone: zoneGiven ? zone : "",
       }),
-      pick: safe(text(close.pick), "That time works."),
+      pick: safe(text(close.pick), "{when} works."),
       otherTime: texts(close.otherTime).filter(timed),
       invite: {
-        confirm: safe(text(invite.confirm), "Did the invite come through?"),
+        confirm: safe(text(invite.confirm), "Yep, I got the invite."),
         needsAsk: invite.needsAsk === true,
         noted: safe(text(invite.noted), "Got it, thanks."),
       },
-      final: safe(text(close.final), "Confirmed, thank you. Talk then."),
+      final: safe(text(close.final), "Confirmed, thank you. Talk to you {day}."),
       goodbye: safe(text(close.goodbye), "Thanks, goodbye."),
     },
   });
