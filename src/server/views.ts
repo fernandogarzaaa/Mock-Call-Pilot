@@ -217,6 +217,17 @@ function quotes({ evidence, evidenceTimestampsMs: times = [] }: CompetencyScore)
 ${paired ? "" : html`<p class="cell-muted">${times.map((ms) => seekMark(ms, "Heard at "))}</p>`}`;
 }
 
+function meetingView(meeting: ScoreCard["meeting"]) {
+  if (meeting === undefined) return "";
+  if (meeting === null) return html`<p>We could not tell whether a meeting was booked.</p>`;
+  const { booked, when, prospectWords, reason, from, recordDiffers } = meeting;
+  return html`<h3>${booked ? `Meeting booked${when ? `: ${when}` : ""}` : "No meeting booked"}</h3>
+${reason ? html`<p>${reason}</p>` : ""}
+${prospectWords.map((words) => html`<blockquote>Prospect: ${words}</blockquote>`)}
+${from === "record" ? html`<p class="field-hint">This comes from the app's own notes of the call, not from a reading of what was said.</p>` : ""}
+${recordDiffers ? html`<p class="field-hint">The app's own notes of the call say the opposite, so listen before deciding.</p>` : ""}`;
+}
+
 export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
@@ -238,7 +249,9 @@ ${quotes(c)}
 <h2>Scorecard (machine)</h2>
 <p class="scorecard-head">${scoreChip(card.overallScore, card.recommendation)}
 <span class="cell-muted">Coverage ${String(Math.round(card.coverage * 100))}% of questions answered.</span></p>
+${card.heldFor === "no_meeting" ? html`<p><strong>Held because no meeting was booked.</strong> The score alone would say advance.</p>` : ""}
 <p>${card.summary}</p>
+${meetingView(card.meeting)}
 <ol>${rows}</ol>
 <h3>Strengths</h3>
 ${list(card.strengths)}

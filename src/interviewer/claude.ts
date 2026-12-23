@@ -6,6 +6,7 @@ import type { Interviewer, InterviewerInput, InterviewerReply } from "./engine.t
 import { InterviewerError } from "./engine.ts";
 import type { DefinitionGenerator, GenerationRetry, IngestInput } from "./generate.ts";
 import { GenerationUnavailable, generatorSystemPrompt, generatorUserMessage } from "./generate.ts";
+import { meetingSchema } from "./meeting.ts";
 import { mockCallSystemPrompt } from "./mockCallDraft.ts";
 import { interviewerSystemPrompt, interviewerUserMessage } from "./prompt.ts";
 import type { ScoreCard, Scorer } from "./score.ts";
@@ -48,7 +49,10 @@ export const prospectReplySchema: Record<string, unknown> = {
   required: ["text", "action", "pick"],
 };
 
-export function scoreCardSchema(competencyIds: string[]): Record<string, unknown> {
+export function scoreCardSchema(
+  competencyIds: string[],
+  withMeeting = false,
+): Record<string, unknown> {
   return {
     type: "object",
     properties: {
@@ -69,8 +73,9 @@ export function scoreCardSchema(competencyIds: string[]): Record<string, unknown
       strengths: { type: "array", items: { type: "string" } },
       gaps: { type: "array", items: { type: "string" } },
       summary: { type: "string" },
+      ...(withMeeting ? { meeting: meetingSchema } : {}),
     },
-    required: ["competencies", "strengths", "gaps", "summary"],
+    required: ["competencies", "strengths", "gaps", "summary", ...(withMeeting ? ["meeting"] : [])],
     additionalProperties: false,
   };
 }
@@ -397,7 +402,10 @@ export class ClaudeScorer implements Scorer {
         this.#effort,
         scorerSystemPrompt(def),
         scorerUserMessage(def, turns, facts),
-        scoreCardSchema(def.competencies.map((c) => c.id)),
+        scoreCardSchema(
+          def.competencies.map((c) => c.id),
+          def.mode === "mock-call",
+        ),
         SCORE_TIMEOUT_MS,
         4096,
       );

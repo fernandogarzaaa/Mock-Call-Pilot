@@ -8,6 +8,7 @@ export type StageStatus = "done" | "missed" | "not_reached";
 export interface CallFacts {
   stages: Record<CallStage, StageStatus>;
   lines: string[];
+  meeting?: { booked: boolean; when: string | null };
 }
 
 export interface CallOutcome {
@@ -86,6 +87,7 @@ export function callFacts(
   }
   return {
     lines,
+    meeting: { booked: agreed && settled, when: agreed ? time : null },
     stages: {
       opening: status(true, false),
       discovery: status(asked || agreed, false),

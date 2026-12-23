@@ -267,6 +267,48 @@ describe("one completed final", () => {
     expect((await start(app, "Ada", null)).status).toBe(409);
   });
 
+  it("does not score a dropped line, and lets the candidate take the call again", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app, storage, worker } = await harness({ scorer: { score } });
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await say(app, id, 1, BOOKING[0] as string);
+    const form = () => endForm(2, { reason: "candidate_ended", line: "dropped" });
+    expect((await end(app, id, form())).body).toMatchObject({ redo: true });
+    expect((await end(app, id, form())).body).toMatchObject({ redo: true });
+    expect(await worker.adopt()).toEqual([]);
+    expect(score).not.toHaveBeenCalled();
+    expect(await finalClaim(storage, roofing.id, "Ada")).toBeNull();
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    const shown = await page.text();
+    expect(shown).toContain("Line dropped, can redo");
+    expect(shown).toContain("The line dropped before the call was finished");
+    expect(shown).toContain("the candidate can take the call again");
+
+    const again = await booked(app);
+    expect((await end(app, again.id, endForm(again.turns))).body.redo).toBeUndefined();
+    expect(score).toHaveBeenCalledTimes(1);
+    expect((await start(app)).status).toBe(409);
+  });
+
+  it("uses up the final when the candidate hangs up", async () => {
+    const { app } = await harness();
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await say(app, id, 1, BOOKING[0] as string);
+    const saved = await end(app, id, endForm(2, { reason: "candidate_ended", line: "held" }));
+    expect(saved.body.redo).toBeUndefined();
+    expect((await start(app)).status).toBe(409);
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    expect(await page.text()).toContain("The candidate ended the call");
+  });
+
+  it("does not believe a drop on a call the prospect had already ended", async () => {
+    const { app } = await harness();
+    const call = await booked(app);
+    const saved = await end(app, call.id, endForm(call.turns, { line: "dropped" }));
+    expect(saved.body.redo).toBeUndefined();
+    expect((await start(app)).status).toBe(409);
+  });
+
   it("does not use up the final on a recording that failed its checks", async () => {
     const { app } = await harness();
     const call = await booked(app);

@@ -30,7 +30,7 @@ export function quoteFinder(transcript: string): (quote: unknown) => string[] {
   return (quote) => {
     if (typeof quote !== "string") return [];
     const parts = quote
-      .replace(/^\s*candidate:\s*/i, "")
+      .replace(/^\s*(?:candidate|prospect):\s*/i, "")
       .split(/\.{3,}|\u2026/)
       .map((part) => part.trim())
       .filter((part) => part !== "");

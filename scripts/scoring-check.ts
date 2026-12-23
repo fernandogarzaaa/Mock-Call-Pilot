@@ -86,7 +86,7 @@ async function main(): Promise<void> {
     const most = estimate(cases, runs, price, OUTPUT_TOKENS.most);
     const { input, write, read, output } = likely.usage;
     console.log(
-      `\nNothing was sent. A live run is ${cases.length * runs} requests to ${model}, effort ${effort}.`,
+      `\nNothing was sent. A live run is ${cases.filter((entry) => !entry.dropped).length * runs} requests to ${model}, effort ${effort}.`,
       `\nEstimated tokens: ${input} input, ${write} cache write, ${read} cache read, ${output} output.`,
       `\nEstimated cost: about $${likely.dollars.toFixed(2)}, at most $${most.dollars.toFixed(2)}.`,
     );

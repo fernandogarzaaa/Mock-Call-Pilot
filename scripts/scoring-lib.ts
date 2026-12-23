@@ -3,11 +3,13 @@ import { join } from "node:path";
 import { type CallFacts, callFacts } from "../src/interviewer/callFacts.ts";
 import { type InterviewDefinition, parseDefinition } from "../src/interviewer/definition.ts";
 import { repliesOnly } from "../src/interviewer/interject.ts";
+import { mustRedo } from "../src/interviewer/rules.ts";
 import {
   type ScoreCard,
   type Scorer,
   scorerSystemPrompt,
   scorerUserMessage,
+  unavailableScoreCard,
 } from "../src/interviewer/score.ts";
 import type { CallTurn, SessionState } from "../src/types/index.ts";
 
@@ -29,6 +31,7 @@ export interface ScoringCase {
   def: InterviewDefinition;
   turns: CallTurn[];
   facts: CallFacts | null;
+  dropped: boolean;
   expected: Expected;
 }
 
@@ -98,6 +101,7 @@ export function loadCases(casesDir: string, scriptsDir: string) {
         def,
         turns: repliesOnly(def, turns),
         facts: callFacts(def, call.state.interview),
+        dropped: mustRedo(call.state),
         expected: want,
       };
     })
@@ -110,7 +114,8 @@ export function estimate(cases: ScoringCase[], runs: number, price: Price, outpu
   const seen = new Set<string>();
   const usage = { input: 0, write: 0, read: 0, output: 0 };
   let dollars = 0;
-  for (const { def, turns, facts } of cases) {
+  for (const { def, turns, facts, dropped } of cases) {
+    if (dropped) continue;
     const system = tokens(scorerSystemPrompt(def)) + SCHEMA_TOKENS;
     const message = tokens(scorerUserMessage(def, turns, facts));
     for (let run = 0; run < runs; run++) {
@@ -139,6 +144,7 @@ export interface CaseResult {
   overall: number | null;
   recommendation: string | null;
   unavailable?: string;
+  heldFor?: string;
   parts: Record<string, string>;
   problems: string[];
 }
@@ -170,6 +176,7 @@ export function compare({ id, expected }: ScoringCase, card: ScoreCard): CaseRes
     recommendation,
     parts,
     problems,
+    ...(card.heldFor ? { heldFor: card.heldFor } : {}),
     ...(card.unavailableReason ? { unavailable: card.unavailableReason } : {}),
   };
 }
@@ -214,7 +221,9 @@ export async function scoreAll(
   const results: CaseResult[] = [];
   for (const entry of cases) {
     if (stop()) break;
-    const card = await scorer.score(entry.def, entry.turns, entry.facts);
+    const card = entry.dropped
+      ? unavailableScoreCard(entry.def, entry.turns, "the line dropped, so the call is taken again")
+      : await scorer.score(entry.def, entry.turns, entry.facts);
     const result = compare(entry, card);
     results.push(result);
     onResult(result, card);

@@ -278,6 +278,7 @@ async function openCall({
   vi.stubGlobal("fetch", async (url, init) => {
     room.requests.push(url);
     room.sent.push([url, init?.body]);
+    if (room.offline) throw new TypeError("network");
     if (room.hang && url.endsWith("/turn")) {
       return new Promise((_, reject) => {
         init.signal.addEventListener("abort", () => reject(new Error("aborted")));
@@ -801,9 +802,58 @@ describe("a final call in the browser client", () => {
     await call.talk(ANSWER, 2500);
     await call.wait(3000);
     await call.press("End Call");
-    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    await call.until(() => call.root.textContent.includes("connection dropped"), "the last screen");
     const state = await call.saved();
     expect((await call.storage.read(state.audio.key)).bytes.byteLength).toBe(600_000);
+  }, 60_000);
+
+  it("tells the candidate to take the call again when the line dropped", async () => {
+    const dropped = await openCall();
+    await dropped.speak(PITCH, 2500);
+    await dropped.quiet();
+    dropped.room.offline = true;
+    await dropped.talk(ANSWER, 2500);
+    await dropped.until(
+      () => dropped.root.textContent.includes("Connection lost"),
+      "the lost connection",
+    );
+    dropped.room.offline = false;
+    await dropped.press("End Call");
+    await dropped.until(
+      () => dropped.root.textContent.includes("connection dropped"),
+      "the last screen",
+    );
+    expect(dropped.root.textContent).toContain("doesn't count as your final");
+    expect(dropped.root.textContent).toContain("Take the call again");
+    expect(await dropped.saved()).toMatchObject({ line: "dropped", endReason: "candidate_ended" });
+  }, 60_000);
+
+  it("takes End Call on a working line as hanging up", async () => {
+    const hungUp = await openCall();
+    await hungUp.speak(PITCH, 2500);
+    await hungUp.quiet();
+    await hungUp.press("End Call");
+    await hungUp.until(() => hungUp.root.textContent.includes("Call complete"), "the last screen");
+    expect(hungUp.root.textContent).not.toContain("Take the call again");
+    expect(await hungUp.saved()).toMatchObject({ line: "held", endReason: "candidate_ended" });
+  }, 60_000);
+
+  it("forgets a drop the candidate got over", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.offline = true;
+    await call.talk(ANSWER, 2500);
+    await call.until(
+      () => call.root.textContent.includes("Connection lost"),
+      "the lost connection",
+    );
+    call.room.offline = false;
+    await call.press("Done");
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    expect(await call.saved()).toMatchObject({ line: "held" });
   }, 60_000);
 
   it("picks up again after the microphone is unplugged", async () => {

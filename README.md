@@ -133,6 +133,18 @@ recommendation, score again, allow a retake or make a review link for one call. 
 logged with a name and a reason. Everything a candidate leaves is deleted after
 `gaps.retentionDays`; the server checks when it starts and every six hours.
 
+### Hiring rules
+
+`src/interviewer/rules.ts` holds three rules, each switched off by setting it to `false`:
+
+- `advanceNeedsMeeting`: a mock call with no meeting booked is held, whatever its score. The scorer
+  reads whether one was booked from what both people meant and must quote the prospect. Without a
+  usable quote the app's own notes of the call decide.
+- `droppedLineIsRedone`: a call whose line dropped is saved but not scored, and the candidate can
+  take it again. The line counts as dropped when the candidate's answer could not reach the server
+  and they ended the call before it came back. End Call on a working line is hanging up.
+- `oneFinal`: any other finished call with a complete recording is the candidate's one final.
+
 ### Synthetic separation gate
 
 Before a definition scores real candidates, run the synthetic harness:

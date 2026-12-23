@@ -48,6 +48,7 @@ import {
   silentStep,
   withoutUnplayedSilence,
 } from "../interviewer/interject.ts";
+import { CALL_RULES, mustRedo, usesUpFinal } from "../interviewer/rules.ts";
 import type { HumanOverride, ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
@@ -398,6 +399,11 @@ function decideEndReason(
     : null;
 }
 
+function lineOf(state: SessionState, claimed: unknown): Pick<SessionState, "line"> {
+  if (claimed !== "held" && claimed !== "dropped") return {};
+  return { line: state.endReason === undefined ? claimed : "held" };
+}
+
 function parseRange(header: string, size: number): { start: number; end: number } | null {
   const match = /^bytes=(\d*)-(\d*)$/.exec(header);
   if (!match || (match[1] === "" && match[2] === "")) return null;
@@ -686,7 +692,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!codeOpens(resolved, fields.code)) return refuseCode(c);
       if (badName) return c.json({ error: "bad_name" }, 422);
       const def = resolved.definition;
-      if (await finalClaim(storage, def.id, name)) {
+      if (CALL_RULES.oneFinal && (await finalClaim(storage, def.id, name))) {
         return c.json({ error: "final_already_completed" }, 409);
       }
       const state = freshInterviewState(
@@ -716,7 +722,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (badName) return c.json({ error: "bad_name" }, 422);
     const opening = openingTurn(config.script);
     const harness = harnessEnabled(deps.voiceHarnessDefinitions, undefined);
-    if (harness && (await finalClaim(storage, PILOT_SCOPE, name))) {
+    if (harness && CALL_RULES.oneFinal && (await finalClaim(storage, PILOT_SCOPE, name))) {
       return c.json({ error: "final_already_completed" }, 409);
     }
     const state: SessionState = {
@@ -1074,6 +1080,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             }
           : {}),
         ...(scoring ? { scoring: "queued" } : {}),
+        ...(mustRedo(state) ? { redo: true } : {}),
       });
     if (loaded.value.audio) {
       if (shouldScore(loaded.value)) await worker.submit(id);
@@ -1159,6 +1166,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           ? {}
           : { harnessComplete: complete, harnessIncompleteReasons: reasons, recordingCheck }),
         ...(confirmedTurnIndex === null ? {} : { confirmedTurnIndex }),
+        ...lineOf(state, form.line),
       };
       const transcript: Transcript = {
         id,
@@ -1177,7 +1185,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const existing = await storage.getJson<Transcript>(transcriptKey(id));
       try {
         await storage.putJson(transcriptKey(id), transcript, existing?.generation ?? "0");
-        const counts = complete !== false && (state.interview !== undefined || harnessOn);
+        const counts =
+          usesUpFinal({ ...state, ...evidence }) && (state.interview !== undefined || harnessOn);
         const first =
           !counts || (await claimFinal(storage, scopeOf(state), state.name, id, at.getTime()));
         const ended: SessionState = {
@@ -1488,7 +1497,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       .slice(0, SESSION_LIST_CAP);
     const finishedUnder = new Map<string, number>();
     for (const { state } of states.flat()) {
-      if (!state.audio || state.harnessComplete === false) continue;
+      if (!state.audio || state.harnessComplete === false || mustRedo(state)) continue;
       const key = sameNameKey(scopeOf(state), state.name);
       finishedUnder.set(key, (finishedUnder.get(key) ?? 0) + 1);
     }
