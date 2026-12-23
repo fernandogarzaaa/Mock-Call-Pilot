@@ -907,7 +907,12 @@ export async function mockTurn(
     return extra ? raise(extra) : agree();
   };
 
-  if (heard.ask || progress.awaitingSlot) {
+  const offersTimes =
+    !turn.open &&
+    (progress.asked === true || CHOOSES.test(candidateText)) &&
+    spokenSlots(candidateText).some((slot) => slot.day && slot.time);
+  if (offersTimes) progress.asked = true;
+  if (heard.ask || offersTimes || progress.awaitingSlot) {
     if (answered?.from) return turn.speak(answered.text);
     const still = turn.open;
     if (still) return turn.speak(join(answered?.text ?? heardAs, turn.restate(still)));

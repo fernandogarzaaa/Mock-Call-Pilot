@@ -6,10 +6,12 @@ import {
   addressIn,
   addressKey,
   asksAddress,
+  asksForOtherSlot,
   asksReceipt,
   asksToAgree,
   asksWhen,
   asksZone,
+  clauses,
   isBareAck,
   isQuestion,
   mentionsInvite,
@@ -111,7 +113,11 @@ export function arrangeMeeting(
   const offered = justAgreed && now.length === 0 ? spokenSlots(progress.offered ?? "") : now;
   const changes = (slot: Slot) =>
     !sameSlot(progress.slot ?? {}, slot) && (movesMeeting(text) || Boolean(slot.day && slot.time));
-  const moving = isSet && offered.some(changes) && !(offered.some(isKnown) && !movesMeeting(text));
+  const named = clauses(text).flatMap((clause) => spokenSlots(clause));
+  const repeats = [...offered, ...named].some((slot) => slot.day && isKnown(slot));
+  const swaps = isSet && repeats ? asksForOtherSlot(text, progress.slot ?? {}) : [];
+  const moving =
+    isSet && (swaps.length > 0 || (offered.some(changes) && !(repeats && !movesMeeting(text))));
   if (isSet && refusesSlot(text, progress.slot) && offered.length === 0) {
     progress.slot = {};
     progress.awaitingSlot = true;
@@ -131,7 +137,9 @@ export function arrangeMeeting(
   const readBack = isSet && !moving ? checkAddress(turn) : null;
   if (!isSet || moving) {
     const choice =
-      wrongZone && offered.length > 0 ? { none: true as const } : choose(turn, offered);
+      wrongZone && offered.length > 0
+        ? { none: true as const }
+        : choose(turn, swaps.length > 0 ? swaps : offered);
     if (choice && "slot" in choice) {
       progress.slot = choice.slot;
       delete progress.calledOff;

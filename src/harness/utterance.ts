@@ -99,8 +99,20 @@ function namedSlot(clause: string): Slot {
   return spokenSlot(clause.replace(NEGATION_ALL, ""));
 }
 
+const SAYS_WHAT_IT_IS_NOT =
+  /(?:\b(?:is|are|was)|'s) not (?:a|an|that|your|one of|just|really|exactly|some)\b(?: [\w-]+){0,3}? (?:call|meeting|appointment)\b/i;
+const SPARES_THEM_A_CALL =
+  /\b(?:you|no one|nobody|anyone|anybody|someone|somebody)\b(?:(?!\b(?:book|schedule|meeting|invite|appointment)\b).){0,40}?\b(?:call|meet (?:with )?(?:\d+|two|three|four|five|ten|several|multiple|different|other|another|every\w*|a (?:bunch|lot|dozen|different|new))\b)/i;
+const TURNS_DOWN_THE_CALL =
+  /\b(?:want|do|take|join) (?:(?:the|an?|this|that|any|your|our|my) )?(?:sales |phone |quick |short )?call\b(?! (?:center|service|list|log|back)\b)/i;
+
 export function refusesMeeting(text: string): boolean {
-  return clauses(text).some((clause) => MEETING_REFUSED.test(clause));
+  return clauses(text).some(
+    (clause) =>
+      MEETING_REFUSED.test(clause) &&
+      !SAYS_WHAT_IT_IS_NOT.test(clause) &&
+      (!SPARES_THEM_A_CALL.test(clause) || TURNS_DOWN_THE_CALL.test(clause)),
+  );
 }
 
 const LEADS =
@@ -253,7 +265,7 @@ export function spokenSlots(text: string, answeringWhen = false): Slot[] {
 }
 
 const GOODBYE =
-  /\b(?:good ?bye|bye(?: bye)?|take care|have a (?:good|great|nice|wonderful|lovely|blessed)\b|enjoy the rest of)/i;
+  /\b(?:good ?bye(?! to\b)|bye(?: bye)?|take care(?! of\b)|have a (?:very |really )?(?:good|great|nice|wonderful|lovely|blessed)(?: and (?:good|great|nice|wonderful|lovely|blessed|safe))? (?:one|rest|day|night|morning|afternoon|evening|week|weekend|time|holidays?|christmas|new year|thanksgiving|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b(?! (?:slot|spot|works?|open|to|in mind|for)\b)|enjoy the rest of)/i;
 const SIGN_OFF =
   /\b(?:see you|talk to you|speak (?:to|with) you|talk) (?:then|there|soon|later|on |(?:mon|tues|wednes|thurs|fri)day)/i;
 
@@ -298,6 +310,7 @@ export const asksAddress = (sentence: string): boolean =>
 const SPOKEN_ADDRESS = /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )[a-z]{2,}\b/i;
 function spokenAddress(text: string): string | null {
   const plain = text
+    .replace(/,? (?:(?:it'?s |that'?s )?all )?(?:in )?one word,?/gi, "")
     .replace(/,? with (?:an?|no) \w+,?/gi, "")
     .replace(/,(?= at )/gi, "")
     .replace(/['’](?:s|m|re|ve|ll|d)\b/gi, "");
@@ -348,6 +361,22 @@ export const asksToAgree = (text: string): boolean => ASKS_TO_AGREE.test(text.tr
 const MOVES =
   /\b(?:instead|i meant|wrong (?:day|time|date)|resched\w*|change|move (?:it|that|this|us|our)|push (?:it|that)|switch|rather|another (?:day|time)|different (?:day|time)|how about|what about|could we do|can we do|actually|make it|does .{0,30} work)\b/i;
 export const movesMeeting = (text: string): boolean => MOVES.test(text);
+const PREFERS =
+  /\b(?:(?:be|is|are|works?|suits?(?: \w+)?|fits?) (?:\w+ )?better|(?:i|we)(?:'?d| would| do)? (?:\w+ )?prefer|easier|let'?s (?:do|say|go|try|meet|book|set)|(?:can|could) (?:you|we) (?:do|make|meet))\b/i;
+const ERRAND =
+  /\b(?:(?:i|we|he|she|they|you)'?ll|will|remind\w*|call(?:s|ing)?|follow(?:ing)? up|check(?:ing)? in|send\w*|e-?mail\w*|text\w*|see|talk|have fun|enjoy|my|also|already)\b/i;
+/** The other times a caller asks for in the same breath as the one already agreed. */
+export function asksForOtherSlot(text: string, known: Slot): Slot[] {
+  const restatedLast = spokenSlots(text).some((slot) => sameSlot(known, slot));
+  return clauses(text).flatMap((clause) => {
+    const named = spokenSlots(clause);
+    if (named.some((slot) => sameSlot(known, slot))) return [];
+    const wanted = PREFERS.test(clause);
+    return named
+      .filter((slot) => wanted || (slot.day && slot.time && !restatedLast && !ERRAND.test(clause)))
+      .map((slot) => ({ ...known, ...slot }));
+  });
+}
 export const offersMaterial = (text: string): boolean =>
   splitClean(text).some(
     (sentence) =>
