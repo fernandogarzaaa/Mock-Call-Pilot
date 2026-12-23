@@ -169,7 +169,7 @@ const SAVED_NOTICES: Record<string, string> = {
 interface TurnResult {
   text: string;
   ended: boolean;
-  stopped?: "transcription_failed";
+  stopped?: "transcription_failed" | "prospect_unavailable";
   /** Interview question position after this turn, for the progress bar. Interviewer only. */
   progress?: { question: number; total: number };
   endReason?: EndReason;
@@ -498,6 +498,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       : (state.harness ?? harnessEnabled(deps.voiceHarnessDefinitions, undefined));
   const aiCall = (def: InterviewDefinition): boolean =>
     Boolean(deps.ai && def.script && harnessEnabled(deps.aiCalls, def.id));
+  const voiceHarnessOn = (def: InterviewDefinition): boolean =>
+    aiCall(def) || harnessEnabled(deps.voiceHarnessDefinitions, def.id);
   const freshCall = (def: InterviewDefinition, id: string, name: string): SessionState =>
     aiCall(def)
       ? startScriptCall(freshInterviewState(def, id, name, now()))
@@ -550,6 +552,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       ? { silence: true }
       : {}),
   });
+  const quietResult = async (
+    { state, displayText }: { state: SessionState; displayText: string },
+    def: InterviewDefinition | undefined,
+  ) => ({
+    text: displayText,
+    ended: state.endReason !== undefined,
+    ...(state.endReason ? { endReason: state.endReason } : {}),
+    ...(prospectOutage(state) ? { stopped: "prospect_unavailable" as const } : {}),
+    ...(isScriptText(config, displayText, await activeDefs())
+      ? {}
+      : { speechToken: speechToken(speechSecret, displayText) }),
+    ...cutInOffer(def, state),
+  });
   const usedCutIn = (
     def: InterviewDefinition | null | undefined,
     state: SessionState,
@@ -558,7 +573,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     given && given === cutInOffer(def, state).cutIn?.text ? String(given) : null;
   const warmCall = (def: InterviewDefinition, given: unknown): void => {
     const voice = voiceOf(given);
-    if (voice && harnessEnabled(deps.voiceHarnessDefinitions, def.id)) {
+    if (voice && voiceHarnessOn(def)) {
       void warmVoice(synthesizer, callLines(def), [voice]);
     }
   };
@@ -701,7 +716,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           noticeText: def.candidate.recordingNotice,
           maxCallMinutes: def.maxCallMinutes,
           maxCallMinutesIsDemo: false,
-          voiceHarness: harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+          voiceHarness: voiceHarnessOn(def),
         }),
       );
     }
@@ -870,10 +885,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!quiet) return c.json({ error: "quiet" }, 409);
       startSpeaking(quiet.displayText, def, form.voice);
       return c.json({
-        text: quiet.displayText,
-        ended: false,
+        ...(await quietResult(quiet, def)),
         state: signPractice(toPractice(quiet.state)),
-        ...cutInOffer(def, quiet.state),
       });
     }
     const timing = turnTimer();
@@ -910,7 +923,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
+    if (step.ended && prospectOutage(step.state)) result.stopped = "prospect_unavailable";
+    else if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
@@ -1038,7 +1052,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         if (!(error instanceof PreconditionFailed)) throw error;
         return c.json({ error: "conflict" }, 409);
       }
-      return c.json({ text: quiet.displayText, ended: false, ...cutInOffer(def, quiet.state) });
+      return c.json(await quietResult(quiet, def));
     }
     // Past the limit the step ends the call before using the input, so skip the vendor call.
     const timing = turnTimer();
@@ -2001,7 +2015,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         JSON.stringify(definition, null, 2),
         candidateLink,
         await sessionSummaries(id),
-        harnessEnabled(deps.voiceHarnessDefinitions, id),
+        voiceHarnessOn(definition),
         await checksFor(definition),
         stored ? await store.review(id) : null,
         definitionRevision(definition),

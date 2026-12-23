@@ -294,6 +294,9 @@ async function openCall({
     try {
       const response = await app.request(url, init);
       if (url === "/api/speech" && response.status === 502) room.voiceFailures++;
+      if (room.silenceEnds && init?.body instanceof FormData && init.body.has("silent")) {
+        return Response.json({ ...(await response.json()), ...room.silenceEnds });
+      }
       return response;
     } finally {
       room.inFlight--;
@@ -758,6 +761,23 @@ describe("a final call in the browser client", () => {
       },
       60_000,
     );
+
+    it("saves the call when the answer to a silence is that we have to stop", async () => {
+      const call = await openCall({ client });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      call.room.silenceEnds = { ended: true, endReason: "prospect_ended" };
+      await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+      expect((await call.saved()).audio).toBeDefined();
+    }, 60_000);
+
+    it("says why when practice stops there", async () => {
+      const call = await openCall({ client, practice: true });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      call.room.silenceEnds = { ended: true, stopped: "prospect_unavailable" };
+      await call.until(() => call.root.textContent.includes("AI prospect isn't answering"), "why");
+    }, 60_000);
 
     it("counts the quiet from the last sound in the room", async () => {
       const call = await openCall({ client });

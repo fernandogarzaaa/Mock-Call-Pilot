@@ -11,6 +11,8 @@ The flag alone is not enough. A definition follows its script only once it holds
 ## AI calls from a client's own script
 
 `AI_CALLS` is a comma list of definition ids, or `*`. Empty means off, and nothing below happens.
+Naming a client there is enough: its calls are recorded and scored like the harness calls. In live mode
+`/readyz` refuses the setting without `ANTHROPIC_API_KEY`.
 
 1. Paste the client's script at `/admin/new` as a mock call. The AI reads it, lists what the
    prospect pushes back on, and says what the script leaves out. Every claim has to quote the
@@ -27,7 +29,7 @@ The flag alone is not enough. A definition follows its script only once it holds
 
 What stays fixed in code: a figure, day, name or address that is in neither the script nor the call
 is not spoken; the candidate's words are only data; no yes before every required concern was
-raised; "booked" needs a day and a time; the time limit; plain spoken lines when the AI fails, and a
+raised and, by the AI's own reading, answered; "booked" needs a day and a time; the time limit; plain spoken lines when the AI fails, and a
 stop after three failures in a row.
 
 A definition imported as JSON keeps the earlier flow.

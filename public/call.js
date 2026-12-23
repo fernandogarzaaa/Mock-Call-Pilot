@@ -887,6 +887,9 @@ async function askIfStillThere() {
   state.lines.push(body.text);
   addLine(body.text);
   speakLine(body.text, body.speechToken, index);
+  if (!body.ended) return;
+  if (practice) finishPractice(body.stopped ?? body.endReason);
+  else beginFinish("candidate_ended");
 }
 
 function noticeSilence(now) {
@@ -1211,9 +1214,11 @@ async function finishPractice(reason) {
   resetCall();
   state.practiceState = null;
   state.practiceNote =
-    reason === "transcription_failed"
-      ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
-      : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
+    reason === "prospect_unavailable"
+      ? "Practice had to stop, because the AI prospect isn't answering right now. It's not you. Please come back later."
+      : reason === "transcription_failed"
+        ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
+        : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
   go({ type: "end" });
 }
 

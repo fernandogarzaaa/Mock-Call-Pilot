@@ -29,6 +29,8 @@ const goal = (id: string, level = "excellent", quotes = ["It folds under a count
 const answer = (over: Record<string, unknown> = {}) => ({
   outcome: "reached",
   outcome_why: "She took Tuesday at two.",
+  when: "Tuesday at 2",
+  prospect_quotes: ["Okay, Tuesday at two."],
   invented: [] as string[],
   goals: ["opening", "concerns", "asking", "arranging"].map((id) => goal(id)),
   summary: "Good call.",
@@ -81,8 +83,21 @@ describe("assessing a call from its meaning", () => {
     const facts = { lines: [], stages: {} as never, meeting: { booked: false, when: null } };
     expect(cardFrom(def, turns, answer(), facts)?.meeting).toMatchObject({
       booked: true,
+      prospectWords: ["Okay, Tuesday at two."],
       recordDiffers: true,
     });
+  });
+
+  it("goes by the call's record when the prospect never said the words of a yes", () => {
+    const facts = { lines: [], stages: {} as never, meeting: { booked: false, when: null } };
+    for (const prospect_quotes of [[], ["Yes, let's meet on Tuesday."]]) {
+      const card = cardFrom(def, turns, answer({ prospect_quotes }), facts);
+      expect(card).toMatchObject({
+        recommendation: "hold",
+        heldFor: "no_meeting",
+        meeting: { booked: false, from: "record" },
+      });
+    }
   });
 
   it("holds a made-up claim only once that rule is switched on", () => {

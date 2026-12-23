@@ -217,7 +217,7 @@ Names only. Values go in the Render dashboard, never in the repo.
 | `SPEECH_SECRET` | live | signs spoken lines and practice state; without it a restart breaks calls in progress |
 | `REVIEWER_GRANT_SECRET` | live with the voice harness | signs review links |
 | `VOICE_HARNESS_DEFINITIONS` | voice harness | `pilot` and client ids, comma separated; clear it to roll back new calls |
-| `AI_CALLS` | AI calls, off when empty | client ids, comma separated, or `*`; a mock call pasted in `/admin` is then set up, tested, played and assessed by the AI from the script itself |
+| `AI_CALLS` | AI calls, off when empty | client ids, comma separated, or `*`; a mock call pasted in `/admin` is then set up, tested, played and assessed by the AI from the script itself. Needs `ANTHROPIC_API_KEY`; the client does not also have to be in `VOICE_HARNESS_DEFINITIONS` |
 | `REQUIRE_RECORDING_AUTH` | optional | `0` opens recordings to anyone with the link; on by default in live mode |
 | `PRACTICE_TURNS_PER_DAY` | optional | practice turns a day for the whole server, default 5000 |
 

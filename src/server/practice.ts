@@ -73,7 +73,7 @@ function parseTurn(value: unknown, index: number, knownIds: Set<string>): CallTu
     if (!CAUSES.includes(fallbackCause as FallbackCause)) return null;
     turn.fallbackCause = fallbackCause as FallbackCause;
   }
-  for (const flag of ["cutIn", "silent"] as const) {
+  for (const flag of ["cutIn", "silent", "aiFailed"] as const) {
     if (value[flag] === undefined) continue;
     if (value[flag] !== true) return null;
     turn[flag] = true;
