@@ -52,6 +52,23 @@ describe("assessing a call from its meaning", () => {
     expect(doubted?.unsure).toEqual(["Opening: no exact words from the candidate back this up."]);
   });
 
+  it("never joins two separate answers into one quote or one made-up claim", () => {
+    const joined = "it's Ada from Kilnhouse. It folds under a counter";
+    const goals = [goal("opening", "good", [joined]), ...answer().goals.slice(1)];
+    const card = cardFrom(def, turns, answer({ goals, invented: [joined] }));
+    expect(card?.competencies[0]).toMatchObject({ evidence: [], notObserved: true });
+    expect(card?.invented).toEqual([]);
+  });
+
+  it("keeps a quote with words left out only when one answer holds all of it", () => {
+    const inOne = "It folds ... you'd earn $900 a week";
+    const goals = [goal("opening", "good", [inOne]), ...answer().goals.slice(1)];
+    expect(cardFrom(def, turns, answer({ goals }))?.competencies[0]?.evidence).toEqual([
+      "It folds",
+      "you'd earn $900 a week",
+    ]);
+  });
+
   it("holds a call that reached no meeting, and shows what was made up", () => {
     const madeUp = ["you'd earn $900 a week", "never said this"];
     const none = cardFrom(def, turns, answer({ outcome: "not_reached", invented: madeUp }));

@@ -278,6 +278,7 @@ async function openCall({
   vi.stubGlobal("fetch", async (url, init) => {
     room.requests.push(url);
     room.sent.push([url, init?.body]);
+    if (room.editsEnd && url.endsWith("/end")) init.body.set("line", "dropped");
     if (room.offline) throw new TypeError("network");
     if (room.hang && url.endsWith("/turn")) {
       return new Promise((_, reject) => {
@@ -802,8 +803,13 @@ describe("a final call in the browser client", () => {
     await call.talk(ANSWER, 2500);
     await call.wait(3000);
     await call.press("End Call");
-    await call.until(() => call.root.textContent.includes("connection dropped"), "the last screen");
+    await call.until(
+      () => call.root.textContent.includes("Your call was saved"),
+      "the last screen",
+    );
+    expect(call.root.textContent).toContain("The hiring team will listen");
     const state = await call.saved();
+    expect(state.line).toBe("unconfirmed");
     expect((await call.storage.read(state.audio.key)).bytes.byteLength).toBe(600_000);
   }, 60_000);
 
@@ -826,6 +832,20 @@ describe("a final call in the browser client", () => {
     expect(dropped.root.textContent).toContain("doesn't count as your final");
     expect(dropped.root.textContent).toContain("Take the call again");
     expect(await dropped.saved()).toMatchObject({ line: "dropped", endReason: "candidate_ended" });
+  }, 60_000);
+
+  it("gives no redo to someone who only edits the last request", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.editsEnd = true;
+    await call.press("End Call");
+    await call.until(
+      () => call.root.textContent.includes("Your call was saved"),
+      "the last screen",
+    );
+    expect(call.root.textContent).not.toContain("Take the call again");
+    expect(await call.saved()).toMatchObject({ line: "unconfirmed" });
   }, 60_000);
 
   it("takes End Call on a working line as hanging up", async () => {

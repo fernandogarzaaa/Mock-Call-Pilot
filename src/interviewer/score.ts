@@ -201,11 +201,9 @@ export function parseScoreCard(
   if (typeof raw !== "object" || raw === null) return null;
   const body = raw as Record<string, unknown>;
   if (!Array.isArray(body.competencies)) return null;
-  const transcript = turns
-    .filter((turn) => !turn.echo)
-    .map((turn) => turn.candidateText)
-    .join("\n");
-  const find = quoteFinder(transcript);
+  const answers = turns.filter((turn) => !turn.echo).map((turn) => turn.candidateText);
+  const sentences = answers.flatMap((answer) => answer.split(/(?<=[.!?])\s+/));
+  const find = quoteFinder(answers);
   const scores: CompetencyScore[] = [];
   const dropped = new Set<string>();
   for (const competency of def.competencies) {
@@ -219,7 +217,7 @@ export function parseScoreCard(
     const evidence = Array.isArray(entry.evidence)
       ? entry.evidence.flatMap(find).filter((q) => {
           // Reject a quote lifted from a negated clause without its negation.
-          const sentence = transcript.split(/(?<=[.!?])\s+/).find((part) => part.includes(q));
+          const sentence = sentences.find((part) => part.includes(q));
           if (sentence) {
             if (negatedInPlace(sentence.slice(0, sentence.indexOf(q)), q)) {
               return false;

@@ -10,7 +10,7 @@ import {
 import { callFacts } from "../interviewer/callFacts.ts";
 import { definitionRevision, type InterviewDefinition } from "../interviewer/definition.ts";
 import { repliesOnly } from "../interviewer/interject.ts";
-import { mustRedo, usesUpFinal } from "../interviewer/rules.ts";
+import { mustRedo, needsPerson, usesUpFinal } from "../interviewer/rules.ts";
 import type { ScoreCard, Scorer } from "../interviewer/score.ts";
 import { attachEvidenceTimestamps } from "../interviewer/score.ts";
 import type { DefinitionRegistry } from "../interviewer/store.ts";
@@ -66,7 +66,8 @@ export function shouldScore(state: SessionState): boolean {
     state.endedAt !== undefined &&
     state.harnessComplete !== false &&
     !state.duplicateFinal &&
-    !mustRedo(state)
+    !mustRedo(state) &&
+    !needsPerson(state)
   );
 }
 
