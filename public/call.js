@@ -47,6 +47,7 @@ const SPEECH_TAIL_MS = 350;
 // vendor must not trap the candidate; the outcome is recorded as failed/timeout.
 const TURN_TIMEOUT_MS = 40_000;
 const CHECK_IN_MS = 2000;
+const LINE_GAP_MS = 5000;
 const RETRY_CAP_MS = 30_000;
 const SAVE_TIMEOUT_MS = 120_000;
 const BUSY_WAIT_MS = 20_000;
@@ -130,6 +131,10 @@ const state = {
   stopped: false,
   harnessInterrupted: false,
   lineLost: false,
+  lineGap: false,
+  failingSince: null,
+  checkedAt: 0,
+  awakeSince: 0,
   outage: false,
   redo: false,
   checking: false,
@@ -1145,6 +1150,8 @@ function resetCall() {
   state.warning = "";
   state.harnessInterrupted = false;
   state.lineLost = false;
+  state.lineGap = false;
+  state.failingSince = null;
   state.outage = false;
   state.retryAt = null;
   state.retries = 0;
@@ -1754,6 +1761,7 @@ async function submitPending() {
   if (status === 200 && typeof body?.text === "string") {
     state.pending = null;
     state.lineLost = false;
+    state.lineGap = false;
     state.outage = false;
     state.retryAt = null;
     state.retries = 0;
@@ -1775,6 +1783,7 @@ async function submitPending() {
   if (next.action === "upload") {
     state.pending = null;
     state.lineLost = false;
+    state.lineGap = false;
     setStatus("");
     beginFinish("candidate_ended");
   } else if (next.action === "resend") {
@@ -1899,7 +1908,7 @@ function endForm(chunked) {
   const form = new FormData();
   form.append("mime", type);
   form.append("reason", state.reason);
-  form.append("line", state.lineLost ? "dropped" : "held");
+  form.append("line", state.lineLost ? "dropped" : state.lineGap ? "gap" : "held");
   form.append("voice", JSON.stringify(state.voiceLog));
   form.append("manifest", JSON.stringify(state.manifest));
   if (state.trackCheck) form.append("trackCheck", JSON.stringify(state.trackCheck));
@@ -1932,17 +1941,33 @@ function pickUpAgain(sentAt) {
   }
 }
 
+// Only failed check-ins sent while the page was awake count as a lost line. A phone that slept or a
+// tab the browser held back sends none, and a slow server still answers.
+function noteLine(sentAt, reached) {
+  if (sentAt < state.awakeSince || state.screen !== "call") return;
+  state.failingSince = reached ? null : (state.failingSince ?? sentAt);
+  if (!reached && sentAt - state.failingSince >= LINE_GAP_MS) state.lineGap = true;
+}
+
 function checkIn() {
   const sentAt = performance.now();
+  if (sentAt - state.checkedAt > CHECK_IN_MS * 2) {
+    state.awakeSince = sentAt;
+    state.failingSince = null;
+  }
+  state.checkedAt = sentAt;
   fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" })
     .then((response) => {
+      noteLine(sentAt, true);
       if (response.ok) pickUpAgain(sentAt);
     })
-    .catch(() => null);
+    .catch(() => noteLine(sentAt, false));
 }
 
 function startCheckIns() {
   clearInterval(state.pinger);
+  state.checkedAt = performance.now();
+  state.awakeSince = state.checkedAt;
   state.pinger = setInterval(checkIn, CHECK_IN_MS);
 }
 

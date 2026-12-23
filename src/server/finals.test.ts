@@ -324,6 +324,45 @@ describe("one completed final", () => {
     expect((await start(app)).status).toBe(201);
   });
 
+  it("leaves a gap while the candidate only waited to a person, and never on the page's word alone", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app, storage, worker, clock } = await harness({ scorer: { score } });
+    const call = async (name: string, quietMs: number) => {
+      const { id } = (await (await start(app, name)).json()) as { id: string };
+      await checkIn(app, id);
+      await say(app, id, 1, BOOKING[0] as string);
+      clock.now += quietMs;
+      await checkIn(app, id);
+      clock.now += 1000;
+      const saved = await end(app, id, endForm(2, { reason: "candidate_ended", line: "gap" }));
+      return { id, body: saved.body };
+    };
+
+    const invented = await call("Bea", 2000);
+    expect(invented.body.checking).toBeUndefined();
+    const held = await storage.getJson<SessionState>(`sessions/${invented.id}/state.json`);
+    expect(held?.value.line).toBe("held");
+    expect(score).toHaveBeenCalledTimes(1);
+
+    const { id, body } = await call("Ada", 34_000);
+    expect(body).toMatchObject({ checking: true });
+    expect(body.redo).toBeUndefined();
+    expect(await worker.adopt()).toEqual([]);
+    expect(score).toHaveBeenCalledTimes(1);
+    expect((await start(app)).status).toBe(409);
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    const shown = await page.text();
+    expect(shown).toContain("The line was gone for 34 seconds while the candidate was waiting");
+    expect(shown).toContain("press Score this call or Allow retake");
+
+    const retake = { by: "Reviewer", note: "Line was gone" };
+    expect((await adminPost(app, `/admin/sessions/${id}/retake`, retake)).status).toBe(200);
+    expect((await start(app)).status).toBe(201);
+    expect((await adminPost(app, `/admin/sessions/${id}/score`)).status).toBe(200);
+    await worker.process(id);
+    expect(score).toHaveBeenCalledTimes(2);
+  });
+
   it("lets a whole room of calls on one connection check in and still be saved", async () => {
     const { app, clock } = await harness();
     const sameRoom = { "x-forwarded-for": "203.0.113.9" };

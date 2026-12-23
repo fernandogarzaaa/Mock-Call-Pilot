@@ -68,6 +68,7 @@ export async function practiceCall(
     freshInterviewState(def, `self-check-${caller}`, caller, new Date(0)),
   );
   const lines: PracticeCall["lines"] = [{ who: "prospect", text: def.opening }];
+  let hungUp = false;
   for (let turn = 0; turn < MAX_TURNS && !state.endReason; turn++) {
     const answer = fields(
       await ai({
@@ -82,18 +83,21 @@ export async function practiceCall(
     );
     const said = words(answer.say);
     if (said === "") break;
+    lines.push({ who: "caller", text: said });
+    hungUp = answer.hang_up === "yes";
+    if (hungUp) break;
     const step = await scriptTurn(ai, def, script, state, { text: said }, turn * 10_000);
     state = step.state;
-    lines.push({ who: "caller", text: said }, { who: "prospect", text: step.displayText });
-    if (answer.hang_up === "yes") break;
+    lines.push({ who: "prospect", text: step.displayText });
   }
   const progress = state.interview;
+  const settled = Boolean(progress?.agreed && progress.slot?.day && progress.slot.time);
   return {
     caller,
     outcome:
-      state.endReason === "interview_complete"
+      state.endReason === "interview_complete" || (hungUp && settled)
         ? "booked"
-        : state.endReason
+        : state.endReason || hungUp
           ? "ended_without"
           : "still_going",
     lines,
