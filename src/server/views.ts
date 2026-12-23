@@ -118,7 +118,8 @@ function voiceBadge(outcome: VoiceOutcome | undefined) {
 
 function turnView(turn: CallTurn, voice: VoiceOutcome | undefined) {
   let candidate = turn.candidateText;
-  if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
+  if (turn.silent) candidate = "[said nothing]";
+  else if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
   return html`<li class="turn" data-index="${String(turn.index)}"${causeAttr(turn.fallbackCause)}>
 <p class="candidate"><strong>Candidate:</strong> ${candidate}</p>
 <p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}</p>

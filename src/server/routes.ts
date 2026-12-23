@@ -36,7 +36,15 @@ import {
   slugify,
   UnavailableGenerator,
 } from "../interviewer/generate.ts";
-import { nextCutIn, recordCutIn, replyText, scriptedLines } from "../interviewer/interject.ts";
+import {
+  nextCutIn,
+  recordCutIn,
+  replyText,
+  scriptedLines,
+  silenceLines,
+  silentStep,
+  withoutUnplayedSilence,
+} from "../interviewer/interject.ts";
 import type { HumanOverride, ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
@@ -452,6 +460,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const text = nextCutIn(def, state);
     return { cutIn: text === null ? null : { text, token: speechToken(speechSecret, text) } };
   };
+  const startOffers = (def: InterviewDefinition, state: SessionState) => ({
+    ...cutInOffer(def, state),
+    ...(harnessFor(state) && silenceLines(def).length > 0 ? { silence: true } : {}),
+  });
   const usedCutIn = (
     def: InterviewDefinition | null | undefined,
     state: SessionState,
@@ -669,7 +681,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
           progress: interviewProgress(def, state),
-          ...cutInOffer(def, state),
+          ...startOffers(def, state),
         },
         201,
       );
@@ -732,7 +744,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           maxCallMinutes: def.maxCallMinutes,
           openingText: state.turns[0]?.prospect.text ?? null,
           progress: interviewProgress(def, asSession(state)),
-          ...cutInOffer(def, asSession(state)),
+          ...startOffers(def, asSession(state)),
         },
         201,
       );
@@ -756,7 +768,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const practice = practiceSigOk(form.state)
       ? parsePracticeState(form.state, config.script)
       : null;
-    if (audio === null || clientMs === null || practice === null) {
+    const silent = form.silent === "1";
+    if ((audio === null && !silent) || clientMs === null || practice === null) {
       return c.json({ error: "bad_request" }, 422);
     }
     if (practice.endReason !== undefined) return c.json({ error: "ended" }, 409);
@@ -776,6 +789,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       : codeMatches(config.accessCode, form.code);
     if (!codeOk) return refuseCode(c);
     const maxMinutes = resolved ? resolved.definition.maxCallMinutes : config.maxCallMinutes;
+    if (audio === null || silent) {
+      const def = resolved?.definition;
+      const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
+      const quiet = open ? silentStep(def, state, clientMs) : null;
+      if (!quiet) return c.json({ error: "quiet" }, 409);
+      startSpeaking(quiet.displayText, def, form.voice);
+      return c.json({
+        text: quiet.displayText,
+        ended: false,
+        state: signPractice(toPractice(quiet.state)),
+        ...cutInOffer(def, quiet.state),
+      });
+    }
     const timing = turnTimer();
     const input: TurnInput = limitPassed(state, maxMinutes, at)
       ? { text: "" }
@@ -889,14 +915,16 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const audio = await audioBytes(form);
     const turnIndex = turnIndexOf(form.turnIndex);
     const clientMs = nonNegativeNumber(form.clientMs);
-    if (audio === null || turnIndex === null || clientMs === null) {
+    const silent = form.silent === "1";
+    if ((audio === null && !silent) || turnIndex === null || clientMs === null) {
       return c.json({ error: "bad_request" }, 422);
     }
     const mime = typeof form.mime === "string" && form.mime !== "" ? form.mime : "audio/webm";
 
     const loaded = await storage.getJson<SessionState>(stateKey(id));
     if (!loaded) return c.notFound();
-    const { value: state, generation } = loaded;
+    const { generation } = loaded;
+    let state = loaded.value;
 
     const replay = async (turn: CallTurn, call: SessionState) => {
       const def = await definitions.for(call);
@@ -904,7 +932,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.json({ ...result, ...cutInOffer(def, call) });
     };
     const stored = state.turns[turnIndex];
-    if (stored) return replay(stored, state);
+    const spokenOver = !silent && stored?.silent && turnIndex === state.turns.length - 1;
+    if (stored && !spokenOver) return replay(stored, state);
+    if (spokenOver) state = { ...state, turns: state.turns.slice(0, -1) };
     if (state.endReason !== undefined) return c.json({ error: "ended" }, 409);
     if (turnIndex > state.turns.length) return c.json({ error: "gap" }, 409);
 
@@ -912,6 +942,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const def = (await definitions.for(state)) ?? undefined;
     if (state.interview && !def) return c.json({ error: "bad_definition" }, 422);
     const maxMinutes = def ? def.maxCallMinutes : config.maxCallMinutes;
+    if (audio === null || silent) {
+      const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
+      const quiet = open ? silentStep(def, state, clientMs) : null;
+      if (!quiet) return c.json({ error: "quiet" }, 409);
+      startSpeaking(quiet.displayText, def, form.voice);
+      try {
+        await storage.putJson(stateKey(id), quiet.state, generation);
+      } catch (error) {
+        if (!(error instanceof PreconditionFailed)) throw error;
+        return c.json({ error: "conflict" }, 409);
+      }
+      return c.json({ text: quiet.displayText, ended: false, ...cutInOffer(def, quiet.state) });
+    }
     // Past the limit the step ends the call before using the input, so skip the vendor call.
     const timing = turnTimer();
     const lastWords = form.last === "1" && harnessFor(state);
@@ -950,7 +993,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!(error instanceof PreconditionFailed)) throw error;
       const again = await storage.getJson<SessionState>(stateKey(id));
       const winner = again?.value.turns[turnIndex];
-      if (again && winner) return replay(winner, again.value);
+      if (again && winner && !winner.silent) return replay(winner, again.value);
       console.warn(JSON.stringify({ event: "conflict", session: id, detail: error.message }));
       return c.json({ error: "conflict" }, 409);
     }
@@ -1032,7 +1075,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       : parseTrackCheck(form.trackCheck);
 
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { value: state, generation } = loaded;
+      const { generation } = loaded;
+      const state = withoutUnplayedSilence(loaded.value, voice);
       const at = now();
       const def = await definitions.for(state);
       const maxMinutes = def?.maxCallMinutes ?? config.maxCallMinutes;

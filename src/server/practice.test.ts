@@ -15,6 +15,13 @@ describe("practice state round trip", () => {
           prospect: { lineId: null, text: "Hold on a second. What do you want?" },
           cutIn: true,
         },
+        {
+          index: 1,
+          clientMs: 9000,
+          candidateText: "",
+          prospect: { lineId: null, text: "Still there?" },
+          silent: true,
+        },
       ],
       startedAt: "2026-12-23T00:00:00.000Z",
       interview: {

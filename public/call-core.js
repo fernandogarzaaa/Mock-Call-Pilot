@@ -438,6 +438,7 @@ export function createNoiseFloor(startDb = -52) {
 }
 
 export const CUT_IN_AFTER_MS = 40_000;
+export const SILENCE_AFTER_MS = 9000;
 const GONE_QUIET_MS = 800;
 
 export function createEndpointer({

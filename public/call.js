@@ -27,6 +27,7 @@ import {
   postWithRetry,
   presenceState,
   recordingExtension,
+  SILENCE_AFTER_MS,
   sessionErrorText,
   silentTurns,
   splitSpeechText,
@@ -127,6 +128,10 @@ const state = {
   harnessInterrupted: false,
   cutIn: null,
   cuttingIn: null,
+  noticesSilence: false,
+  quietSince: null,
+  quietAsk: null,
+  silences: 0,
   prospectDest: null,
   prospectFull: null,
   prospectBlob: null,
@@ -820,6 +825,51 @@ function readMeter() {
   if (ui.micContinue) ui.micContinue.disabled = !state.heard;
 }
 
+async function askIfStillThere() {
+  const gen = state.callGen;
+  const index = state.turnIndex;
+  const practice = state.screen === "practice";
+  const asked = {};
+  state.quietAsk = asked;
+  state.silences++;
+  const form = new FormData();
+  form.append("silent", "1");
+  form.append("clientMs", String(Math.round(performance.now() - state.startedAt)));
+  form.append("voice", state.voiceChoice);
+  if (practice) {
+    form.append("code", code);
+    form.append("state", JSON.stringify(state.practiceState));
+  } else form.append("turnIndex", String(index));
+  const url = practice ? "/api/practice/turn" : `/api/s/${state.id}/turn`;
+  const body = await fetchWithin(TURN_TIMEOUT_MS)(url, { method: "POST", body: form })
+    .then((response) => (response.ok ? response.json() : null))
+    .catch(() => null);
+  if (gen !== state.callGen || state.quietAsk !== asked) return;
+  state.quietAsk = null;
+  const talking = performance.now() - (state.endpointer.lastVoicedAt ?? 0) < PREROLL_MS;
+  if (!body?.text || state.finishing || talking) return;
+  if (body.state) state.practiceState = body.state;
+  state.turnIndex = index + 1;
+  prepareCutIn(body.cutIn);
+  state.lines.push(body.text);
+  addLine(body.text);
+  speakLine(body.text, body.speechToken, index);
+}
+
+function noticeSilence(now) {
+  const waiting =
+    state.noticesSilence &&
+    !(state.finishing || state.turn || state.busy || state.pending) &&
+    !(state.speech || state.cuttingIn || state.quietAsk);
+  if (!waiting) {
+    state.quietSince = null;
+    return;
+  }
+  state.quietSince ??= now;
+  const since = Math.max(state.quietSince, state.endpointer.lastVoicedAt ?? 0);
+  if (state.silences < 2 && now - since >= SILENCE_AFTER_MS) askIfStillThere();
+}
+
 function hearCandidate(db) {
   const now = performance.now();
   if (!state.busy && !state.speech && !state.cuttingIn) state.endpointer.stopWaiting();
@@ -837,12 +887,14 @@ function hearCandidate(db) {
     onSpeak(db);
     return;
   }
+  noticeSilence(now);
   if (!state.turn || state.busy) return;
   if (state.cutIn?.blob && state.endpointer.talkingMs(now) >= CUT_IN_AFTER_MS) {
     cutInOnCandidate();
     return;
   }
-  const next = turnAfterSpeech(event, state.lines[state.lines.length - 1]);
+  const asked = state.silences > 0 ? "Hello?" : state.lines[state.lines.length - 1];
+  const next = turnAfterSpeech(event, asked);
   if (next === "send") onDone();
   else if (next === "discard") {
     state.turn.stop();
@@ -1013,6 +1065,7 @@ async function startCall() {
   resetCall();
   state.progress = session.progress ?? null;
   prepareCutIn(session.cutIn);
+  state.noticesSilence = session.silence === true;
   state.full = record(state.mixStream ?? state.stream, 5000);
   state.prospectFull =
     cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
@@ -1050,6 +1103,10 @@ function resetCall() {
   state.harnessInterrupted = false;
   state.cutIn = null;
   state.cuttingIn = null;
+  state.noticesSilence = false;
+  state.quietSince = null;
+  state.quietAsk = null;
+  state.silences = 0;
   state.lines = [];
   state.status = "";
 }
@@ -1078,6 +1135,7 @@ async function startPractice() {
   state.progress = body.progress ?? null;
   prepareCutIn(body.cutIn);
   state.practiceState = body.state;
+  state.noticesSilence = body.silence === true;
   state.practiceNote = "";
   state.limitMs = body.maxCallMinutes * 60000;
   state.startedAt = performance.now();
@@ -1458,6 +1516,7 @@ function addLine(text) {
 
 function onSpeak(heardDb = Number.NEGATIVE_INFINITY) {
   if (state.finishing || state.busy || state.speech || state.turn || state.pending) return;
+  state.quietAsk = null;
   state.turnPeak = heardDb;
   state.turn = record(state.turnStream);
   setStatus(
@@ -1515,6 +1574,7 @@ async function takeTurn() {
     blobSize: blob.size,
   });
   if (cfg.voiceHarness && !heard) return null;
+  state.silences = 0;
   const lead = state.turnStream ? PREROLL_MS : 0;
   const startMs = Math.max(0, Math.round(recording.startedAt - state.startedAt - lead));
   const spokeUntil = voicedAt !== null && voicedAt > recording.startedAt ? voicedAt : doneAt;

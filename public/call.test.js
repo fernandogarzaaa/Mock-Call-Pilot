@@ -166,6 +166,7 @@ async function openCall({
     mics: 0,
     wired: [],
     voiceFailures: 0,
+    silences: 0,
     sent: [],
   };
   const page = await (await app.request(`/call?code=${CODE}&definition=${CLIENT.id}`)).text();
@@ -281,6 +282,10 @@ async function openCall({
       return new Promise((_, reject) => {
         init.signal.addEventListener("abort", () => reject(new Error("aborted")));
       });
+    }
+    if (room.holdSilence && init?.body instanceof FormData && init.body.has("silent")) {
+      room.silences++;
+      await room.holdSilence;
     }
     if (breakUploads && url.startsWith("/api/uploads/")) throw new TypeError("network");
     room.inFlight++;
@@ -681,6 +686,95 @@ describe("a final call in the browser client", () => {
       expect(call.room.playing).toBe(0);
       await call.until(() => call.root.textContent.includes(WASH), "the reply");
       expect((await call.saved()).turns[2]).not.toHaveProperty("cutIn");
+    }, 60_000);
+  });
+
+  describe("noticing silence", () => {
+    const { definitions } = loadCalls(SYNTHETIC_CALLS);
+    const client = { ...definitions.get("test-cafe-sdr"), id: CLIENT.id };
+    const HELLO = "Morning, I'm Priya with Fernwood Linen. Have you got a quick minute?";
+    const PITCH = "We pick up dirty aprons and towels from bakeries and launder them overnight.";
+
+    it("asks after 9 quiet seconds, twice at most, and then hears even a short yes", async () => {
+      const call = await openCall({ client });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      await call.wait(8500);
+      expect(call.root.textContent).not.toContain("Anybody there?");
+      await call.wait(1000);
+      expect(call.root.textContent).toContain("Anybody there?");
+      expect(call.room.playing).toBe(1);
+      await call.quiet();
+      await call.wait(30_000);
+      expect(call.root.textContent).toContain("Hello? It went quiet.");
+      expect(call.root.textContent).not.toContain("All I can hear is the oven.");
+      expect(call.room.requests.filter((url) => url.endsWith("/turn"))).toHaveLength(3);
+      await call.speak("Yes.", 200);
+      await call.quiet();
+      await call.press("End Call");
+      await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+      const state = await call.saved();
+      expect(state.turns.map((turn) => turn.silent ?? false)).toEqual([
+        false,
+        false,
+        true,
+        true,
+        false,
+      ]);
+      expect(state.turns[4].candidateText).toBe("Yes.");
+      const spoke = state.manifest.filter((entry) => entry.speaker === "candidate");
+      expect(spoke.map((entry) => entry.turnIndex)).toEqual([1, 4]);
+      expect(state.harnessIncompleteReasons).toEqual([]);
+    }, 60_000);
+
+    it.each(["with their first sound", "while they talk", "after their answer"])(
+      "drops the question when the candidate starts talking first: it arrives %s",
+      async (when) => {
+        const call = await openCall({ client });
+        await call.speak(HELLO, 1500);
+        await call.quiet();
+        let release;
+        call.room.holdSilence = new Promise((resolve) => {
+          release = resolve;
+        });
+        await call.until(() => call.room.silences === 1, "the silent turn");
+        await call.talk(PITCH, 100);
+        call.room.level = 0.2;
+        if (when === "with their first sound") release();
+        await call.wait(900);
+        if (when === "while they talk") release();
+        await call.wait(1000);
+        call.room.level = 0.0005;
+        await call.until(() => call.root.textContent.includes("We wash everything"), "the reply");
+        release();
+        await call.wait(500);
+        expect(call.root.querySelectorAll(".prospect-lines")[0].childNodes).toHaveLength(3);
+        expect(call.root.textContent).not.toContain("Anybody there?");
+        const state = await call.saved();
+        expect(state.turns).toHaveLength(3);
+        expect(state.turns[2]).toMatchObject({ index: 2, candidateText: PITCH });
+      },
+      60_000,
+    );
+
+    it("counts the quiet from the last sound in the room", async () => {
+      const call = await openCall({ client });
+      await call.speak(HELLO, 1500);
+      await call.quiet();
+      await call.wait(5000);
+      await call.talk("", 100);
+      await call.wait(7000);
+      expect(call.root.textContent).not.toContain("Anybody there?");
+      await call.wait(3000);
+      expect(call.root.textContent).toContain("Anybody there?");
+    }, 60_000);
+
+    it("leaves a candidate alone while they are talking, and in a call without the lines", async () => {
+      const call = await openCall();
+      await call.speak("Hi, this is Ada from Acme Roofing, we help owners get paid for.", 2500);
+      await call.quiet();
+      await call.wait(12_000);
+      expect(call.room.requests.filter((url) => url.endsWith("/turn"))).toHaveLength(1);
     }, 60_000);
   });
 

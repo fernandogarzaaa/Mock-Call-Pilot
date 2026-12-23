@@ -5,13 +5,14 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseDefinition } from "../interviewer/definition.ts";
 import { FakeInterviewer } from "../interviewer/engine.ts";
+import { coverage } from "../interviewer/score.ts";
 import { DefinitionStore } from "../interviewer/store.ts";
 import { FakePicker } from "../picker/fake.ts";
 import { fixtureScript } from "../script/fixture.ts";
 import { FsStorage } from "../storage/fs.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
 import { CachedSynthesizer } from "../tts/cache.ts";
-import type { SessionState, VoiceChoice } from "../types/index.ts";
+import type { SessionState, Transcriber, VoiceChoice } from "../types/index.ts";
 import { buildApp } from "./app.ts";
 
 const CODE = "client-code";
@@ -35,9 +36,16 @@ type Reply = {
   state?: Record<string, unknown>;
   speechToken?: string;
   cutIn?: { text: string; token: string } | null;
+  silence?: boolean;
+  error?: string;
 };
 
-async function open({ definition = cafe, harness = cafe.id, fails = false } = {}) {
+async function open({
+  definition = cafe,
+  harness = cafe.id,
+  fails = false,
+  transcriber = new FakeTranscriber() as Transcriber,
+} = {}) {
   const root = await mkdtemp(join(tmpdir(), "mock-call-voice-"));
   dirs.push(root);
   const storage = new FsStorage(root, "test-secret");
@@ -59,7 +67,7 @@ async function open({ definition = cafe, harness = cafe.id, fails = false } = {}
       accessCode: "pilot-code",
     },
     storage,
-    transcriber: new FakeTranscriber(),
+    transcriber,
     synthesizer: new CachedSynthesizer({ synthesize }),
     picker: new FakePicker(fixtureScript),
     speechSecret: "test-speech-secret",
@@ -90,7 +98,7 @@ async function open({ definition = cafe, harness = cafe.id, fails = false } = {}
   };
   const saved = async (id: string) =>
     (await storage.getJson<SessionState>(`sessions/${id}/state.json`))?.value as SessionState;
-  return { post, start, saved, synthesize };
+  return { app, post, start, saved, synthesize };
 }
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -166,6 +174,12 @@ describe("the prospect's first sound", () => {
     expect(await pieces({ session: id })).toBe("2");
   });
 });
+
+const audioFile = (bytes: number) => {
+  const data = new Uint8Array(bytes).fill(7);
+  data.set([0x1a, 0x45, 0xdf, 0xa3]);
+  return new Blob([data], { type: "audio/webm" });
+};
 
 const CUT = "Sorry, let me stop you there. I've only got a minute.";
 const CUT_AGAIN = "Hang on, hang on. That's a lot at once.";
@@ -267,5 +281,145 @@ describe("the prospect cuts in on a long turn", () => {
     const { turns } = third.state as unknown as SessionState;
     expect(turns[2]?.prospect.text).toBe(`${CUT} ${WASH}`);
     expect(turns.filter((entry) => entry.cutIn)).toHaveLength(2);
+  });
+});
+
+describe("the prospect notices silence", () => {
+  const SILENT = { silent: "1", clientMs: "9000" };
+  const ANYBODY = "Anybody there?";
+  const QUIET = "Hello? It went quiet.";
+  const final = async (options: Parameters<typeof open>[0] = {}) => {
+    const transcribe = vi.fn(async (audio: Uint8Array) => new TextDecoder().decode(audio));
+    const call = await open({ transcriber: { transcribe }, ...options });
+    const { id, silence } = await call.start("/api/sessions");
+    const send = async (index: number, fields: Record<string, string>) => {
+      const body = { turnIndex: String(index), clientMs: "1", ...fields };
+      const res = await call.post(`/api/s/${id}/turn`, body);
+      return { status: res.status, ...((await res.json()) as Reply) };
+    };
+    const turn = (index: number, audio: string) => send(index, { audio });
+    return {
+      ...call,
+      id,
+      silence,
+      transcribe,
+      turn,
+      quiet: (index: number) => send(index, SILENT),
+    };
+  };
+
+  it("asks if anyone is there without hearing, judging or moving the call on", async () => {
+    const call = await final();
+    expect(call.silence).toBe(true);
+    await call.turn(1, HELLO);
+    const before = (await call.saved(call.id)).interview;
+    expect(await call.quiet(2)).toMatchObject({ status: 200, text: ANYBODY, ended: false });
+    expect(await call.quiet(3)).toMatchObject({ status: 200, text: QUIET });
+    expect(await call.quiet(4)).toMatchObject({ status: 409, error: "quiet" });
+    expect(call.transcribe).toHaveBeenCalledTimes(1);
+    const { turns, interview, endReason } = await call.saved(call.id);
+    expect(interview).toEqual(before);
+    expect(endReason).toBeUndefined();
+    expect(turns[2]).toEqual({
+      index: 2,
+      clientMs: 9000,
+      candidateText: "",
+      silent: true,
+      prospect: { lineId: null, text: ANYBODY },
+    });
+    expect((await call.turn(4, "Sorry, can you repeat that?")).text).toBe(cafe.harness?.intro);
+    expect((await call.quiet(5)).status).toBe(200);
+  });
+
+  it("says nothing for a client without approved lines, or without the harness", async () => {
+    const { silence: _none, ...rest } = cafe.harness ?? ({} as never);
+    for (const options of [{ definition: { ...cafe, harness: rest } }, { harness: "another" }]) {
+      const call = await final(options as never);
+      expect(call.silence).toBeUndefined();
+      expect(await call.quiet(1)).toMatchObject({ status: 409, error: "quiet" });
+      expect((await call.saved(call.id)).turns).toHaveLength(1);
+    }
+  });
+
+  it("lets the candidate's words take the place of a line that was never played", async () => {
+    const call = await final();
+    await call.turn(1, HELLO);
+    await call.quiet(2);
+    expect((await call.turn(2, PITCH)).text).toBe(WASH);
+    const { turns } = await call.saved(call.id);
+    expect(turns).toHaveLength(3);
+    expect(turns[2]?.candidateText).toBe(PITCH);
+    expect((await call.quiet(2)).text).toBe(WASH);
+  });
+
+  it("never answers the candidate with the silence line when both arrive together", async () => {
+    let heard = () => {};
+    const transcribe = vi.fn(
+      () =>
+        new Promise<string>((resolve) => {
+          heard = () => resolve(HELLO);
+        }),
+    );
+    const call = await final({ transcriber: { transcribe } });
+    const spoken = call.turn(1, HELLO);
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalled());
+    expect((await call.quiet(1)).text).toBe(ANYBODY);
+    heard();
+    expect(await spoken).toMatchObject({ status: 409, error: "conflict" });
+    const resent = call.turn(1, HELLO);
+    await vi.waitFor(() => expect(transcribe).toHaveBeenCalledTimes(2));
+    heard();
+    expect((await resent).text).toBe(cafe.harness?.intro);
+  });
+
+  it("keeps a played silence line in a complete recording, and drops one nobody heard", async () => {
+    for (const played of [true, false]) {
+      const call = await final();
+      await call.turn(1, HELLO);
+      await call.quiet(2);
+      const heard = played ? [0, 1, 2] : [0, 1];
+      const form = new FormData();
+      const manifest = heard.map((turnIndex) => ({
+        turnIndex,
+        speaker: "prospect",
+        text: "",
+        startMs: turnIndex * 5000 + 2500,
+        endMs: turnIndex * 5000 + 4500,
+      }));
+      const spoke = { ...manifest[1], speaker: "candidate", startMs: 5000, endMs: 7000 };
+      form.append("manifest", JSON.stringify([...manifest, spoke]));
+      const voice = heard.map((turnIndex) => ({ turnIndex, status: "played", playMs: 2000 }));
+      form.append("voice", JSON.stringify(voice));
+      form.append("mime", "audio/webm");
+      form.append("reason", "candidate_ended");
+      form.append("audio", audioFile(4096), "call.webm");
+      form.append("prospectAudio", audioFile(2048), "prospect.webm");
+      const res = await call.app.request(`/api/s/${call.id}/end`, { method: "POST", body: form });
+      expect(await res.json()).toMatchObject({ receipt: "verified" });
+      const { turns } = await call.saved(call.id);
+      expect(turns.map((turn) => turn.silent ?? false)).toEqual(
+        played ? [false, false, true] : [false, false],
+      );
+      expect(coverage(cafe, turns)).toBe(coverage(cafe, turns.slice(0, 2)));
+    }
+  });
+
+  it("does not count as an unheard turn in practice", async () => {
+    const call = await open();
+    let { state } = await call.start("/api/practice");
+    const send = async (fields: Record<string, string>) => {
+      const body = { clientMs: "1", code: CODE, state: JSON.stringify(state), ...fields };
+      const reply = (await (await call.post("/api/practice/turn", body)).json()) as Reply;
+      state = reply.state ?? state;
+      return reply;
+    };
+    await send({ audio: HELLO });
+    await send({ audio: " " });
+    await send({ audio: " " });
+    expect(await send(SILENT)).toMatchObject({ ended: false });
+    expect(await send(SILENT)).toMatchObject({ ended: false });
+    expect((await send(SILENT)).error).toBe("quiet");
+    expect(state?.interview).toMatchObject({ emptyTurns: 2 });
+    expect((await send({ audio: PITCH })).text).toBe(WASH);
   });
 });

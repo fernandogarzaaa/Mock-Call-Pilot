@@ -201,7 +201,7 @@ export async function interviewTurnStep(
                 def,
                 questionIndex: progress.questionIndex,
                 followUpsUsed: progress.followUpsUsed,
-                recentTurns: before.turns.slice(-RECENT_TURN_LIMIT),
+                recentTurns: before.turns.filter((t) => !t.silent).slice(-RECENT_TURN_LIMIT),
                 candidateText: input.text,
                 grounding,
               }),

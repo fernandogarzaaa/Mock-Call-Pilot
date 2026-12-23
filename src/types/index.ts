@@ -95,6 +95,7 @@ export interface CallTurn {
   fallbackCause?: FallbackCause;
   echo?: boolean;
   cutIn?: boolean;
+  silent?: boolean;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */

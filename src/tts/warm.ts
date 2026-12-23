@@ -1,7 +1,7 @@
 import { harnessEnabled } from "../harness/gate.ts";
 import { scenarioFor } from "../harness/scenario.ts";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
-import { cutInLines, scriptedLines } from "../interviewer/interject.ts";
+import { cutInLines, scriptedLines, silenceLines } from "../interviewer/interject.ts";
 import type { ScriptConfig, Synthesizer, VoiceChoice } from "../types/index.ts";
 import { speechChunks, splitSpeechText } from "./chunk.ts";
 
@@ -56,7 +56,7 @@ export function callLines(def: InterviewDefinition): string[] {
         ]
       : [def.closing]),
     ...cutInLines(def),
-    ...(harness?.silence ?? []),
+    ...silenceLines(def),
   ];
   const scripted = scriptedLines(def);
   const chunks = likely

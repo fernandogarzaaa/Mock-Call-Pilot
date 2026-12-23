@@ -57,7 +57,7 @@ const shortText = (value: unknown): value is string =>
 
 function parseTurn(value: unknown, index: number, knownIds: Set<string>): CallTurn | null {
   if (!isRecord(value) || value.index !== index) return null;
-  const { clientMs, candidateText, fallbackCause, cutIn, prospect } = value;
+  const { clientMs, candidateText, fallbackCause, prospect } = value;
   if (typeof clientMs !== "number" || !Number.isFinite(clientMs) || clientMs < 0) return null;
   if (!shortText(candidateText) || !isRecord(prospect) || !shortText(prospect.text)) return null;
   const lineId = prospect.lineId;
@@ -72,9 +72,10 @@ function parseTurn(value: unknown, index: number, knownIds: Set<string>): CallTu
     if (!CAUSES.includes(fallbackCause as FallbackCause)) return null;
     turn.fallbackCause = fallbackCause as FallbackCause;
   }
-  if (cutIn !== undefined) {
-    if (cutIn !== true) return null;
-    turn.cutIn = true;
+  for (const flag of ["cutIn", "silent"] as const) {
+    if (value[flag] === undefined) continue;
+    if (value[flag] !== true) return null;
+    turn[flag] = true;
   }
   return turn;
 }
