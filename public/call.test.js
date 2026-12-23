@@ -510,7 +510,6 @@ describe("a final call in the browser client", () => {
   it.each([
     ["before its sound comes", "loading"],
     ["as it starts", "playing"],
-    ["while the rest of it loads", "pausing"],
   ])(
     "does not count a call where noise cuts every line off %s",
     async (_when, noise) => {
@@ -534,6 +533,39 @@ describe("a final call in the browser client", () => {
     },
     60_000,
   );
+
+  it("leaves the wait for the rest of a line out of the time it was heard", async () => {
+    const call = await openCall({ noise: "pausing", client: TWO_PARTS });
+    call.room.says = PITCH;
+    const lines = () => call.root.querySelectorAll(".prospect-lines")[0].childNodes.length;
+    await call.until(() => lines() >= 3, "two replies to the noise");
+    await call.wait(1000);
+    await call.press("End Call");
+    await call.until(() => /headphones|Call complete/.test(call.root.textContent), "the end");
+    for (const line of (await call.saved()).voice.slice(0, 2)) {
+      expect(line.status).toBe("interrupted");
+      expect(line.playMs).toBeLessThan(1000);
+    }
+  }, 60_000);
+
+  it("counts a call where the candidate stops to think twice in every answer", async () => {
+    const call = await openCall();
+    const lines = () => call.root.querySelectorAll(".prospect-lines")[0].childNodes.length;
+    for (let answer = 0; answer < 3; answer++) {
+      for (let pause = 0; pause < 2; pause++) {
+        const before = lines();
+        await call.talk(PITCH, 1600);
+        await call.until(() => lines() !== before, "a reply they talk over");
+      }
+      await call.speak(ANSWER, 1800);
+      await call.quiet();
+    }
+    await call.press("End Call");
+    await call.until(() => /headphones|Call complete/.test(call.root.textContent), "the end");
+    const state = await call.saved();
+    expect(state.voice.filter((line) => line.status === "interrupted")).toHaveLength(6);
+    expect(state.harnessIncompleteReasons).toEqual([]);
+  }, 60_000);
 
   it("drops a cough, and does not send a silent turn", async () => {
     const call = await openCall();
