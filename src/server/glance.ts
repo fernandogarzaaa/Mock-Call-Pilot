@@ -1,5 +1,5 @@
 import { callOutcome } from "../interviewer/callFacts.ts";
-import { mustRedo } from "../interviewer/rules.ts";
+import { mustRedo, needsPerson } from "../interviewer/rules.ts";
 import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, EndReason, SessionState } from "../types/index.ts";
 
@@ -34,7 +34,13 @@ const wasEmpty = (turn: CallTurn): boolean =>
 
 function howItEnded(state: SessionState): string | null {
   if (state.endReason === undefined) return null;
-  if (state.line === "dropped") return "The line dropped before the call was finished";
+  if (state.line === "dropped") {
+    const seconds = Math.round((state.lineQuietMs ?? 0) / 1000);
+    return `The line dropped before the call was finished${seconds >= 5 ? `. We heard nothing from their browser for ${seconds} seconds` : ""}`;
+  }
+  if (state.line === "unconfirmed") {
+    return "The candidate's browser says the line dropped, but we saw no sign of it";
+  }
   if (state.line === "held" && state.endReason === "candidate_ended") {
     return "The candidate ended the call";
   }
@@ -148,6 +154,9 @@ export function unscoredReason(
   if (card?.status === "scored") return null;
   if (mustRedo(state))
     return "Not scored: the line dropped, so the candidate can take the call again";
+  if (needsPerson(state)) {
+    return "Not scored: we can't confirm that the line dropped. Listen, then press Score this call or Allow retake";
+  }
   const problem = card?.unavailableReason;
   if (problem !== undefined) {
     if (/ended too early/.test(problem)) return "Not scored: the call ended too early to grade";

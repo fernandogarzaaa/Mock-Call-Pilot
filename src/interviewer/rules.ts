@@ -52,6 +52,10 @@ export function verdictOnClaims(
 export const mustRedo = (state: Pick<SessionState, "line">, rules: CallRules = CALL_RULES) =>
   rules.droppedLineIsRedone && state.line === "dropped";
 
+/** The browser says the line dropped and the server saw no sign of it, so a person decides. */
+export const needsPerson = (state: Pick<SessionState, "line">, rules: CallRules = CALL_RULES) =>
+  rules.droppedLineIsRedone && state.line === "unconfirmed";
+
 export const usesUpFinal = (
   state: Pick<SessionState, "line" | "harnessComplete">,
   rules: CallRules = CALL_RULES,
