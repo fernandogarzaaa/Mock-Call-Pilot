@@ -202,12 +202,14 @@ function codeMatches(expected: string, given: unknown): boolean {
 }
 
 /** Links follow the scheme the client used; Cloud Run reports it in X-Forwarded-Proto. */
-function recordingUrl(c: Context, id: string): string {
+function publicOrigin(c: Context): string {
   const url = new URL(c.req.url);
   const forwarded = c.req.header("x-forwarded-proto")?.split(",")[0]?.trim();
   const scheme = forwarded === "https" || forwarded === "http" ? forwarded : url.protocol;
-  return `${scheme.replace(":", "")}://${url.host}/r/${id}`;
+  return `${scheme.replace(":", "")}://${url.host}`;
 }
+
+const recordingUrl = (c: Context, id: string): string => `${publicOrigin(c)}/r/${id}`;
 
 /** The MIME type without parameters, so "audio/webm;codecs=opus" becomes "audio/webm". */
 function baseMime(mime: string): string {
@@ -1835,10 +1837,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const stored = summary.source === "storage" ? await store.get(id) : null;
     const definition = stored?.definition ?? repoDefinitions.get(id);
     if (!definition) return c.notFound();
-    const url = new URL(c.req.url);
     const candidateLink =
       summary.status === "active"
-        ? `${url.origin}/call?code=<candidate code>&definition=${id}`
+        ? `${publicOrigin(c)}/call?code=<candidate code>&definition=${id}`
         : null;
     return c.html(
       await adminDefinitionPage(

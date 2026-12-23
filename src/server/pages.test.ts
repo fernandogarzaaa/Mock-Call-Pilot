@@ -580,3 +580,14 @@ describe("jumping to the moment", () => {
     expect(audio.at).toEqual([65]);
   });
 });
+
+describe("the candidate link", () => {
+  it("starts with https when the proxy says the visitor came that way", async () => {
+    const h = await harness();
+    const path = "/admin/definitions/test-cafe-sdr";
+    const link = "localhost/call?code=";
+    expect(await h.page(path)).toContain(`<dd>http://${link}`);
+    const headers = { cookie: h.cookie, "x-forwarded-proto": "https" };
+    expect(await h.page(path, headers)).toContain(`<dd>https://${link}`);
+  });
+});
