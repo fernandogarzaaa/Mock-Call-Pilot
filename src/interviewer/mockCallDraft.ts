@@ -112,7 +112,12 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     return kept;
   };
   const timed = (line: string): boolean => {
-    const kept = !namesOtherTime(line, input.material);
+    const zones = ["eastern", "central", "mountain", "pacific"].filter((zone) =>
+      new RegExp(`\\b${zone}(?:\\s+time)?\\b`, "i").test(line),
+    );
+    const kept =
+      !namesOtherTime(line, input.material) &&
+      zones.every((zone) => briefGivesZone(zone, input.material));
     if (!kept) leftOut.push(line);
     return kept;
   };
@@ -193,14 +198,14 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
           }),
         zone: zoneGiven ? zone : "",
       }),
-      pick: safe(text(close.pick), "{when} works."),
+      pick: safe(text(close.pick), "That time works."),
       otherTime: texts(close.otherTime).filter(timed),
       invite: {
-        confirm: safe(text(invite.confirm), "Yep, I got the invite."),
+        confirm: safe(text(invite.confirm), "Did the invite come through?"),
         needsAsk: invite.needsAsk === true,
         noted: safe(text(invite.noted), "Got it, thanks."),
       },
-      final: safe(text(close.final), "Confirmed, thank you. Talk to you {day}."),
+      final: safe(text(close.final), "Confirmed, thank you. Talk then."),
       goodbye: safe(text(close.goodbye), "Thanks, goodbye."),
     },
   });
