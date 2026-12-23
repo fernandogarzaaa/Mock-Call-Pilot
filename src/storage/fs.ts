@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { PreconditionFailed, type Storage } from "../types/index.ts";
 
@@ -77,6 +77,12 @@ export class FsStorage implements Storage {
     });
   }
 
+  async delete(key: string): Promise<void> {
+    const path = this.pathFor(key);
+    await rm(path, { force: true });
+    await rm(`${path}.gen`, { force: true });
+    await rm(`${path}.mime`, { force: true });
+  }
   async list(prefix: string): Promise<string[]> {
     const keys: string[] = [];
     const walk = async (dir: string, rel: string): Promise<void> => {

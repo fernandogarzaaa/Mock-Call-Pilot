@@ -82,6 +82,7 @@ export interface ResolvedConfig {
   /** {callerCompanyName} filled. */
   taskInstructions: string;
   accessCode: string;
+  retentionDays?: number;
 }
 
 export interface CallTurn {
@@ -92,17 +93,50 @@ export interface CallTurn {
   /** "" when not understood. */
   candidateText: string;
   fallbackCause?: FallbackCause;
+  echo?: boolean;
+  cutIn?: boolean;
+  silent?: boolean;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
 export interface InterviewProgress {
   definitionId: string;
+  definitionVersion?: number;
   /** Definition mode at session start, so the dashboard reads right even after deactivation. */
   mode?: "interviewer" | "mock-call";
   /** Index of the question being asked. Equals questions.length once the closing was said. */
   questionIndex: number;
   /** Follow-ups already spent on the current question. Never exceeds its budget. */
   followUpsUsed: number;
+  /** Mock-call intent bank items already raised or answered, any order. */
+  raisedBankIds?: string[];
+  handledBankIds?: string[];
+  emptyTurns?: number;
+  confirmPending?: boolean;
+  openBankIds?: string[];
+  reaskedBankIds?: string[];
+  currentBankId?: string;
+  slot?: { day?: string; time?: string };
+  awaitingSlot?: boolean;
+  weakTurns?: number;
+  introduced?: boolean;
+  pitched?: boolean;
+  asked?: boolean;
+  agreed?: boolean;
+  explained?: boolean;
+  purposeAsked?: boolean;
+  inviteSent?: boolean;
+  sendOver?: boolean;
+  onceIds?: string[];
+  driftTurns?: number;
+  chatTurns?: number;
+  offered?: string;
+  calledOff?: boolean;
+  figureTurns?: number;
+  materialTurns?: number;
+  pushyTurns?: number;
+  confirmedTurnIndex?: number;
+  harnessEnabled?: boolean;
 }
 
 /** What happened when the page tried to speak one prospect line. Recorded per turn so a
@@ -110,7 +144,7 @@ export interface InterviewProgress {
 export interface VoiceOutcome {
   /** Turn index the line belongs to (0 is the opening). */
   turnIndex: number;
-  status: "played" | "failed";
+  status: "played" | "failed" | "interrupted";
   /** Chunks the line was split into for the vendor cap. */
   chunks: number;
   /** Milliseconds from speech request to first audio ready, when measured. */
@@ -121,11 +155,47 @@ export interface VoiceOutcome {
   reason?: string;
 }
 
+export interface TurnManifestEntry {
+  turnIndex: number;
+  speaker: "candidate" | "prospect";
+  text: string;
+  startMs: number;
+  endMs: number;
+  interrupted?: boolean;
+  latency?: {
+    speechEndToFirstAudioMs?: number;
+    endpointMs?: number;
+    turnMs?: number;
+    sttMs?: number;
+    replyMs?: number;
+    voiceMs?: number;
+    falseEndpoint?: boolean;
+    bargeInStopMs?: number;
+  };
+  cost?: { sttUsd?: number; brainUsd?: number; ttsUsd?: number };
+}
+
+export interface RecordingCheck {
+  decodedBy: "server" | "browser" | "none";
+  durationMs?: number;
+  silentTurns?: number[];
+  missingProspectTurns?: number[];
+  silentCandidateTurns?: number[];
+}
+
+export interface BuildStamp {
+  commit: string | null;
+  stt: string;
+  tts: string;
+  prospect: string;
+}
+
 export interface SessionState {
   id: string;
   name: string;
   stage: Stage;
   interview?: InterviewProgress;
+  accessCodeHash?: string;
   usedObjections: string[];
   turns: CallTurn[];
   startedAt: string;
@@ -134,6 +204,26 @@ export interface SessionState {
   audio?: { key: string; mime: string };
   /** Per-line voice outcomes reported by the page at upload. */
   voice?: VoiceOutcome[];
+  /** Voice-harness turn manifest with timestamps and latency stages. */
+  manifest?: TurnManifestEntry[];
+  harnessComplete?: boolean;
+  harnessIncompleteReasons?: string[];
+  harnessMetrics?: {
+    turns: number;
+    latencyP50Ms: number | null;
+    latencyP95Ms: number | null;
+    interruptions: number;
+    falseEndpoints: number;
+    estimatedCostUsd: number;
+    recordingComplete: boolean;
+  };
+  prospectAudio?: { key: string; mime: string };
+  harness?: boolean;
+  confirmedTurnIndex?: number;
+  recordingCheck?: RecordingCheck;
+  duplicateFinal?: boolean;
+  attempt?: number;
+  build?: BuildStamp;
 }
 
 /** Served at GET /r/:id/transcript.json. */
@@ -147,6 +237,21 @@ export interface Transcript {
   endReason: EndReason;
   turns: CallTurn[];
   voice?: VoiceOutcome[];
+  manifest?: TurnManifestEntry[];
+  harnessComplete?: boolean;
+  harnessIncompleteReasons?: string[];
+  harnessMetrics?: {
+    turns: number;
+    latencyP50Ms: number | null;
+    latencyP95Ms: number | null;
+    interruptions: number;
+    falseEndpoints: number;
+    estimatedCostUsd: number;
+    recordingComplete: boolean;
+  };
+  prospectAudio?: { key: string; mime: string };
+  confirmedTurnIndex?: number;
+  recordingCheck?: RecordingCheck;
 }
 export type TurnBase = Pick<CallTurn, "index" | "clientMs" | "candidateText">;
 
@@ -158,6 +263,9 @@ export interface Storage {
   readUrl(key: string, ttlSec: number): Promise<string>;
   /** Every key under a prefix, sorted. Dashboard and definition listing read through this. */
   list(prefix: string): Promise<string[]>;
+  delete?(key: string): Promise<void>;
+  read?(key: string): Promise<{ bytes: Uint8Array; mime: string } | null>;
+  mediaOrigin?: string;
 }
 
 export type TurnInput = { text: string } | { sttError: "stt_error" | "stt_timeout" };

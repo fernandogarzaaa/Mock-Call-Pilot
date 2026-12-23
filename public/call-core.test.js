@@ -470,16 +470,33 @@ describe("the sound check", () => {
 
 describe("micConstraints", () => {
   it("asks for the default microphone unless a device id string is given", () => {
-    expect(micConstraints()).toEqual({ audio: true });
-    expect(micConstraints("")).toEqual({ audio: true });
-    expect(micConstraints(null)).toEqual({ audio: true });
+    expect(micConstraints()).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
+    expect(micConstraints("")).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
+    expect(micConstraints(null)).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
   });
   it("ignores a click event passed in by a button handler", () => {
-    expect(micConstraints({ type: "click", target: {} })).toEqual({ audio: true });
-    expect(micConstraints(7)).toEqual({ audio: true });
+    expect(micConstraints({ type: "click", target: {} })).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
+    expect(micConstraints(7)).toEqual({
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
+    });
   });
   it("asks for exactly the chosen microphone", () => {
-    expect(micConstraints("abc123")).toEqual({ audio: { deviceId: { exact: "abc123" } } });
+    expect(micConstraints("abc123")).toEqual({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: false,
+        autoGainControl: true,
+        deviceId: { exact: "abc123" },
+      },
+    });
   });
 });
 
@@ -539,5 +556,279 @@ describe("splitSpeechText", () => {
     expect(chunks.length).toBeGreaterThan(1);
     for (const chunk of chunks) expect(chunk.length).toBeLessThanOrEqual(200);
     expect(chunks.join(" ")).toBe(opening);
+  });
+});
+
+describe("voice harness core", () => {
+  it("endpoints on silence and detects barge-in", async () => {
+    const { createEndpointer, harnessCompletion, latencySummary, splitSentences } = await import(
+      "./call-core.js"
+    );
+    const vad = createEndpointer({ silenceMs: 200, minSpeechMs: 100 });
+    vad.feed(-30, 0);
+    expect(vad.feed(-30, 100)).toBe("speech_start");
+    vad.feed(-70, 200);
+    expect(vad.feed(-70, 400)).toBe("speech_end");
+    const vad2 = createEndpointer();
+    // Echo guard: brief or quiet prospect bleed does not barge in.
+    expect(vad2.feed(-42, 0, true)).toBe(null);
+    expect(vad2.feed(-30, 100, true)).toBe(null);
+    vad2.feed(-30, 250, true);
+    expect(vad2.feed(-30, 400, true)).toBeNull();
+    expect(vad2.feed(-30, 550, true)).toBe("barge_in");
+    expect(splitSentences("One. Two? Three")).toEqual(["One.", "Two?", "Three"]);
+    expect(latencySummary([100, 200, 300]).p50).toBe(200);
+    const manifest = [
+      { turnIndex: 1, speaker: "candidate", startMs: 0, endMs: 500 },
+      { turnIndex: 0, speaker: "prospect", startMs: 600, endMs: 1200 },
+    ];
+    expect(
+      harnessCompletion({
+        finalLinePlayed: true,
+        candidateConfirmed: true,
+        manifest,
+        voiceOutcomes: [{ turnIndex: 0, status: "played" }],
+      }).complete,
+    ).toBe(true);
+    expect(
+      harnessCompletion({ finalLinePlayed: true, candidateConfirmed: true, manifest }).complete,
+    ).toBe(false);
+    expect(
+      harnessCompletion({ finalLinePlayed: true, candidateConfirmed: false, manifest }).complete,
+    ).toBe(false);
+  });
+});
+
+describe("silence does not auto-start turns", async () => {
+  const { createEndpointer } = await import("./call-core.js");
+  it("brief noise and echo tail never start speech", () => {
+    const endpointer = createEndpointer();
+    expect(endpointer.feed(-30, 0)).toBeNull();
+    expect(endpointer.feed(-60, 100)).toBeNull();
+    expect(endpointer.feed(-60, 2000)).toBeNull();
+  });
+  it("sustained candidate speech starts, long pause ends once", () => {
+    const endpointer = createEndpointer();
+    endpointer.feed(-30, 0);
+    expect(endpointer.feed(-30, 100)).toBe("speech_start");
+    endpointer.feed(-30, 400);
+    expect(endpointer.feed(-60, 1000)).toBeNull();
+    expect(endpointer.feed(-60, 1300)).toBeNull();
+    expect(endpointer.feed(-60, 1500)).toBe("speech_end");
+    expect(endpointer.feed(-60, 5000)).toBeNull();
+  });
+});
+
+describe("verification fixes Dec 23", () => {
+  it("silent or short Done cannot confirm, audible Done can", async () => {
+    const { confirmationHeard, HEARD_DB } = await import("./call-core.js");
+    expect(
+      confirmationHeard({ peakDb: -70, hasAnalyser: true, durationMs: 2000, blobSize: 5000 }),
+    ).toBe(false);
+    expect(
+      confirmationHeard({
+        peakDb: HEARD_DB + 5,
+        hasAnalyser: true,
+        durationMs: 200,
+        blobSize: 5000,
+      }),
+    ).toBe(false);
+    expect(
+      confirmationHeard({ peakDb: HEARD_DB + 5, hasAnalyser: true, durationMs: 900, blobSize: 0 }),
+    ).toBe(false);
+    expect(
+      confirmationHeard({
+        peakDb: HEARD_DB + 5,
+        hasAnalyser: true,
+        durationMs: 900,
+        blobSize: 5000,
+      }),
+    ).toBe(true);
+  });
+
+  it("recording timer returns real start and duration", async () => {
+    const { createRecordingTimer } = await import("./call-core.js");
+    let now = 10000;
+    const timer = createRecordingTimer(() => now);
+    expect(timer.startedAt).toBe(10000);
+    now = 13400;
+    expect(timer.stop()).toBe(3400);
+    expect(timer.durationMs).toBe(3400);
+    now = 20000;
+    expect(timer.stop()).toBe(3400);
+  });
+
+  it("barge-in resolves the playback promise as interrupted", async () => {
+    const { playInterruptibly } = await import("./call-core.js");
+    const audio = new EventTarget();
+    audio.play = () => new Promise(() => {});
+    let interrupt = null;
+    const played = playInterruptibly(audio, (fn) => {
+      interrupt = fn;
+    });
+    expect(typeof interrupt).toBe("function");
+    interrupt();
+    await expect(played).resolves.toBe("interrupted");
+    const audio2 = new EventTarget();
+    audio2.play = () => Promise.resolve();
+    const ended = playInterruptibly(audio2, () => {});
+    audio2.dispatchEvent(new Event("ended"));
+    await expect(ended).resolves.toBe("ended");
+  });
+});
+
+describe("hearing the candidate", async () => {
+  const core = await import("./call-core.js");
+  const { createEndpointer, createNoiseFloor, turnAfterSpeech, tailWaitMs } = core;
+
+  function run(endpointer, frames, from = 0) {
+    const events = [];
+    frames.forEach((db, i) => {
+      const event = endpointer.feed(db, from + i * 100);
+      if (event) events.push([event, from + i * 100]);
+    });
+    return events;
+  }
+  const hold = (db, seconds) => Array(Math.round(seconds * 10)).fill(db);
+  const speech = (db, seconds) =>
+    Array.from({ length: Math.round(seconds * 10) }, (_, i) => (i % 5 === 4 ? db - 22 : db));
+
+  it("hears a quiet speaker in a quiet room", () => {
+    const events = run(createEndpointer(), [...hold(-72, 2), ...speech(-47, 2), ...hold(-72, 2)]);
+    expect(events.map(([event]) => event)).toEqual(["speech_start", "speech_end"]);
+  });
+
+  it("learns a noisy room before the call and does not take the noise for speech", () => {
+    const noise = createNoiseFloor();
+    hold(-38, 5).forEach((db, i) => {
+      noise.feed(db, i * 100);
+    });
+    const endpointer = createEndpointer({ noise });
+    const events = run(endpointer, [...hold(-38, 3), ...speech(-14, 2), ...hold(-38, 2)], 5000);
+    expect(events.map(([event]) => event)).toEqual(["speech_start", "speech_end"]);
+    expect(events[0][1]).toBeGreaterThanOrEqual(8000);
+  });
+
+  it("knows how long someone has talked without a real pause, and only while they are talking", () => {
+    const endpointer = createEndpointer();
+    run(endpointer, [...hold(-70, 1), ...speech(-20, 30), ...hold(-70, 1), ...speech(-20, 9.8)]);
+    expect(endpointer.talkingMs(41_700)).toBeGreaterThan(40_000);
+    endpointer.feed(-70, 41_800);
+    expect(endpointer.talkingMs(41_800)).toBe(0);
+    run(endpointer, [...hold(-70, 3), ...speech(-20, 1)], 41_900);
+    expect(endpointer.talkingMs(45_700)).toBeLessThan(1000);
+  });
+
+  it("does not take someone who keeps talking for a barge-in until they have gone quiet once", () => {
+    const over = (from, frames, endpointer) => {
+      const events = [];
+      frames.forEach((db, i) => {
+        const event = endpointer.feed(db, from + i * 100, true);
+        if (event) events.push(event);
+      });
+      return events;
+    };
+    const endpointer = createEndpointer();
+    run(endpointer, [...hold(-70, 1), ...speech(-20, 5)]);
+    endpointer.waitForQuiet();
+    endpointer.reset();
+    expect(over(6000, hold(-20, 6), endpointer)).toEqual([]);
+    expect(over(12_000, [...hold(-70, 1), ...hold(-20, 1)], endpointer)).toEqual(["barge_in"]);
+
+    endpointer.waitForQuiet();
+    expect(run(endpointer, speech(-20, 1), 14_000)).toEqual([]);
+    endpointer.stopWaiting();
+    expect(run(endpointer, speech(-20, 1), 15_000)[0]?.[0]).toBe("speech_start");
+  });
+
+  it("waits less after a short answer and longer after a long one", () => {
+    const pause = (seconds) => {
+      const endpointer = createEndpointer();
+      const events = run(endpointer, [...speech(-20, seconds), ...hold(-70, 3)]);
+      return events[1][1] - endpointer.lastVoicedAt;
+    };
+    expect(pause(0.9)).toBe(1000);
+    expect(pause(3)).toBe(1200);
+    expect(pause(8)).toBe(1600);
+  });
+
+  it("sends a one-word yes only when the prospect asked something", () => {
+    const [, short] = run(createEndpointer(), [
+      ...hold(-70, 1),
+      ...hold(-20, 0.3),
+      ...hold(-70, 2),
+    ]);
+    expect(short[0]).toBe("too_short");
+    expect(turnAfterSpeech("too_short", "Just to confirm, Thursday at 10am?")).toBe("send");
+    expect(turnAfterSpeech("too_short", "Sorry, I didn't catch that. Say that again?")).toBe(
+      "discard",
+    );
+    expect(turnAfterSpeech("too_short", "We already use Xpress.")).toBe("discard");
+    expect(turnAfterSpeech("speech_end", "Okay.")).toBe("send");
+    expect(turnAfterSpeech(null, "Who is this?")).toBeNull();
+  });
+
+  it("waits out the pre-roll after a fast Done, and not after a pause", () => {
+    expect(tailWaitMs(1000, 1000)).toBe(550);
+    expect(tailWaitMs(1000, 1900)).toBe(0);
+    expect(tailWaitMs(null, 1900)).toBe(0);
+  });
+});
+
+describe("speaking the prospect's lines", async () => {
+  const { splitSpeechText, voiceErrorCode, sessionErrorText, silentTurns, missingFromMix } =
+    await import("./call-core.js");
+  const server = await import("../src/tts/chunk.ts");
+
+  it("splits a line the same way on both sides, first sentence first", () => {
+    const lines = [
+      "Okay. Go ahead.",
+      "We can meet Thursday at 10 a.m. if that works. Who is this?",
+      "It costs $5.50 a month. Dr. Lee said so. Is that right?",
+      `${"We already use Xpress Bill Pay and residents like it, ".repeat(6)}so why change?`,
+      "",
+    ];
+    for (const line of lines) {
+      for (const lead of [true, false]) {
+        const parts = splitSpeechText(line, undefined, lead);
+        expect(parts).toEqual(server.splitSpeechText(line, undefined, lead));
+        expect(parts.join(" ")).toBe(line.trim());
+      }
+    }
+    expect(splitSpeechText(lines[1], undefined, true)).toEqual([
+      "We can meet Thursday at 10 a.m. if that works.",
+      "Who is this?",
+    ]);
+  });
+
+  it("names the provider and status, and gives a plain reason a call can't start", () => {
+    expect(voiceErrorCode(502, "Deepgram answered 401: no")).toBe("deepgram_401");
+    expect(voiceErrorCode(502, "Groq answered 429: slow")).toBe("groq_429");
+    expect(voiceErrorCode(502, "TimeoutError")).toBe("tts_502");
+    expect(sessionErrorText(409, "final_already_completed")).toContain("already saved");
+    expect(sessionErrorText(429, "rate_limited")).toContain("Wait");
+  });
+
+  it("finds a line with no sound under it", () => {
+    const samples = new Float32Array(8000 * 10);
+    samples.fill(0.2, 8000, 8000 * 3);
+    const lines = [
+      { turnIndex: 0, startMs: 1000, endMs: 3000 },
+      { turnIndex: 1, startMs: 6000, endMs: 8000 },
+      { turnIndex: 2, startMs: 9000, endMs: 9100 },
+    ];
+    expect(silentTurns(samples, 8000, lines)).toEqual([1]);
+  });
+
+  it("finds prospect lines that only the prospect's own track has, even in a noisy room", () => {
+    const prospect = new Float32Array(8000 * 9).fill(0.3);
+    const mix = new Float32Array(8000 * 9).fill(0.03);
+    mix.fill(0.25, 0, 8000 * 4);
+    const lines = [
+      { turnIndex: 0, startMs: 1000, endMs: 3000 },
+      { turnIndex: 1, startMs: 6000, endMs: 8000 },
+    ];
+    expect(missingFromMix(mix, prospect, 8000, lines)).toEqual([1]);
+    expect(missingFromMix(mix, prospect.fill(0), 8000, lines)).toEqual([]);
   });
 });

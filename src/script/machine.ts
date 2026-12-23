@@ -1,3 +1,12 @@
+import { checkReply, JOHAN_PROFILE, splitSentences } from "../harness/gate.ts";
+import { asksToClose } from "../harness/router.ts";
+import {
+  isEchoOf,
+  isRefusal,
+  refusesMeeting,
+  refusesSlot,
+  spokenSlot,
+} from "../harness/utterance.ts";
 import type {
   CallTurn,
   FallbackCause,
@@ -221,16 +230,20 @@ export async function turnStep(
   clientMs: number,
   picker: LinePicker,
   now: Date,
+  harness = false,
 ): Promise<{ state: SessionState; displayText: string; ended: boolean }> {
   if (limitPassed(state, maxCallMinutes, now)) {
     return { state: { ...state, endReason: "limit_reached" }, displayText: "", ended: true };
   }
 
-  const finish = (next: SessionState) => ({
-    state: next,
-    displayText: next.turns[next.turns.length - 1]?.prospect.text ?? "",
-    ended: next.endReason !== undefined,
-  });
+  const finish = (planned: SessionState) => {
+    const next = harness ? holdUnsetBooking(script, state, planned) : planned;
+    return {
+      state: next,
+      displayText: next.turns[next.turns.length - 1]?.prospect.text ?? "",
+      ended: next.endReason !== undefined,
+    };
+  };
   const base = (candidateText: string): TurnBase => ({
     index: state.turns.length,
     clientMs,
@@ -242,6 +255,17 @@ export async function turnStep(
   }
   if (input.text.trim() === "") {
     return finish(applyFallback(script, state, "empty", base("")));
+  }
+
+  const lastLine = [...state.turns].reverse().find((turn) => turn.prospect.text)?.prospect.text;
+  if (harness && lastLine && isEchoOf(input.text, lastLine)) {
+    const heard = applyFallback(script, state, "empty", base(input.text));
+    const echoed = heard.turns[heard.turns.length - 1];
+    if (echoed) {
+      echoed.echo = true;
+      delete echoed.fallbackCause;
+    }
+    return finish(heard);
   }
 
   const allowedIds = allowedLineIds(script, state);
@@ -282,7 +306,8 @@ export async function turnStep(
   }
   if (typeof picked === "object" && picked !== null && "text" in picked) {
     const generated = picked as { text: unknown; nextStage: unknown; endReason?: unknown };
-    const text = generated.text;
+    const text =
+      harness && typeof generated.text === "string" ? withinReply(generated.text) : generated.text;
     const nextStage = generated.nextStage;
     const endReason = generated.endReason;
     const validStages = allowedNextStages(script, state.stage);
@@ -342,4 +367,61 @@ export async function turnStep(
     return finish(applyFallback(script, state, "picker_invalid_id", base(input.text)));
   }
   return finish(applyFallback(script, state, "picker_invalid_id", base(input.text)));
+}
+
+function withinReply(text: string): string {
+  const kept: string[] = [];
+  let words = 0;
+  for (const sentence of splitSentences(text)) {
+    const length = sentence.split(/\s+/).length;
+    const { violations } = checkReply(JOHAN_PROFILE, sentence, { canClose: true });
+    if (violations.includes("coaching")) continue;
+    if (kept.length > 0 && words + length > JOHAN_PROFILE.maxWords) break;
+    kept.push(sentence);
+    words += length;
+  }
+  return kept.join(" ");
+}
+
+function holdUnsetBooking(
+  script: ScriptConfig,
+  before: SessionState,
+  planned: SessionState,
+): SessionState {
+  if (planned.endReason !== "booked" || before.endReason !== undefined) return planned;
+  const slot: { day?: string; time?: string } = {};
+  planned.turns.forEach((turn, i) => {
+    const askedWhen = /\b(?:when|what (?:day|time)|which day|time (?:was|did|do))\b/i.test(
+      planned.turns[i - 1]?.prospect.text ?? "",
+    );
+    if (turn.echo || !(askedWhen || asksToClose(turn.candidateText))) return;
+    Object.assign(slot, spokenSlot(turn.candidateText, askedWhen));
+  });
+  const last = planned.turns[planned.turns.length - 1];
+  if (!last || last.candidateText.trim() === "") return planned;
+  const refused =
+    isRefusal(last.candidateText) ||
+    refusesSlot(last.candidateText) ||
+    refusesMeeting(last.candidateText);
+  if (slot.day && slot.time && !refused) return { ...planned, confirmedTurnIndex: last.index };
+  const ask = script.lines.find((line) => line.id === "d4.time")?.text ?? "What time did you have?";
+  const { endReason: _held, ...open } = planned;
+  return {
+    ...open,
+    stage: "d4_schedule",
+    turns: [
+      ...planned.turns.slice(0, -1),
+      {
+        ...last,
+        prospect: {
+          lineId: null,
+          text: refused
+            ? "Alright. What would work instead?"
+            : slot.day
+              ? "What time was that again?"
+              : ask,
+        },
+      },
+    ],
+  };
 }

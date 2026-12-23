@@ -1,10 +1,12 @@
 import type { GeneratorClient } from "../prospect/claude.ts";
 import type { CallTurn } from "../types/index.ts";
-import type { InterviewDefinition } from "./definition.ts";
+import type { CallFacts } from "./callFacts.ts";
+import { CALL_STAGES, definitionRevision, type InterviewDefinition } from "./definition.ts";
 import type { Interviewer, InterviewerInput, InterviewerReply } from "./engine.ts";
 import { InterviewerError } from "./engine.ts";
-import type { DefinitionGenerator, IngestInput } from "./generate.ts";
+import type { DefinitionGenerator, GenerationRetry, IngestInput } from "./generate.ts";
 import { GenerationUnavailable, generatorSystemPrompt, generatorUserMessage } from "./generate.ts";
+import { mockCallSystemPrompt } from "./mockCallDraft.ts";
 import { interviewerSystemPrompt, interviewerUserMessage } from "./prompt.ts";
 import type { ScoreCard, Scorer } from "./score.ts";
 import {
@@ -32,6 +34,18 @@ export const interviewerReplySchema: Record<string, unknown> = {
   },
   required: ["text", "action"],
   additionalProperties: false,
+};
+
+export const prospectReplySchema: Record<string, unknown> = {
+  ...interviewerReplySchema,
+  properties: {
+    ...(interviewerReplySchema.properties as Record<string, unknown>),
+    pick: {
+      type: "string",
+      description: "The id of the prepared answer that fits, or none.",
+    },
+  },
+  required: ["text", "action", "pick"],
 };
 
 export function scoreCardSchema(competencyIds: string[]): Record<string, unknown> {
@@ -172,6 +186,85 @@ export const generatedDefinitionSchema: Record<string, unknown> = {
   additionalProperties: false,
 };
 
+const closed = (properties: Record<string, unknown>) => ({
+  type: "object",
+  properties,
+  required: Object.keys(properties),
+  additionalProperties: false,
+});
+const textList = { type: "array", items: textSchema } as const;
+const generated = generatedDefinitionSchema.properties as Record<string, unknown>;
+
+export const generatedMockCallSchema: Record<string, unknown> = closed({
+  interviewer: generated.interviewer,
+  candidate: generated.candidate,
+  maxCallMinutes: generated.maxCallMinutes,
+  opening: textSchema,
+  competencies: {
+    type: "array",
+    minItems: 1,
+    items: closed({
+      id: slugSchema,
+      label: textSchema,
+      weight: { type: "number", description: "Greater than 0 and at most 1." },
+      stage: { type: "string", enum: [...CALL_STAGES] },
+      anchors: closed({
+        poor: textSchema,
+        mixed: textSchema,
+        good: textSchema,
+        excellent: textSchema,
+      }),
+    }),
+  },
+  harness: closed({
+    company: textList,
+    product: textList,
+    meeting: textSchema,
+    onTopicWords: textList,
+    persona: textList,
+    pickup: closed({ casual: textSchema, formal: textSchema }),
+    intro: textSchema,
+    objections: {
+      type: "array",
+      minItems: 1,
+      items: closed({
+        topic: slugSchema,
+        label: textSchema,
+        need: { type: "string", enum: ["required", "if_easy"] },
+        after: { type: "string", enum: ["intro", "pitch", "ask"] },
+        line: textSchema,
+        again: textList,
+        keywords: textList,
+        goodAnswer: textSchema,
+        answeredBy: textList,
+        askAnswers: { type: "boolean" },
+      }),
+    },
+    facts: {
+      type: "array",
+      items: closed({ id: slugSchema, keywords: textList, line: textSchema, again: textList }),
+    },
+    offProduct: textList,
+    backToTopic: textList,
+    materials: closed({ lines: textList }),
+    figures: closed({ approved: textList, lines: textList }),
+    silence: textList,
+    noQuestions: textSchema,
+    close: closed({
+      agree: textSchema,
+      askTimes: textList,
+      times: { type: "array", items: closed({ day: textSchema, time: textSchema }) },
+      zone: { type: "string", description: "Time zone, or an empty string." },
+      pick: textSchema,
+      otherTime: textList,
+      invite: closed({ confirm: textSchema, needsAsk: { type: "boolean" }, noted: textSchema }),
+      final: textSchema,
+      goodbye: textSchema,
+    }),
+  }),
+  openQuestions: textList,
+});
+
 function isTimeout(err: unknown): boolean {
   let cur: unknown = err;
   for (let depth = 0; depth < 4 && cur instanceof Error; depth++) {
@@ -248,10 +341,12 @@ export class ClaudeInterviewer implements Interviewer {
   }
 
   async next(input: InterviewerInput): Promise<InterviewerReply> {
-    let systemPrompt = this.#prompts.get(input.def.id);
+    const revision = definitionRevision(input.def);
+    let systemPrompt = this.#prompts.get(revision);
     if (systemPrompt === undefined) {
       systemPrompt = interviewerSystemPrompt(input.def);
-      this.#prompts.set(input.def.id, systemPrompt);
+      if (this.#prompts.size >= 50) this.#prompts.clear();
+      this.#prompts.set(revision, systemPrompt);
     }
     const parsed = (await askJson(
       this.#client,
@@ -259,10 +354,10 @@ export class ClaudeInterviewer implements Interviewer {
       this.#effort,
       systemPrompt,
       interviewerUserMessage(input),
-      interviewerReplySchema,
+      input.def.mode === "mock-call" ? prospectReplySchema : interviewerReplySchema,
       INTERVIEW_TIMEOUT_MS,
       512,
-    )) as { text?: unknown; action?: unknown } | null;
+    )) as { text?: unknown; action?: unknown; pick?: unknown } | null;
     const text = parsed?.text;
     const action = parsed?.action;
     if (typeof text !== "string" || text.trim() === "") {
@@ -271,7 +366,8 @@ export class ClaudeInterviewer implements Interviewer {
     if (action !== "follow_up" && action !== "next_question" && action !== "close") {
       throw new InterviewerError("interviewer_error");
     }
-    return { text: text.trim(), action };
+    const pick = typeof parsed?.pick === "string" ? { pick: parsed.pick.trim() } : {};
+    return { text: text.trim(), action, ...pick };
   }
 }
 
@@ -288,7 +384,11 @@ export class ClaudeScorer implements Scorer {
     this.#effort = effort;
   }
 
-  async score(def: InterviewDefinition, turns: CallTurn[]): Promise<ScoreCard> {
+  async score(
+    def: InterviewDefinition,
+    turns: CallTurn[],
+    facts?: CallFacts | null,
+  ): Promise<ScoreCard> {
     let raw: unknown;
     try {
       raw = await askJson(
@@ -296,23 +396,29 @@ export class ClaudeScorer implements Scorer {
         this.#model,
         this.#effort,
         scorerSystemPrompt(def),
-        scorerUserMessage(def, turns),
+        scorerUserMessage(def, turns, facts),
         scoreCardSchema(def.competencies.map((c) => c.id)),
         SCORE_TIMEOUT_MS,
         4096,
       );
     } catch (error) {
       const kind = error instanceof InterviewerError ? error.kind : "interviewer_error";
-      return unavailableScoreCard(def, turns, `Scoring failed (${kind}).`);
+      return {
+        ...unavailableScoreCard(def, turns, `Scoring failed (${kind}).`),
+        retryable: kind !== "interviewer_refusal",
+      };
     }
     return (
-      parseScoreCard(def, turns, raw) ??
-      unavailableScoreCard(def, turns, "Scoring returned an invalid scorecard.")
+      parseScoreCard(def, turns, raw, facts) ?? {
+        ...unavailableScoreCard(def, turns, "Scoring returned an invalid scorecard."),
+        retryable: true,
+      }
     );
   }
 }
 
 const GENERATE_TIMEOUT_MS = 120000;
+const MOCK_CALL_TIMEOUT_MS = 240000;
 
 /** Definition generation from client material. Failures surface as
  *  GenerationUnavailable with the reason; invalid output is the caller's to reject. */
@@ -327,17 +433,18 @@ export class ClaudeDefinitionGenerator implements DefinitionGenerator {
     this.#effort = effort;
   }
 
-  async generate(input: IngestInput): Promise<unknown> {
+  async generate(input: IngestInput, retry?: GenerationRetry): Promise<unknown> {
+    const mock = input.mode === "mock-call";
     try {
       return await askJson(
         this.#client,
         this.#model,
         this.#effort,
-        generatorSystemPrompt(),
-        generatorUserMessage(input),
-        generatedDefinitionSchema,
-        GENERATE_TIMEOUT_MS,
-        8192,
+        mock ? mockCallSystemPrompt() : generatorSystemPrompt(),
+        generatorUserMessage(input, retry),
+        mock ? generatedMockCallSchema : generatedDefinitionSchema,
+        mock ? MOCK_CALL_TIMEOUT_MS : GENERATE_TIMEOUT_MS,
+        mock ? 16384 : 8192,
       );
     } catch (error) {
       const kind = error instanceof InterviewerError ? error.kind : "interviewer_error";

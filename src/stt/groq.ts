@@ -1,8 +1,8 @@
 import type { Transcriber } from "../types/index.ts";
 import { TranscribeError } from "../types/index.ts";
+import { errorDetail, fetchWithOneRetry, isTimeout } from "../vendor/fetch.ts";
 
 const ENDPOINT = "https://api.groq.com/openai/v1/audio/transcriptions";
-const TIMEOUT_MS = 10_000;
 
 // Groq reads the audio format from the file name, so the upload needs a real extension.
 const EXTENSIONS: Record<string, string> = {
@@ -16,10 +16,6 @@ const EXTENSIONS: Record<string, string> = {
 export function groqFileName(mime: string): string {
   const base = mime.split(";")[0]?.trim().toLowerCase() ?? "";
   return `audio.${EXTENSIONS[base] ?? "webm"}`;
-}
-
-function isTimeout(err: unknown): boolean {
-  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
 }
 
 /** Whisper on Groq's free tier, through its OpenAI-compatible transcription endpoint. */
@@ -43,17 +39,14 @@ export class GroqTranscriber implements Transcriber {
 
     let res: Response;
     try {
-      res = await fetch(ENDPOINT, {
+      res = await fetchWithOneRetry(ENDPOINT, {
         method: "POST",
         headers: { authorization: `Bearer ${this.apiKey}` },
         body: form,
-        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (err) {
-      const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
-      throw new TranscribeError(isTimeout(err) ? "stt_timeout" : "stt_error", detail);
+      throw new TranscribeError(isTimeout(err) ? "stt_timeout" : "stt_error", errorDetail(err));
     }
-    // Includes 429, the free tier's rate limit: the turn falls back like any other failure.
     if (!res.ok) {
       const reason = (await res.text().catch(() => "")).slice(0, 300);
       throw new TranscribeError("stt_error", `Groq answered ${res.status}: ${reason}`);

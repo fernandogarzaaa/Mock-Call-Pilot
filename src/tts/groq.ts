@@ -1,14 +1,10 @@
 import type { Synthesizer, VoiceChoice } from "../types/index.ts";
 import { SynthesizeError } from "../types/index.ts";
+import { errorDetail, fetchWithOneRetry, isTimeout } from "../vendor/fetch.ts";
 
 const ENDPOINT = "https://api.groq.com/openai/v1/audio/speech";
-const TIMEOUT_MS = 10_000;
 /** Orpheus caps one request at 200 characters. Longer text is never truncated: the page falls back to text only instead of speaking a cut-off line. */
 export const MAX_TTS_CHARS = 200;
-
-function isTimeout(err: unknown): boolean {
-  return err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError");
-}
 
 /** Orpheus on Groq, through its OpenAI-compatible speech endpoint. WAV only. */
 export class GroqSynthesizer implements Synthesizer {
@@ -37,7 +33,7 @@ export class GroqSynthesizer implements Synthesizer {
     }
     let res: Response;
     try {
-      res = await fetch(ENDPOINT, {
+      res = await fetchWithOneRetry(ENDPOINT, {
         method: "POST",
         headers: {
           authorization: `Bearer ${this.apiKey}`,
@@ -49,13 +45,10 @@ export class GroqSynthesizer implements Synthesizer {
           voice: voice === "female" ? this.femaleVoice : this.maleVoice,
           response_format: "wav",
         }),
-        signal: AbortSignal.timeout(TIMEOUT_MS),
       });
     } catch (err) {
-      const detail = err instanceof Error ? `${err.name}: ${err.message}` : "request failed";
-      throw new SynthesizeError(isTimeout(err) ? "tts_timeout" : "tts_error", detail);
+      throw new SynthesizeError(isTimeout(err) ? "tts_timeout" : "tts_error", errorDetail(err));
     }
-    // Includes 429, the free tier's rate limit: the page falls back to text only.
     if (!res.ok) {
       const reason = (await res.text().catch(() => "")).slice(0, 300);
       throw new SynthesizeError("tts_error", `Groq answered ${res.status}: ${reason}`);

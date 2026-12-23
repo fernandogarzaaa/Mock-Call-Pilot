@@ -586,3 +586,73 @@ describe("required objection gate (Harold feedback, Gabriel call)", () => {
     expect(state.turns[0]?.prospect).not.toHaveProperty("callerReply");
   });
 });
+
+describe("the pilot call with the voice harness on", () => {
+  const booking: LinePicker = {
+    async pick() {
+      return {
+        text: "Alright, talk to you then.",
+        nextStage: "d4_schedule",
+        endReason: "booked",
+      } as unknown as { lineId: string };
+    },
+  };
+  const spoken = (index: number, text: string) => ({
+    ...base(index, text),
+    prospect: { lineId: null, text: "What did you have in mind?" },
+  });
+  const turn = (state: SessionState, text: string, picker: LinePicker = booking) =>
+    turnStep(fixtureScript, 15, state, { text }, 30_000, picker, at(30), true);
+
+  it("holds a booking until the candidate has said a day and an hour", async () => {
+    const early = await turn(fixtureState({ stage: "d4_schedule" }), "Great, let's do it.");
+    expect(early.ended).toBe(false);
+    expect(early.displayText).toBe("FIXTURE d4.time");
+    const dayOnly = await turn(fixtureState({ stage: "d4_schedule" }), "How about Thursday?");
+    expect(dayOnly.displayText).toBe("What time was that again?");
+
+    const state = fixtureState({
+      stage: "d4_schedule",
+      turns: [spoken(0, "Could we meet Thursday at 10am?")],
+    });
+    const done = await turn(state, "Perfect, thank you.");
+    expect(done.state.endReason).toBe("booked");
+    expect(done.state.confirmedTurnIndex).toBe(1);
+  });
+
+  it("does not build a time out of small talk, or book over a no", async () => {
+    const chat = [
+      spoken(0, "How are you doing today?"),
+      spoken(1, "I hear you run around 10 trucks."),
+    ];
+    const guess = await turn(
+      fixtureState({ stage: "d4_schedule", turns: chat }),
+      "Let's book the assessment.",
+    );
+    expect(guess.ended).toBe(false);
+    const offered = [spoken(0, "Could we meet Thursday at 10am?")];
+    const refused = await turn(
+      fixtureState({ stage: "d4_schedule", turns: offered }),
+      "No, sorry, that will not work for me.",
+    );
+    expect(refused.ended).toBe(false);
+    expect(refused.displayText).toBe("Alright. What would work instead?");
+  });
+
+  it("says a long or coaching reply as a short spoken one", async () => {
+    const long: LinePicker = {
+      async pick() {
+        return {
+          text: `Hold on. ${"I have a lot going on with the trucks this week. ".repeat(12)}`.slice(
+            0,
+            400,
+          ),
+          nextStage: "d3_pitch",
+        } as unknown as { lineId: string };
+      },
+    };
+    const step = await turn(fixtureState({ stage: "d3_pitch" }), "We help fleets.", long);
+    expect(step.displayText.startsWith("Hold on.")).toBe(true);
+    expect(step.displayText.split(/\s+/).length).toBeLessThanOrEqual(45);
+  });
+});

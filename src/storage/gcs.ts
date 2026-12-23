@@ -25,6 +25,7 @@ export interface GcsFile {
   download(): Promise<[Buffer]>;
   save(data: string | Uint8Array, options: SaveOptions): Promise<void>;
   getSignedUrl(config: SignedUrlConfig): Promise<[string, ...unknown[]]>;
+  delete?(options?: { ignoreNotFound?: boolean }): Promise<unknown>;
 }
 
 /** The slice of `Bucket` this adapter uses. A real `Bucket` satisfies it. */
@@ -54,6 +55,18 @@ export class GcsStorage implements Storage {
   constructor(bucket: GcsBucket, now: () => number = Date.now) {
     this.bucket = bucket;
     this.now = now;
+  }
+
+  readonly mediaOrigin = "https://storage.googleapis.com";
+
+  async read(key: string): Promise<{ bytes: Uint8Array; mime: string } | null> {
+    try {
+      const [bytes] = await this.bucket.file(key).download();
+      return { bytes: new Uint8Array(bytes), mime: "application/octet-stream" };
+    } catch (error) {
+      if (httpStatus(error) === 404) return null;
+      throw error;
+    }
   }
 
   async put(key: string, bytes: Uint8Array, mime: string): Promise<void> {
@@ -107,6 +120,9 @@ export class GcsStorage implements Storage {
     return files.map((file) => file.name).sort();
   }
 
+  async delete(key: string): Promise<void> {
+    await this.bucket.file(key).delete?.({ ignoreNotFound: true });
+  }
   async readUrl(key: string, ttlSec: number): Promise<string> {
     const config: SignedUrlConfig = {
       version: "v4",

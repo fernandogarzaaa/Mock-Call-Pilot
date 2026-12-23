@@ -11,7 +11,7 @@ import type {
   Synthesizer,
   Transcriber,
 } from "../types/index.ts";
-import { registerRoutes } from "./routes.ts";
+import { type AppDeps, registerRoutes } from "./routes.ts";
 import { messagePage } from "./views.ts";
 
 export interface BuildAppOptions {
@@ -27,6 +27,13 @@ export interface BuildAppOptions {
   scorer?: Scorer;
   adminCode?: string;
   generator?: DefinitionGenerator;
+  voiceHarnessDefinitions?: string;
+  reviewerSecret?: string;
+  requireRecordingAuth?: boolean;
+  practiceTurnsPerDay?: number;
+  readinessProblems?: string[];
+  build?: AppDeps["build"];
+  onServices?: AppDeps["onServices"];
 }
 
 export function buildApp(options: BuildAppOptions): Hono {

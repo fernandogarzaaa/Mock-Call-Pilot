@@ -16,7 +16,7 @@ except to fix a real bug a new test exposes; describe any such fix under '## Bug
 - `src/picker/claude.ts:97` in `ClaudePicker`, survived: BlockStatement: `{ throw new PickerError("picker_error...` -> `{}`
 - `src/picker/claude.ts:103` in `ClaudePicker`, survived: BlockStatement: `{ throw new PickerError("picker_error...` -> `{}`
 - `src/picker/fake.ts:22` in `FakePicker`, survived: ConditionalExpression: `l.endsCall === undefined` -> `true`
-- `src/picker/prompt.ts:6` in `systemPrompt`, survived: MethodExpression: `[ firstName !== null ? `Your name is ...` -> `[firstName !== null ? `Your name is $...`
+- `src/picker/prompt.ts:6` in `systemPrompt`, survived: MethodExpression: `[ firstName !== null ? `Your name is ...`->`[firstName !== null ? `Your name is $...`
 - `src/picker/prompt.ts:10` in `systemPrompt`, survived: ConditionalExpression: `f !== null` -> `true`
 - `src/picker/prompt.ts:15` in `systemPrompt`, survived: StringLiteral: `""` -> `"Stryker was here!"`
 - `src/picker/prompt.ts:16` in `systemPrompt`, survived: StringLiteral: `"Each turn you are given the call sta...` -> `""`

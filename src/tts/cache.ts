@@ -14,6 +14,8 @@ export class CachedSynthesizer implements Synthesizer {
   readonly #maxEntries: number;
   readonly #cache = new Map<string, { audio: Uint8Array; mime: string }>();
 
+  readonly #pending = new Map<string, Promise<{ audio: Uint8Array; mime: string }>>();
+
   constructor(inner: Synthesizer, maxEntries = 256) {
     this.#inner = inner;
     this.#maxEntries = maxEntries;
@@ -31,7 +33,11 @@ export class CachedSynthesizer implements Synthesizer {
       this.#cache.set(key, hit);
       return hit;
     }
-    const result = await this.#inner.synthesize(text, voice);
+    const joined = this.#pending.get(key);
+    if (joined) return joined;
+    const work = this.#inner.synthesize(text, voice).finally(() => this.#pending.delete(key));
+    this.#pending.set(key, work);
+    const result = await work;
     this.#cache.set(key, result);
     while (this.#cache.size > this.#maxEntries) {
       const oldest = this.#cache.keys().next().value;

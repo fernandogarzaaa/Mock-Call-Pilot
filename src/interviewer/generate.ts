@@ -1,6 +1,7 @@
 import { ConfigError } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
 import { parseDefinition } from "./definition.ts";
+import { betterDraft, draftMockCall, type MockCallDraft } from "./mockCallDraft.ts";
 
 /**
  * Client data ingestion: pasted material in, a draft definition out. The generator
@@ -24,7 +25,16 @@ export interface IngestInput {
 
 export interface DefinitionGenerator {
   /** Raw model output, unvalidated. Validation happens in generateDefinition. */
-  generate(input: IngestInput): Promise<unknown>;
+  generate(input: IngestInput, retry?: GenerationRetry): Promise<unknown>;
+}
+
+export interface GenerationRetry {
+  answer: unknown;
+  problems: string[];
+}
+
+export interface GeneratedDraft extends MockCallDraft {
+  definition: InterviewDefinition;
 }
 
 export class GenerationUnavailable extends Error {}
@@ -72,7 +82,7 @@ export function generatorSystemPrompt(): string {
   ].join("\n");
 }
 
-export function generatorUserMessage(input: IngestInput): string {
+export function generatorUserMessage(input: IngestInput, retry?: GenerationRetry): string {
   return [
     `Client slug: ${input.clientSlug}`,
     `Client name: ${input.clientName}`,
@@ -82,7 +92,17 @@ export function generatorUserMessage(input: IngestInput): string {
     "CLIENT MATERIAL",
     input.material,
     "",
-    "Answer with the JSON object.",
+    ...(retry
+      ? [
+          "YOUR PREVIOUS ANSWER",
+          JSON.stringify(retry.answer),
+          "",
+          "It could not be used, for these reasons:",
+          ...retry.problems.map((problem) => `- ${problem}`),
+          "",
+          "Fix every one of them and answer with the whole corrected JSON object.",
+        ]
+      : ["Answer with the JSON object."]),
   ].join("\n");
 }
 
@@ -94,7 +114,8 @@ export function generatorUserMessage(input: IngestInput): string {
 export async function generateDefinition(
   generator: DefinitionGenerator,
   input: IngestInput,
-): Promise<InterviewDefinition> {
+): Promise<GeneratedDraft> {
+  if (input.mode === "mock-call") return generateMockCall(generator, input);
   const raw = await generator.generate(input);
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     throw new ConfigError([`${input.id}: generation did not return a JSON object`]);
@@ -107,5 +128,24 @@ export async function generateDefinition(
     mode: input.mode,
     demo: false,
   };
-  return parseDefinition(input.id, candidate);
+  return { definition: parseDefinition(input.id, candidate), problems: [], openQuestions: [] };
+}
+
+async function generateMockCall(
+  generator: DefinitionGenerator,
+  input: IngestInput,
+): Promise<GeneratedDraft> {
+  const answer = await generator.generate(input);
+  let draft = draftMockCall(input, answer);
+  if (draft.problems.length > 0) {
+    try {
+      const retry = { answer, problems: draft.problems };
+      draft = betterDraft(draft, draftMockCall(input, await generator.generate(input, retry)));
+    } catch (error) {
+      if (!(error instanceof GenerationUnavailable)) throw error;
+    }
+  }
+  const { definition } = draft;
+  if (!definition) throw new ConfigError(draft.problems);
+  return { ...draft, definition };
 }

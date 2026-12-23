@@ -1,0 +1,36 @@
+{
+  "scenarios": {
+    "johan": {
+      "revision": "REPLACE approved revision id",
+      "rubricVersion": "REPLACE approved rubric version",
+      "approvedBy": "REPLACE Harold full name",
+      "approvedAt": "REPLACE ISO date",
+      "liveFinals": 0,
+      "measuredTurns": 0,
+      "commit": "REPLACE full 40-character commit hash the calls ran on",
+      "calibration": "REPLACE who scored, how many calls, how closely they agreed",
+      "sessionIds": [],
+      "signoffs": {
+        "conversation": false,
+        "audio": false,
+        "rubric": false
+      }
+    },
+    "gary": {
+      "revision": "REPLACE approved revision id",
+      "rubricVersion": "REPLACE approved rubric version",
+      "approvedBy": "REPLACE Rhieza full name",
+      "approvedAt": "REPLACE ISO date",
+      "liveFinals": 0,
+      "measuredTurns": 0,
+      "commit": "REPLACE full 40-character commit hash the calls ran on",
+      "calibration": "REPLACE who scored, how many calls, how closely they agreed",
+      "sessionIds": [],
+      "signoffs": {
+        "conversation": false,
+        "audio": false,
+        "rubric": false
+      }
+    }
+  }
+}

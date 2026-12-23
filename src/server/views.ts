@@ -1,6 +1,18 @@
+import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
-import type { ScoreCard } from "../interviewer/score.ts";
-import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
+import type { RehearsedCall } from "../harness/rehearse.ts";
+import type { CompetencyScore, HumanOverride, ScoreCard } from "../interviewer/score.ts";
+import type { DraftReview } from "../interviewer/store.ts";
+import type { CallTurn, SessionState, TurnManifestEntry, VoiceOutcome } from "../types/index.ts";
+import {
+  type CallGlance,
+  type CallStatus,
+  callGlance,
+  type GlanceTone,
+  isSilent,
+  unfinishedText,
+} from "./glance.ts";
+import { NO_SCRIPT, plainProblem } from "./plain.ts";
 
 export const DEMO_BANNER = "DEMO: placeholder content, not client-approved";
 
@@ -24,7 +36,75 @@ export interface CallPageConfig {
   noticeText: string;
   maxCallMinutes: number;
   maxCallMinutesIsDemo: boolean;
+  /** Voice harness flag for this definition. Absent means Track 1 flow. */
+  voiceHarness?: boolean;
 }
+
+const RECORDING_SCRIPT = `
+const audio = document.querySelector("audio");
+audio.addEventListener("error", () => {
+  if (audio.dataset.retried) return;
+  audio.dataset.retried = "1";
+  audio.src = audio.getAttribute("src").split("?")[0] + "?t=" + Date.now();
+});
+let latest = 0;
+const lengthKnown = () => Number.isFinite(audio.duration);
+const findLength = () =>
+  new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      audio.removeEventListener("durationchange", check);
+      audio.removeEventListener("loadedmetadata", probe);
+      resolve();
+    };
+    const check = () => {
+      if (lengthKnown()) done();
+    };
+    const probe = () => {
+      if (lengthKnown()) done();
+      else audio.currentTime = 1e101;
+    };
+    const timer = setTimeout(done, 8000);
+    audio.addEventListener("durationchange", check);
+    if (audio.readyState > 0) probe();
+    else audio.addEventListener("loadedmetadata", probe);
+  });
+const playFrom = async (seconds) => {
+  const mine = ++latest;
+  audio.play().catch(() => undefined);
+  if (!lengthKnown()) {
+    audio.pause();
+    await findLength();
+  }
+  if (mine !== latest) return;
+  audio.currentTime = seconds;
+  audio.play().catch(() => undefined);
+};
+for (const mark of document.querySelectorAll(".seek")) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "seek";
+  button.textContent = mark.textContent;
+  button.setAttribute("aria-label", "Play: " + mark.textContent);
+  button.addEventListener("click", () => playFrom(Number(mark.dataset.ms) / 1000));
+  mark.replaceWith(button);
+}
+`;
+
+const INGEST_SCRIPT = `
+const form = document.querySelector(".ingest-form");
+form.addEventListener("submit", () => {
+  const button = form.querySelector(".submit-btn");
+  button.disabled = true;
+  button.textContent = "Generating draft…";
+  form.querySelector(".submit-note").textContent =
+    "Reading the material and writing the draft. This can take a few minutes.";
+});
+`;
+
+export const INLINE_SCRIPT_HASHES = [RECORDING_SCRIPT, INGEST_SCRIPT].map(
+  (script) => `'sha256-${createHash("sha256").update(script).digest("base64")}'`,
+);
 
 function banner(demo: boolean) {
   if (!demo) return "";
@@ -89,36 +169,73 @@ function voiceBadge(outcome: VoiceOutcome | undefined) {
   return parts.length === 0 ? "" : html`<p class="voice voice-played">${parts.join(", ")}.</p>`;
 }
 
-function turnView(turn: CallTurn, voice: VoiceOutcome | undefined) {
+type StartOf = (turnIndex: number, speaker: TurnManifestEntry["speaker"]) => number | undefined;
+
+function seekMark(ms: number | undefined, lead = "") {
+  if (ms === undefined) return "";
+  return html` <span class="seek" data-ms="${String(ms)}">${lead}${clock(ms)}</span>`;
+}
+
+function turnView(turn: CallTurn, voice: VoiceOutcome | undefined, startOf: StartOf) {
   let candidate = turn.candidateText;
+  const greeting = turn.index === 0 && candidate === "" && turn.fallbackCause === undefined;
+  if (candidate === "" && isSilent(turn)) candidate = "[said nothing]";
   if (candidate === "") candidate = `[not understood: ${turn.fallbackCause ?? "empty"}]`;
   return html`<li class="turn" data-index="${String(turn.index)}"${causeAttr(turn.fallbackCause)}>
-<p class="candidate"><strong>Candidate:</strong> ${candidate}</p>
-<p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}</p>
+${greeting ? "" : html`<p class="candidate"><strong>Candidate:</strong> ${candidate}${seekMark(startOf(turn.index, "candidate"))}</p>`}
+<p class="prospect"><strong>Interviewer / prospect:</strong> ${turn.prospect.text}${seekMark(startOf(turn.index, "prospect"))}</p>
 ${voiceBadge(voice)}
 ${replyBox(turn.prospect.callerReply)}
 </li>`;
 }
 
-function scoreCardView(card: ScoreCard | null) {
+const clock = (ms: number): string =>
+  `${Math.floor(ms / 60_000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, "0")}`;
+
+const OUTCOME_TONE: Record<GlanceTone, string> = {
+  good: "score-advance",
+  part: "score-hold",
+  none: "pill-draft",
+};
+
+function outcomeChip(glance: CallGlance) {
+  if (glance.headline === null) return "";
+  return html`<span class="score outcome ${OUTCOME_TONE[glance.tone]}">${glance.headline}</span>`;
+}
+
+function unheardText({ unheard, answers }: CallGlance): string {
+  return `We did not hear ${unheard} of ${answers} ${answers === 1 ? "answer" : "answers"}`;
+}
+
+function emptyText({ empty, answers }: CallGlance): string {
+  return `Nothing was heard in ${empty} of ${answers} ${answers === 1 ? "answer" : "answers"}`;
+}
+
+function quotes({ evidence, evidenceTimestampsMs: times = [] }: CompetencyScore) {
+  const paired = times.length === evidence.length;
+  return html`${evidence.map((quote, i) => html`<blockquote>${quote}${paired ? seekMark(times[i], "Heard at ") : ""}</blockquote>`)}
+${paired ? "" : html`<p class="cell-muted">${times.map((ms) => seekMark(ms, "Heard at "))}</p>`}`;
+}
+
+export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
-    return html`<section class="scorecard">
-<h2>Scorecard</h2>
-<p>Scoring unavailable. ${card.unavailableReason ?? ""}</p>
-</section>`;
+    return card.unavailableReason === undefined
+      ? ""
+      : html`<p class="field-hint">Detail: ${card.unavailableReason}</p>`;
   }
   const rows = card.competencies.map(
     (c) => html`<li>
-<strong>${c.label}: ${c.level} (${String(c.score)}/10)</strong>
+<strong>${c.label}: ${c.notObserved ? "not observed, not counted" : `${c.level} (${String(c.score)}/10)`}</strong>
+${c.missed ? html`<p>The call reached this point and the candidate did not do it.</p>` : ""}
 <p>${c.rationale}</p>
-${c.evidence.map((quote) => html`<blockquote>${quote}</blockquote>`)}
+${quotes(c)}
 </li>`,
   );
   const list = (items: string[]) =>
     items.length === 0 ? "" : html`<ul>${items.map((item) => html`<li>${item}</li>`)}</ul>`;
   return html`<section class="scorecard">
-<h2>Scorecard</h2>
+<h2>Scorecard (machine)</h2>
 <p class="scorecard-head">${scoreChip(card.overallScore, card.recommendation)}
 <span class="cell-muted">Coverage ${String(Math.round(card.coverage * 100))}% of questions answered.</span></p>
 <p>${card.summary}</p>
@@ -130,37 +247,171 @@ ${list(card.gaps)}
 </section>`;
 }
 
+const INCOMPLETE_REASONS: Record<string, string> = {
+  final_line_not_played: "The prospect's last line did not play to the end.",
+  final_line_too_short: "The prospect's last line was cut short.",
+  candidate_confirmation_missing: "The candidate's spoken yes to the time was not recorded.",
+  candidate_voice_missing: "The candidate was not heard on the recording.",
+  prospect_voice_missing: "The prospect was not heard on the recording.",
+  prospect_dual_track_missing: "The separate prospect track was not saved.",
+  prospect_line_missing_outcome: "The playback report is missing for at least one line.",
+  prospect_line_missing_recording: "At least one prospect line is missing from the recording.",
+  prospect_line_silent_in_recording: "At least one prospect line is silent on the recording.",
+  prospect_line_missing_from_main_recording:
+    "At least one prospect line is missing from the main recording.",
+  line_not_heard: "At least one prospect line failed to play.",
+  media_too_small: "The recording file is too small to hold a call.",
+  media_corrupt_or_unsupported: "The recording file is damaged or in a format we don't take.",
+  media_truncated: "The recording file is cut off.",
+  transcription_failed: "Speech-to-text stopped working, so the call could not go on.",
+  duplicate_event: "The call log lists the same line twice.",
+  nonpositive_interval: "The call log has a line with no length.",
+};
+
+function incompleteView(state: SessionState) {
+  if (state.harnessComplete !== false) return "";
+  const reasons = state.harnessIncompleteReasons ?? [];
+  const lines = reasons.length > 0 ? reasons : ["verification failed"];
+  return html`<section class="voice voice-failed" role="status">
+<h2>Recording incomplete</h2>
+<p>This call does not count as the candidate's final and was not scored.</p>
+<ul>${lines.map((reason) => html`<li>${INCOMPLETE_REASONS[reason] ?? reason} <code>${reason}</code></li>`)}</ul>
+</section>`;
+}
+
+function trackCheckView(state: SessionState) {
+  const check = state.recordingCheck;
+  if (check === undefined) return "";
+  const text =
+    check.decodedBy === "server"
+      ? "The server decoded the recording."
+      : check.decodedBy === "browser"
+        ? "The candidate's browser decoded the recording. The server did not."
+        : "Nobody has decoded the recording. Listen before relying on it.";
+  return html`<p class="field-hint">Audio check: ${text}</p>`;
+}
+
+function overrideView(card: ScoreCard | null, admin: boolean) {
+  const history = card?.overrideHistory ?? (card?.humanOverride ? [card.humanOverride] : []);
+  if (history.length === 0) return "";
+  const latest = history[history.length - 1];
+  return html`<section class="override">
+<h2>Reviewer's decision</h2>
+<p>${decisionChip(latest?.recommendation ?? "")}</p>
+${admin ? decisionHistory(history) : ""}
+</section>`;
+}
+
+function decisionHistory(history: HumanOverride[]) {
+  return html`<ol>${history.map((entry) => html`<li><strong>${recommendationText(entry.recommendation)}</strong> by ${entry.by}${entry.at ? `, ${humanDate(entry.at)}` : ""}: ${entry.note}</li>`)}</ol>`;
+}
+
+function reviewerTools(state: SessionState, card: ScoreCard | null, finished: boolean) {
+  const nameAndNote = (
+    prefix: string,
+    note: string,
+  ) => html`<label for="${prefix}-by">Your name</label>
+<input id="${prefix}-by" name="by" required maxlength="80">
+<label for="${prefix}-note">${note}</label>
+<input id="${prefix}-note" name="note" required maxlength="500">`;
+  return html`<section class="reviewer-tools">
+<h2>Reviewer actions</h2>
+<form method="post" action="/admin/sessions/${state.id}/override">
+<h3>Record your decision</h3>
+<label for="ov-rec">Decision</label>
+<select id="ov-rec" name="recommendation"><option value="advance">Advance</option><option value="hold">Hold</option><option value="pass">Not recommended</option></select>
+${nameAndNote("ov", "Reason")}
+<button type="submit">Save decision</button>
+</form>
+${finished ? finishedTools(state, card, nameAndNote) : ""}
+</section>`;
+}
+
+function finishedTools(
+  state: SessionState,
+  card: ScoreCard | null,
+  nameAndNote: (prefix: string, note: string) => unknown,
+) {
+  return html`${
+    state.interview && card?.status !== "scored"
+      ? html`<form method="post" action="/admin/sessions/${state.id}/score"><button type="submit">Score this call</button></form>`
+      : ""
+  }
+<form method="post" action="/admin/sessions/${state.id}/retake">
+<h3>Allow a retake</h3>
+${nameAndNote("rt", "Reason")}
+<button type="submit">Allow retake</button>
+</form>
+<form method="post" action="/admin/sessions/${state.id}/grant">
+<h3>Make a review link</h3>
+<label for="gr-by">Reviewer</label>
+<input id="gr-by" name="by" required maxlength="80">
+<label for="gr-days">Days it works</label>
+<input id="gr-days" name="days" type="number" min="1" max="30" value="7">
+<button type="submit">Make link</button>
+</form>`;
+}
+
+export interface PageContext {
+  status?: CallStatus;
+  sameNameId?: string | null;
+  unscored?: string | null;
+}
+
 export async function recordingPage(
   state: SessionState,
   demo: boolean,
   scoreCard: ScoreCard | null = null,
+  admin = false,
+  { status = "finished", sameNameId = null, unscored = null }: PageContext = {},
 ): Promise<string> {
+  const finished = status === "finished";
+  const glance = callGlance(state);
   const voiceByTurn = new Map((state.voice ?? []).map((outcome) => [outcome.turnIndex, outcome]));
-  const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index)));
-  // Resets src once so a page left open past the signed URL's lifetime can still play.
+  const startOf: StartOf = (turnIndex, speaker) =>
+    state.manifest?.find((entry) => entry.turnIndex === turnIndex && entry.speaker === speaker)
+      ?.startMs;
+  const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index), startOf));
   const body = html`<main class="recording">
-<h1>${state.interview ? "Interview recording" : "Mock call recording"}</h1>
+<h1>${finished ? (state.interview ? "Interview recording" : "Mock call recording") : "Unfinished call"}</h1>
+<p>${finished ? outcomeChip(glance) : `${unfinishedText(status, glance.answers)}. There is no recording and no score, only the text below.`}</p>
 <dl>
 <dt>Candidate</dt><dd>${state.name}</dd>
 <dt>Started</dt><dd>${humanDate(state.startedAt)}</dd>
-<dt>End reason</dt><dd>${state.endReason ?? ""}</dd>
+${glance.lengthMs === null ? "" : html`<dt>Length</dt><dd>${clock(glance.lengthMs)}</dd>`}
+${glance.facts.map((fact) => html`<dt>${fact.label}</dt><dd>${fact.value}</dd>`)}
+${glance.ended === null ? "" : html`<dt>How it ended</dt><dd>${glance.ended}</dd>`}
+${glance.unheard === 0 ? "" : html`<dt>Not heard</dt><dd>${unheardText(glance)}. That is our side, not the candidate, so listen before deciding.</dd>`}
+${glance.empty === 0 ? "" : html`<dt>No words</dt><dd>${emptyText(glance)}: too quiet, no speech, or a microphone problem</dd>`}
+${glance.silent === 0 ? "" : html`<dt>Silent</dt><dd>${String(glance.silent)} ${glance.silent === 1 ? "turn" : "turns"} where the candidate said nothing</dd>`}
+${state.attempt && state.attempt > 1 ? html`<dt>Attempt</dt><dd>${String(state.attempt)}, counting finals started and left</dd>` : ""}
 </dl>
-<audio controls src="/r/${state.id}/audio"></audio>
+${finished ? html`<div class="player" role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>` : ""}
+${state.prospectAudio ? html`<p>Prospect track only</p><audio class="prospect-track" controls preload="none" src="/r/${state.id}/prospect-audio" aria-label="Prospect track only"></audio>` : ""}
+${trackCheckView(state)}
+${incompleteView(state)}
+${state.duplicateFinal ? html`<p class="voice voice-failed">A finished call already had this name, so this one was kept but not scored. Check whether it is the same person.${sameNameId ? html` <a href="/r/${sameNameId}">Open the other call</a>` : ""}</p>` : ""}
+${overrideView(scoreCard, admin)}
+${finished && unscored !== null ? html`<h2>Scorecard</h2><p>${unscored}.</p>` : ""}
 ${scoreCardView(scoreCard)}
+${admin ? reviewerTools(state, scoreCard, finished) : ""}
 <ol class="turns">${turns}</ol>
-<script>
-const audio = document.querySelector("audio");
-audio.addEventListener("error", () => {
-  if (audio.dataset.retried) return;
-  audio.dataset.retried = "1";
-  audio.src = audio.getAttribute("src").split("?")[0] + "?t=" + Date.now();
-});
-</script>
+${finished ? html`<script>${raw(RECORDING_SCRIPT)}</script>` : ""}
 </main>`;
   return String(await page("Mock call recording", demo, body));
 }
 
-/** One row of the reviewer dashboard session list. */
+export async function adminLoginPage(demo: boolean, wrong = false): Promise<string> {
+  const body = html`<h1>Admin sign in</h1>
+${wrong ? html`<p class="problems" role="alert">That code did not work.</p>` : ""}
+<form method="post" action="/admin/login">
+<label for="adminCode">Admin code</label>
+<input id="adminCode" name="adminCode" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+</form>`;
+  return String(await adminPage("Admin sign in", demo, body));
+}
+
 export interface SessionSummary {
   id: string;
   name: string;
@@ -170,7 +421,17 @@ export interface SessionSummary {
   mode: string;
   overallScore: number | null;
   recommendation: string | null;
-  hasAudio: boolean;
+  unscored: string | null;
+  decision?: HumanOverride;
+  status: CallStatus;
+  attempt: number;
+  sameName: number;
+  glance: CallGlance;
+}
+
+export interface SessionList {
+  sessions: SessionSummary[];
+  total: number;
 }
 
 export interface DefinitionSummary {
@@ -213,10 +474,11 @@ function statusPill(status: string) {
   return html`<span class="pill ${tone}">${status}</span>`;
 }
 
+const modeLabel = (mode: string): string =>
+  mode === "interviewer" ? "AI interviewer" : mode === "mock-call" ? "Mock call" : mode;
+
 function modeChip(mode: string) {
-  const label =
-    mode === "interviewer" ? "AI interviewer" : mode === "mock-call" ? "Mock call" : mode;
-  return html`<span class="chip chip-${mode}">${label}</span>`;
+  return html`<span class="chip chip-${mode}">${modeLabel(mode)}</span>`;
 }
 
 /** Score with its recommendation, coloured by the call the scorecard made.
@@ -224,55 +486,88 @@ function modeChip(mode: string) {
  * out. A bare "2/10 · pass" reads as a passing grade. */
 function scoreChip(score: number | null, recommendation: string | null) {
   if (score === null) return html`<span class="score score-none">unscored</span>`;
-  const tone =
-    recommendation === "advance"
-      ? "score-advance"
-      : recommendation === "pass"
-        ? "score-pass"
-        : "score-hold";
-  const label =
-    recommendation === "pass"
-      ? "not recommended"
-      : recommendation === "advance"
-        ? "advance"
-        : recommendation === "hold"
-          ? "hold"
-          : recommendation;
-  return html`<span class="score ${tone}">${String(score)}/10${label ? ` · ${label}` : ""}</span>`;
+  return html`<span class="score ${toneOf(recommendation)}">${machineText(score, recommendation)}</span>`;
 }
 
-function sessionRows(sessions: SessionSummary[]) {
+const toneOf = (recommendation: string | null): string =>
+  recommendation === "advance"
+    ? "score-advance"
+    : recommendation === "pass"
+      ? "score-pass"
+      : "score-hold";
+
+const recommendationText = (recommendation: string): string =>
+  recommendation === "pass" ? "not recommended" : recommendation;
+
+const machineText = (score: number, recommendation: string | null): string =>
+  `${score}/10${recommendation ? ` · ${recommendationText(recommendation)}` : ""}`;
+
+function decisionChip(recommendation: string) {
+  return html`<span class="score ${toneOf(recommendation)}">${recommendationText(recommendation)}</span>`;
+}
+
+function result({ decision, overallScore, recommendation, unscored }: SessionSummary) {
+  if (decision === undefined) {
+    return overallScore === null && unscored
+      ? html`<span class="cell-muted">${unscored}</span>`
+      : scoreChip(overallScore, recommendation);
+  }
+  return html`${decisionChip(decision.recommendation)}
+<span class="cell-sub">decided by ${decision.by}</span>
+${overallScore === null ? "" : html`<span class="cell-sub">machine: ${machineText(overallScore, recommendation)}</span>`}`;
+}
+
+function happened({ status, glance }: SessionSummary) {
+  if (status === "live") return html`<span class="cell-muted">in progress</span>`;
+  if (status !== "finished") return unfinishedText(status, glance.answers);
+  return html`${outcomeChip(glance)}
+${glance.ended === null ? "" : html`<span class="cell-sub">${glance.ended}</span>`}
+${glance.unheard === 0 ? "" : html`<span class="cell-sub cell-warn">${unheardText(glance)}</span>`}
+${glance.empty === 0 ? "" : html`<span class="cell-sub">${emptyText(glance)}</span>`}
+${glance.silent === 0 ? "" : html`<span class="cell-sub">Candidate silent: ${String(glance.silent)}</span>`}`;
+}
+
+function reviewLink({ id, status }: SessionSummary) {
+  if (status === "live") return "";
+  const text = status === "finished" ? "Recording and scorecard" : "Text of the call";
+  return html`<a href="/r/${id}">${text}</a>`;
+}
+
+function sessionRows({ sessions, total }: SessionList) {
   if (sessions.length === 0) return html`<p>No sessions yet.</p>`;
   return html`<table>
-<thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>Mode</th><th>Score</th><th>Review</th></tr></thead>
+<thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>What happened</th><th>Result</th><th>Review</th></tr></thead>
 <tbody>
 ${sessions.map(
   (s) => html`<tr>
-<td class="cell-main">${s.name}</td>
-<td class="cell-muted">${humanDate(s.startedAt)}</td>
-<td class="cell-muted">${s.definitionId ?? "mock-call pilot"}</td>
-<td>${modeChip(s.mode)}</td>
-<td>${scoreChip(s.overallScore, s.recommendation)}</td>
-<td>${s.hasAudio ? html`<a href="/r/${s.id}">Recording and scorecard</a>` : html`<span class="cell-muted">in progress</span>`}</td>
+<td><span class="cell-main">${s.name}</span>
+${s.attempt > 1 ? html`<span class="cell-sub">attempt ${String(s.attempt)}</span>` : ""}
+${s.sameName > 1 ? html`<span class="cell-sub cell-warn">${String(s.sameName)} finished calls under this name</span>` : ""}</td>
+<td class="cell-muted">${humanDate(s.startedAt)}${s.glance.lengthMs === null ? "" : html`<span class="cell-sub">${clock(s.glance.lengthMs)} long</span>`}</td>
+<td class="cell-muted">${s.definitionId ?? "mock-call pilot"}<span class="cell-sub">${modeLabel(s.mode)}</span></td>
+<td>${happened(s)}</td>
+<td>${s.status === "finished" || s.decision ? result(s) : ""}</td>
+<td>${reviewLink(s)}</td>
 </tr>`,
 )}
 </tbody>
-</table>`;
+</table>
+${total > sessions.length ? html`<p class="field-hint">Showing the newest ${String(sessions.length)} of ${String(total)} calls.</p>` : ""}`;
 }
 
 export async function adminDashboardPage(
   demo: boolean,
-  adminCode: string,
   definitions: DefinitionSummary[],
   broken: { id: string; problems: string[] }[],
-  sessions: SessionSummary[],
+  sessions: SessionList,
 ): Promise<string> {
   const body = html`<div class="admin-head">
 <div>
 <h1>Agency dashboard</h1>
 <p class="admin-sub">Every client's interviewer and mock calls, and how candidates scored.</p>
 </div>
-<a class="button-link" href="/admin/new?code=${adminCode}">Ingest a new client</a>
+<a class="button-link" href="/admin/new">Ingest a new client</a>
+<form method="post" action="/admin/logout"><button type="submit" class="button-quiet">Sign out</button></form>
 </div>
 <h2>Clients</h2>
 <table>
@@ -280,7 +575,7 @@ export async function adminDashboardPage(
 <tbody>
 ${definitions.map(
   (d) => html`<tr>
-<td><a class="cell-main" href="/admin/definitions/${d.id}?code=${adminCode}">${d.clientName}</a>
+<td><a class="cell-main" href="/admin/definitions/${d.id}">${d.clientName}</a>
 <span class="cell-sub">${d.role} · ${d.id}</span></td>
 <td>${modeChip(d.mode)}</td><td>${statusPill(d.status)}</td><td class="cell-muted">${d.source}</td>
 </tr>`,
@@ -296,18 +591,13 @@ ${sessionRows(sessions)}`;
   return String(await adminPage("Agency dashboard", demo, body));
 }
 
-export async function adminNewPage(
-  demo: boolean,
-  adminCode: string,
-  problems: string[] = [],
-): Promise<string> {
-  const body = html`<p><a href="/admin?code=${adminCode}">Back to dashboard</a></p>
+export async function adminNewPage(demo: boolean, problems: string[] = []): Promise<string> {
+  const body = html`<p><a href="/admin">Back to dashboard</a></p>
 <h1>Ingest a client</h1>
 <p class="admin-sub">Paste the client material. The platform generates a draft definition;
 nothing is candidate-facing until you review and activate it.</p>
-${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was rejected. Nothing was stored.</strong><ul>${problems.map((p) => html`<li>${p}</li>`)}</ul></div>`}
+${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was rejected. Nothing was stored.</strong><ul>${problems.map((p) => html`<li>${plainProblem(p)}</li>`)}</ul></div>`}
 <form method="post" action="/admin/definitions" class="ingest-form">
-<input type="hidden" name="adminCode" value="${adminCode}">
 <div class="form-grid">
 <div>
 <label for="clientName">Client name</label>
@@ -342,57 +632,140 @@ ${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was
 <button type="submit" class="submit-btn">Generate draft definition</button>
 <p class="field-hint submit-note" role="status"></p>
 </form>
-<script>
-const form = document.querySelector(".ingest-form");
-form.addEventListener("submit", () => {
-  const button = form.querySelector(".submit-btn");
-  button.disabled = true;
-  button.textContent = "Generating draft…";
-  form.querySelector(".submit-note").textContent =
-    "Reading the material and drafting questions and a rubric. This can take a minute.";
-});
-</script>
+<script>${raw(INGEST_SCRIPT)}</script>
+<h2>Or import a finished definition</h2>
+<form method="post" action="/admin/definitions/import">
+<label for="import-id">Definition id</label>
+<input id="import-id" name="id" required placeholder="client-name-role">
+<label for="import-code">Candidate access code</label>
+<input id="import-code" name="candidateCode" autocomplete="off">
+<p class="field-hint">Blank keeps the current code, or makes one for a new client. A code typed here replaces the old one.</p>
+<label for="import-json">Definition JSON</label>
+<textarea id="import-json" name="definition" rows="10" required></textarea>
+<button type="submit">Import definition</button>
+</form>
 `;
   return String(await adminPage("Ingest a client", demo, body));
 }
 
+export interface MockCallChecks {
+  hasScript: boolean;
+  errors: string[];
+  warnings: string[];
+  rehearsal: RehearsedCall[];
+}
+
+const plainList = (problems: string[]) =>
+  html`<ul>${problems.map((problem) => html`<li>${plainProblem(problem)}</li>`)}</ul>`;
+
+function reviewView({ problems, openQuestions, refusedScript }: DraftReview) {
+  return html`${
+    problems.length === 0
+      ? ""
+      : html`<div class="problems"><strong>${refusedScript ? "The generated script could not be used, so this draft has none:" : "The generated script still has problems:"}</strong>${plainList(problems)}</div>`
+  }
+${
+  openQuestions.length === 0
+    ? ""
+    : html`<h3>What the brief didn't say</h3>
+<p class="field-hint">Answer these with the client, then change the definition. Until then the prospect doesn't know, or the draft made a choice.</p>
+<ul>${openQuestions.map((question) => html`<li>${question}</li>`)}</ul>`
+}
+${refusedScript ? html`<details><summary>The script that was refused</summary><pre>${JSON.stringify(refusedScript, null, 2)}</pre></details>` : ""}`;
+}
+
+function rehearsalView(calls: RehearsedCall[]) {
+  if (calls.length === 0) return "";
+  return html`<h3>Quick rehearsal</h3>
+<p class="field-hint">Scripted callers against this script, with no live model and no voice. A failed one is a warning. It does not stop activation.</p>
+${calls.map(
+  (call) => html`<details>
+<summary><strong>${call.passed ? "Passed" : "Failed"}:</strong> ${call.title}. ${call.outcome}</summary>
+<ol>${call.lines.map((line) => html`<li><strong>${line.who}:</strong> ${line.text}</li>`)}</ol>
+</details>`,
+)}`;
+}
+
+function checksView(id: string, voiceHarness: boolean, checks: MockCallChecks) {
+  const { hasScript, errors, warnings, rehearsal } = checks;
+  const notes = hasScript ? warnings : [];
+  return html`<section>
+<h2>Is this mock call ready?</h2>
+${errors.length > 0 ? html`<div class="problems"><strong>Fix these before it can be activated:</strong>${plainList(errors)}</div>` : ""}
+${hasScript ? "" : html`<div class="problems"><strong>No script.</strong> ${NO_SCRIPT}</div>`}
+${voiceHarness ? "" : html`<div class="problems"><strong>Voice harness is off for this client on this server.</strong> Candidates get the older call, which reads out the questions in order and does not use the script. To turn it on, someone with access to the server settings adds <code>${id}</code> to <code>VOICE_HARNESS_DEFINITIONS</code> and restarts it.</div>`}
+${notes.length > 0 ? html`<p><strong>Worth fixing:</strong></p>${plainList(notes)}` : ""}
+${rehearsalView(rehearsal)}
+</section>`;
+}
+
 export async function adminDefinitionPage(
   demo: boolean,
-  adminCode: string,
   summary: DefinitionSummary,
   definitionJson: string,
   candidateLink: string | null,
-  sessions: SessionSummary[],
+  sessions: SessionList,
+  voiceHarness: boolean,
+  checks: MockCallChecks | null,
+  review: DraftReview | null,
+  revision: string,
   notice?: string,
 ): Promise<string> {
-  const toggle =
-    summary.source === "storage"
+  const off = summary.status !== "active";
+  const blocked = off && (checks?.errors.length ?? 0) > 0;
+  const refused = off && review?.refusedScript !== undefined;
+  const toggle = blocked
+    ? html`<p>This can be activated once the problems above are fixed.</p>`
+    : summary.source === "storage"
       ? html`<form method="post" action="/admin/definitions/${summary.id}/${summary.status === "active" ? "deactivate" : "activate"}">
-<input type="hidden" name="adminCode" value="${adminCode}">
+${
+  refused
+    ? html`<p>The generated script was refused, so this draft has none. Fix the script below and save, or tick the box to go on without one.</p>
+<label><input type="checkbox" name="withoutScript" value="1" required> Activate without a script</label>`
+    : ""
+}
 <button type="submit">${summary.status === "active" ? "Deactivate" : "Activate"} definition</button>
 </form>`
       : html`<p>Repo definition. It is always active and uses the shared access code.</p>`;
-  const body = html`<p><a href="/admin?code=${adminCode}">Back to dashboard</a></p>
+  const body = html`<p><a href="/admin">Back to dashboard</a></p>
 <h1>${summary.clientName}</h1>
 <p class="admin-sub">${summary.role} · ${summary.id}</p>
 <p>${modeChip(summary.mode)} ${statusPill(summary.status)}</p>
 ${notice ? html`<p class="note" role="status">${notice}</p>` : ""}
 <dl class="admin-dl">
 <dt>Candidate link</dt><dd>${candidateLink ?? "Activate the definition, then send the link with its candidate code."}</dd>
+<dt>Voice harness on this server</dt><dd>${voiceHarness ? "On" : "Off"}</dd>
 </dl>
+${checks ? checksView(summary.id, voiceHarness, checks) : ""}
+${review ? reviewView(review) : ""}
 ${toggle}
 <h2>Sessions</h2>
 ${sessionRows(sessions)}
 <h2>Definition</h2>
-<pre>${definitionJson}</pre>`;
+<pre>${definitionJson}</pre>
+${
+  summary.source === "storage"
+    ? html`<h2>Change this definition or its code</h2>
+<form method="post" action="/admin/definitions/import">
+<input type="hidden" name="id" value="${summary.id}">
+<input type="hidden" name="shown" value="${revision}">
+<label for="import-json">New definition JSON</label>
+<textarea id="import-json" name="definition" rows="10" required>${definitionJson}</textarea>
+<label for="import-code">New candidate access code</label>
+<input id="import-code" name="candidateCode" autocomplete="off">
+<p class="field-hint">Leave the code blank to keep the current one. A new code replaces it: the old one stops opening this call. The status stays as it is. A copy of the old definition is kept in storage. New calls use the new one at once.</p>
+<button type="submit">Save changes</button>
+</form>`
+    : ""
+}`;
   return String(await adminPage(summary.id, demo, body));
 }
 
 export async function adminIngestedPage(
   demo: boolean,
-  adminCode: string,
   id: string,
   candidateCode: string,
+  review: DraftReview = { problems: [], openQuestions: [] },
 ): Promise<string> {
   const body = html`<h1>Draft created</h1>
 <p class="admin-sub">${id}</p>
@@ -402,6 +775,7 @@ before sending candidates the link.</p>
 <span>Candidate access code, shown once</span>
 <strong>${candidateCode}</strong>
 </div>
-<p><a class="button-link" href="/admin/definitions/${id}?code=${adminCode}">Review the draft</a></p>`;
+${reviewView(review)}
+<p><a class="button-link" href="/admin/definitions/${id}">Review the draft</a></p>`;
   return String(await adminPage("Draft created", demo, body));
 }

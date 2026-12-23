@@ -1,5 +1,8 @@
+import { mockTurn, type Phrase, unheardStep, unreadStep } from "../harness/conversation.ts";
+import { isEchoOf, spokenSlot } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
+import { repliesOnly } from "./interject.ts";
 
 /**
  * The interview live loop, prep/live/post style after DeepInterview (Apache-2.0, see
@@ -18,11 +21,14 @@ export interface InterviewerInput {
   followUpsUsed: number;
   recentTurns: CallTurn[];
   candidateText: string;
+  /** Bank fact the model must preserve while phrasing in its own words. */
+  grounding?: string;
 }
 
 export interface InterviewerReply {
   text: string;
   action: InterviewAction;
+  pick?: string;
 }
 
 export interface Interviewer {
@@ -57,8 +63,17 @@ export class FakeInterviewer implements Interviewer {
   }
 }
 
-/** The opening turn of an interview: greeting plus the first scripted question. */
-export function interviewOpening(def: InterviewDefinition): CallTurn {
+/** Opening turn. Mock call: pickup greeting only, candidate speaks first, no beat
+ *  concatenated. Interview: greeting plus first scripted question. */
+export function interviewOpening(def: InterviewDefinition, harness = true): CallTurn {
+  if (def.mode === "mock-call" && harness) {
+    return {
+      index: 0,
+      clientMs: 0,
+      candidateText: "",
+      prospect: { lineId: null, text: def.opening },
+    };
+  }
   const first = def.questions[0];
   const text = first ? `${def.opening} ${first.text}` : def.opening;
   return { index: 0, clientMs: 0, candidateText: "", prospect: { lineId: null, text } };
@@ -69,15 +84,26 @@ export function freshInterviewState(
   id: string,
   name: string,
   now: Date,
+  harness = true,
 ): SessionState {
   return {
     id,
     name,
     stage: "d1_attention",
     usedObjections: [],
-    turns: [interviewOpening(def)],
+    turns: [interviewOpening(def, harness)],
     startedAt: now.toISOString(),
-    interview: { definitionId: def.id, mode: def.mode, questionIndex: 0, followUpsUsed: 0 },
+    interview: {
+      definitionId: def.id,
+      definitionVersion: def.version,
+      mode: def.mode,
+      questionIndex: 0,
+      followUpsUsed: 0,
+      harnessEnabled: harness,
+      ...(def.mode === "mock-call" && harness
+        ? { raisedBankIds: [], handledBankIds: [], emptyTurns: 0 }
+        : {}),
+    },
   };
 }
 
@@ -99,6 +125,8 @@ export async function interviewTurnStep(
   input: TurnInput,
   clientMs: number,
   interviewer: Interviewer,
+  harness = true,
+  practice = false,
 ): Promise<{ state: SessionState; displayText: string; ended: boolean }> {
   const progress = state.interview;
   if (!progress) throw new Error("interviewTurnStep on a session with no interview progress");
@@ -137,17 +165,52 @@ export async function interviewTurnStep(
     };
   };
 
-  if (!("text" in input) || input.text.trim() === "") {
+  if (!("text" in input)) return unreadStep(state, progress, turnBase, input.sttError);
+  if (def.mode === "mock-call" && input.text.trim() === "") {
+    return unheardStep(state, progress, turnBase, {
+      practice,
+      silence: def.harness?.silence,
+      fallbackCause: "empty",
+    });
+  }
+  if (input.text.trim() === "") {
     // Nothing understood. Ask the next scripted question rather than burning a follow-up
     // on silence; the transcript keeps the fallback cause for the reviewer.
-    const cause = "text" in input ? "empty" : input.sttError;
     const nextQuestion = def.questions[progress.questionIndex + 1];
     const result = nextQuestion ? advance(nextQuestion.text) : close(def.closing);
     const last = result.state.turns[result.state.turns.length - 1];
-    if (last) last.fallbackCause = cause;
+    if (last) last.fallbackCause = "empty";
     return result;
   }
   turnBase.candidateText = input.text;
+
+  if (def.mode === "mock-call" && harness) {
+    const spoken = state.turns.flatMap((turn) => turn.prospect.text || []).slice(-3);
+    const slot = progress.agreed ? spokenSlot(input.text) : {};
+    const confirms = Boolean(slot.day && slot.time);
+    if (!confirms && spoken.some((line) => isEchoOf(input.text, line))) {
+      return unheardStep(state, progress, turnBase, { practice, echo: true });
+    }
+    const before = { ...state, turns: repliesOnly(def, state.turns) };
+    const phrase: Phrase | null =
+      interviewer instanceof FakeInterviewer
+        ? null
+        : (grounding) =>
+            withDeadline(
+              interviewer.next({
+                def,
+                questionIndex: progress.questionIndex,
+                followUpsUsed: progress.followUpsUsed,
+                recentTurns: before.turns.filter((t) => !t.silent).slice(-RECENT_TURN_LIMIT),
+                candidateText: input.text,
+                grounding,
+              }),
+              PHRASE_DEADLINE_MS,
+            );
+    const step = await mockTurn(def, before, progress, turnBase, input.text, phrase, practice);
+    const turns = [...state.turns, ...step.state.turns.slice(state.turns.length)];
+    return { ...step, state: { ...step.state, turns } };
+  }
 
   let reply: InterviewerReply;
   try {
@@ -180,23 +243,23 @@ export async function interviewTurnStep(
       ended: false,
     };
   }
-  // Mock-call gate (Harold feedback): a prospect must not agree or close before every
-  // scripted beat/objection has been raised. A model that agrees early or closes early
-  // is overruled with the next beat, so the candidate must answer it before any booking.
-  if (def.mode === "mock-call" && progress.questionIndex + 1 < def.questions.length) {
-    const agreeing =
-      reply.action === "close" ||
-      /\b(i can do that|that works|works for me|sounds good|let'?s do it|booked|accepted)\b/i.test(
-        reply.text,
-      );
-    if (agreeing) {
-      const nextBeat = def.questions[progress.questionIndex + 1];
-      if (nextBeat) return advance(nextBeat.text);
-    }
-  }
   if (reply.action === "close") return close(def.closing);
   // next_question, or a follow_up the budget overrules.
   const nextQuestion = def.questions[progress.questionIndex + 1];
   if (!nextQuestion) return close(def.closing);
   return advance(reply.action === "next_question" ? reply.text : nextQuestion.text);
+}
+
+export const PHRASE_DEADLINE_MS = 4000;
+
+async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("model timeout")), ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
 }

@@ -3,6 +3,7 @@
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const NAME_MAX = 80;
 export const LOST_MESSAGE = "Connection lost. Check your connection and press Done again";
+export const BUSY_MESSAGE = "Too many turns at once. Wait a moment, then press Done again.";
 export const NOT_SAVED_MESSAGE = "That turn could not be saved. Press Done to try again.";
 
 // Chrome and Safari record MP4 and its duration is readable; Chrome's WebM has none.
@@ -113,6 +114,7 @@ export function onTurnError(status, body, resent = false) {
   const retryable = body?.error === "gap" || body?.error === "conflict";
   if (status === 409 && retryable && !resent) return { action: "resend" };
   // The server answered, so the connection is fine: say the turn was not saved.
+  if (status === 429) return { action: "lost", message: BUSY_MESSAGE };
   if (status >= 400 && status < 500) return { action: "lost", message: NOT_SAVED_MESSAGE };
   return { action: "lost", message: LOST_MESSAGE };
 }
@@ -127,8 +129,9 @@ export const MIC_CHECK_PATIENCE_MS = 6000;
  * Anything that is not a device id (a click event, say) means the default.
  */
 export function micConstraints(deviceId) {
-  if (typeof deviceId !== "string" || deviceId === "") return { audio: true };
-  return { audio: { deviceId: { exact: deviceId } } };
+  const audio = { echoCancellation: true, noiseSuppression: false, autoGainControl: true };
+  if (typeof deviceId !== "string" || deviceId === "") return { audio };
+  return { audio: { ...audio, deviceId: { exact: deviceId } } };
 }
 
 /** Peak level of time-domain samples (-1..1) in dBFS; -Infinity for digital silence. */
@@ -326,13 +329,46 @@ export const PRESENCE_WORDS = {
  */
 export const MAX_SPEECH_CHUNK_CHARS = 200;
 
-export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
+const ALWAYS_JOINED = /(?:^|\s)(?:mr|mrs|ms|dr|st|jr|sr)\.$/i;
+const MAYBE_JOINED = /(?:^|\s|\d)(?:[ap]\.m|e\.g|i\.e|u\.s|etc|vs|no)\.$/i;
+
+export function splitSentences(text) {
+  const clean = String(text ?? "")
+    .trim()
+    .replace(/\s+/g, " ");
+  const sentences = [];
+  let start = 0;
+  for (const match of clean.matchAll(/[.!?…]+["')\]]*(?=\s|$)/g)) {
+    const end = match.index + match[0].length;
+    const sentence = clean.slice(start, end).trim();
+    const rest = clean.slice(end).trim();
+    if (rest !== "" && ALWAYS_JOINED.test(sentence)) continue;
+    if (/^[a-z]/.test(rest) && MAYBE_JOINED.test(sentence)) continue;
+    if (sentence !== "") sentences.push(sentence);
+    start = end;
+  }
+  const tail = clean.slice(start).trim();
+  if (tail !== "") sentences.push(tail);
+  return sentences;
+}
+
+const LEAD_MIN_CHARS = 25;
+
+export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS, lead = false) {
+  if (lead) {
+    const sentences = splitSentences(text);
+    let first = sentences.shift() ?? "";
+    while (first.length < LEAD_MIN_CHARS && sentences.length > 0) {
+      first = `${first} ${sentences.shift()}`;
+    }
+    return [first, sentences.join(" ")].flatMap((part) => splitSpeechText(part, maxChars));
+  }
   const clean = String(text ?? "")
     .trim()
     .replace(/\s+/g, " ");
   if (clean === "") return [];
   if (clean.length <= maxChars) return [clean];
-  const sentences = clean.match(/[^.!?…]+[.!?…]+["')\]]*\s*|[^.!?…]+$/g) ?? [clean];
+  const sentences = splitSentences(clean);
   const pieces = [];
   for (const sentence of sentences) {
     const trimmed = sentence.trim();
@@ -372,4 +408,325 @@ export function splitSpeechText(text, maxChars = MAX_SPEECH_CHUNK_CHARS) {
     }
   }
   return chunks;
+}
+
+/** Voice harness: energy VAD endpointer. Pure state machine fed peak dB samples.
+ *  Speech start while prospect speaks is barge-in. Silence after speech is endpoint.
+ *  Push-to-talk remains the fallback when harness is off or VAD never fires. */
+export const QUIET_THRESHOLD_DB = -50;
+export const LOUD_THRESHOLD_DB = -30;
+export const PREROLL_MS = 500;
+
+export function createNoiseFloor(startDb = -52) {
+  const mins = Array(6).fill(startDb);
+  let current = startDb;
+  let bucketEnd = null;
+  return {
+    feed(db, nowMs) {
+      bucketEnd ??= nowMs + 500;
+      if (nowMs >= bucketEnd) {
+        mins.shift();
+        mins.push(current);
+        current = Number.isFinite(db) ? db : -100;
+        bucketEnd = nowMs + 500;
+      } else current = Math.min(current, Number.isFinite(db) ? db : -100);
+    },
+    get db() {
+      return Math.min(...mins, Math.max(current, startDb));
+    },
+  };
+}
+
+export const CUT_IN_AFTER_MS = 40_000;
+export const SILENCE_AFTER_MS = 9000;
+const GONE_QUIET_MS = 800;
+
+export function createEndpointer({
+  marginDb = 10,
+  silenceMs = 1200,
+  minSpeechMs = 400,
+  noise = createNoiseFloor(),
+} = {}) {
+  let inSpeech = false;
+  let bargeMs = 0;
+  let speechMs = 0;
+  let silenceMsRun = 0;
+  let lastAt = null;
+  let lastVoicedAt = null;
+  let speakingSince = null;
+  let quietMs = null;
+  const pauseFor = (spokenMs) => {
+    if (spokenMs > 4000) return silenceMs + 400;
+    return spokenMs < 1500 ? Math.min(silenceMs, 1000) : silenceMs;
+  };
+  return {
+    get lastVoicedAt() {
+      return lastVoicedAt;
+    },
+    get thresholdDb() {
+      return Math.min(LOUD_THRESHOLD_DB, Math.max(QUIET_THRESHOLD_DB, noise.db + marginDb));
+    },
+    talkingMs(nowMs) {
+      return inSpeech && lastVoicedAt === nowMs ? nowMs - speakingSince : 0;
+    },
+    waitForQuiet() {
+      quietMs = 0;
+    },
+    stopWaiting() {
+      if (quietMs === null) return;
+      quietMs = null;
+      this.reset();
+    },
+    reset() {
+      inSpeech = false;
+      bargeMs = 0;
+      speechMs = 0;
+      silenceMsRun = 0;
+    },
+    feed(db, nowMs, prospectSpeaking = false) {
+      const dt = lastAt === null ? 100 : Math.max(0, nowMs - lastAt);
+      lastAt = nowMs;
+      noise.feed(db, nowMs);
+      const threshold = this.thresholdDb;
+      if (quietMs !== null) {
+        quietMs = db < threshold + (prospectSpeaking ? 10 : 0) ? quietMs + dt : 0;
+        if (quietMs >= GONE_QUIET_MS) this.stopWaiting();
+        return null;
+      }
+      if (prospectSpeaking && !inSpeech) {
+        if (db < threshold + 10) {
+          bargeMs = 0;
+          return null;
+        }
+        bargeMs += dt;
+        if (bargeMs < 450) return null;
+        inSpeech = true;
+        speakingSince = nowMs;
+        lastVoicedAt = nowMs;
+        speechMs = bargeMs;
+        silenceMsRun = 0;
+        bargeMs = 0;
+        return "barge_in";
+      }
+      if (db >= threshold) {
+        lastVoicedAt = nowMs;
+        speechMs += dt;
+        silenceMsRun = 0;
+        if (inSpeech || speechMs < 200) return null;
+        inSpeech = true;
+        speakingSince = nowMs;
+        return "speech_start";
+      }
+      if (!inSpeech) {
+        speechMs = 0;
+        return null;
+      }
+      silenceMsRun += dt;
+      if (silenceMsRun < pauseFor(speechMs)) return null;
+      const spokenMs = speechMs;
+      this.reset();
+      return spokenMs >= minSpeechMs ? "speech_end" : "too_short";
+    },
+  };
+}
+
+export function lineWaitCapMs(text) {
+  return 15_000 + 100 * String(text ?? "").length;
+}
+
+export function fetchWithin(ms, fetchFn = (url, init) => fetch(url, init)) {
+  return async (url, init) => {
+    const abort = new AbortController();
+    const timer = setTimeout(() => abort.abort(), ms);
+    try {
+      return await fetchFn(url, { ...init, signal: abort.signal });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+}
+
+export function turnAfterSpeech(event, prospectLine) {
+  if (event === "speech_end") return "send";
+  if (event !== "too_short") return null;
+  const line = prospectLine ?? "";
+  if (
+    /didn'?t catch|cut out|line dropped|missed that|breaking up|check your microphone/i.test(line)
+  ) {
+    return "discard";
+  }
+  return /\?["')\]]*\s*$/.test(line) ? "send" : "discard";
+}
+
+export function tailWaitMs(lastVoicedAt, nowMs) {
+  if (lastVoicedAt === null) return 0;
+  return Math.max(0, Math.min(PREROLL_MS, PREROLL_MS - (nowMs - lastVoicedAt)) + 50);
+}
+
+export function voiceErrorCode(status, detail) {
+  const vendor = /\b(Groq|Deepgram) answered (\d+)/.exec(String(detail ?? ""));
+  if (vendor) return `${vendor[1].toLowerCase()}_${vendor[2]}`;
+  return `tts_${status || "network"}`;
+}
+
+export function sessionErrorText(status, error) {
+  if (error === "final_already_completed") {
+    return "A final under this name is already saved. Ask the hiring team if you need another try.";
+  }
+  if (status === 403) return "The access code in this link was not accepted.";
+  if (status === 422) return "Your name must be 1 to 80 characters.";
+  if (error === "practice_paused") return "Practice is paused for today. Try again later.";
+  if (status === 429)
+    return "Too many tries from this connection. Wait ten minutes, then try again.";
+  return "Could not start the call. Try again.";
+}
+
+export function silentTurns(samples, sampleRate, entries, offsetMs = 0) {
+  const silent = [];
+  for (const entry of entries) {
+    if (entry.endMs - entry.startMs < 300) continue;
+    const from = Math.max(0, Math.floor(((entry.startMs - offsetMs - 400) / 1000) * sampleRate));
+    const to = Math.ceil(((entry.endMs - offsetMs + 400) / 1000) * sampleRate);
+    if (peakDb(samples.subarray(from, to)) < QUIET_THRESHOLD_DB) silent.push(entry.turnIndex);
+  }
+  return silent;
+}
+
+const MIX_MARGIN_DB = 12;
+
+export function missingFromMix(mix, prospect, sampleRate, entries, offsetMs = 0) {
+  const level = (samples, entry) => {
+    const from = Math.max(0, Math.floor(((entry.startMs - offsetMs) / 1000) * sampleRate));
+    const to = Math.ceil(((entry.endMs - offsetMs) / 1000) * sampleRate);
+    return peakDb(samples.subarray(from, to));
+  };
+  return entries
+    .filter((entry) => entry.endMs - entry.startMs >= 300)
+    .filter((entry) => level(prospect, entry) >= QUIET_THRESHOLD_DB)
+    .filter((entry) => level(mix, entry) < level(prospect, entry) - MIX_MARGIN_DB)
+    .map((entry) => entry.turnIndex);
+}
+
+const CHUNK_BYTES = 256 * 1024;
+
+async function sha256Hex(bytes) {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function uploadTrack(fetchFn, blob, uploadId, code, sleep = defaultSleep) {
+  const url = `/api/uploads/${uploadId}`;
+  const total = Math.max(1, Math.ceil(blob.size / CHUNK_BYTES));
+  let missing = Array.from({ length: total }, (_, index) => index);
+  const known = await fetchFn(url, { headers: { "x-access-code": code } }).catch(() => null);
+  if (known?.ok) missing = (await known.json()).missing;
+  for (const index of missing) {
+    const slice = blob.slice(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES);
+    const bytes = await slice.arrayBuffer();
+    const headers = {
+      "x-access-code": code,
+      "x-total-chunks": String(total),
+      "x-chunk-sha256": await sha256Hex(bytes),
+    };
+    for (let attempt = 1; ; attempt++) {
+      const response = await fetchFn(`${url}/chunks/${index}`, {
+        method: "POST",
+        headers,
+        body: bytes,
+      }).catch(() => null);
+      if (response?.ok) break;
+      const lasting = response && response.status < 500 && response.status !== 429;
+      if (lasting || attempt >= 4) throw new Error(`chunk_${response?.status ?? "network"}`);
+      await sleep(1000 * 2 ** (attempt - 1));
+    }
+  }
+  return total;
+}
+
+export function harnessCompletion({
+  finalLinePlayed,
+  candidateConfirmed,
+  manifest,
+  voiceOutcomes,
+}) {
+  const reasons = [];
+  if (!finalLinePlayed) reasons.push("final_line_not_played");
+  if (!candidateConfirmed) reasons.push("candidate_confirmation_missing");
+  if (!manifest.some((entry) => entry.speaker === "candidate" && entry.endMs > entry.startMs)) {
+    reasons.push("candidate_voice_missing");
+  }
+  if (!manifest.some((entry) => entry.speaker === "prospect" && entry.endMs > entry.startMs)) {
+    reasons.push("prospect_voice_missing");
+  }
+  const outcomes = voiceOutcomes ?? [];
+  const prospectTurns = manifest
+    .filter((entry) => entry.speaker === "prospect")
+    .map((entry) => entry.turnIndex);
+  if (
+    outcomes.length < prospectTurns.length ||
+    prospectTurns.some((turnIndex) => !outcomes.some((o) => o.turnIndex === turnIndex))
+  ) {
+    reasons.push("prospect_line_missing_outcome");
+  }
+  return { complete: reasons.length === 0, reasons };
+}
+
+/** A confirmation counts only when it was audible: real audio bytes, at
+ *  least 400 ms (the gate's candidate floor), and a peak above the heard
+ *  threshold when an analyser exists. A silent Done never confirms. */
+export function confirmationHeard({ peakDb, hasAnalyser, durationMs, blobSize }) {
+  if (!(blobSize > 0)) return false;
+  if (!(durationMs >= 400)) return false;
+  if (hasAnalyser && !(peakDb >= HEARD_DB)) return false;
+  return true;
+}
+
+/** Real recording timing. stop() freezes the duration; later stops keep it. */
+export function createRecordingTimer(nowFn = () => performance.now()) {
+  const startedAt = nowFn();
+  let durationMs = 0;
+  let stopped = false;
+  return {
+    startedAt,
+    get durationMs() {
+      return stopped ? durationMs : Math.round(nowFn() - startedAt);
+    },
+    stop() {
+      if (!stopped) {
+        stopped = true;
+        durationMs = Math.max(0, Math.round(nowFn() - startedAt));
+      }
+      return durationMs;
+    },
+  };
+}
+
+/** Play an Audio element, resolving "ended" or "interrupted". Pause alone
+ *  fires neither ended nor error, so barge-in must resolve this promise
+ *  through the interrupt callback or playback wedges forever. */
+export function playInterruptibly(audio, onInterrupt) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, value) => {
+      if (settled) return;
+      settled = true;
+      onInterrupt?.(null);
+      fn(value);
+    };
+    audio.addEventListener("ended", () => done(resolve, "ended"), { once: true });
+    audio.addEventListener("error", () => done(reject, new Error("playback_error")), {
+      once: true,
+    });
+    onInterrupt?.(() => done(resolve, "interrupted"));
+    const playing = audio.play();
+    if (playing?.catch) playing.catch(() => done(reject, new Error("autoplay")));
+  });
+}
+
+export function latencySummary(values) {
+  const sorted = [...values].filter(Number.isFinite).sort((a, b) => a - b);
+  if (sorted.length === 0) return { p50: null, p95: null, count: 0 };
+  const pick = (p) =>
+    sorted[Math.min(sorted.length - 1, Math.round((p / 100) * (sorted.length - 1)))];
+  return { p50: pick(50), p95: pick(95), count: sorted.length };
 }

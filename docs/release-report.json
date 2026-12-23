@@ -1,0 +1,58 @@
+{
+  "build": "feat/voice-harness, not yet tested live",
+  "jointVerdict": "HOLD BOTH",
+  "policyVersion": "harness-gate-v2",
+  "providers": {
+    "brain": "anthropic-claude",
+    "stt": "groq-whisper",
+    "tts": "deepgram-aura (preview), groq-orpheus (fallback)"
+  },
+  "scenarios": {
+    "gary": {
+      "liveFinals": 0,
+      "measuredTurns": 0,
+      "promptVersion": "prospect-script-v3",
+      "revision": "synthetic-fixture-unapproved",
+      "rubricVersion": "unapproved",
+      "signoffs": {
+        "audio": false,
+        "conversation": false,
+        "rubric": false
+      },
+      "verdict": "HOLD",
+      "approvedBy": "",
+      "approvedAt": "",
+      "commit": "",
+      "calibration": "",
+      "sessionIds": []
+    },
+    "johan": {
+      "liveFinals": 0,
+      "measuredTurns": 0,
+      "promptVersion": "prospect-script-v3",
+      "revision": "synthetic-fixture-unapproved",
+      "rubricVersion": "unapproved",
+      "signoffs": {
+        "audio": false,
+        "conversation": false,
+        "rubric": false
+      },
+      "verdict": "HOLD",
+      "approvedBy": "",
+      "approvedAt": "",
+      "commit": "",
+      "calibration": "",
+      "sessionIds": []
+    }
+  },
+  "voices": {
+    "gary": {
+      "preview": "aura-2-orpheus-en or aura-2-thalia-en, the candidate picks",
+      "fallback": "autumn"
+    },
+    "johan": {
+      "preview": "aura-2-orpheus-en or aura-2-thalia-en, the candidate picks",
+      "fallback": "troy"
+    }
+  }
+}

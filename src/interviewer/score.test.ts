@@ -4,7 +4,8 @@ import type { GeneratorClient } from "../prospect/claude.ts";
 import type { CallTurn } from "../types/index.ts";
 import { ClaudeScorer } from "./claude.ts";
 import { parseDefinition } from "./definition.ts";
-import { coverage, parseScoreCard, UnavailableScorer } from "./score.ts";
+import { interviewerUserMessage } from "./prompt.ts";
+import { coverage, parseScoreCard, scorerSystemPrompt, UnavailableScorer } from "./score.ts";
 
 const def = parseDefinition(
   "demo-va",
@@ -62,7 +63,8 @@ describe("scorecard", () => {
     const card = await scorer.score(def, turns([STRONG]));
     expect(card.status).toBe("scored");
     expect(card.overallScore).toBe(8);
-    expect(card.recommendation).toBe("advance");
+    // Coverage gate: one answer cannot advance, however strong.
+    expect(card.recommendation).toBe("hold");
     expect(card.competencies[0]?.evidence).toEqual([STRONG]);
   });
 
@@ -116,7 +118,7 @@ describe("scorecard", () => {
  */
 describe("synthetic candidate separation", () => {
   const personas = [
-    { name: "strong", answer: STRONG, level: "excellent", band: "advance" },
+    { name: "strong", answer: STRONG, level: "excellent", band: "hold" },
     {
       name: "mid",
       answer: "I have done inbox and calendar work for one client for a year.",
@@ -140,5 +142,35 @@ describe("synthetic candidate separation", () => {
     }
     expect(overalls[0]).toBeGreaterThan(overalls[1] ?? 0);
     expect(overalls[1]).toBeGreaterThan(overalls[2] ?? 0);
+  });
+});
+
+describe("audit addendum", () => {
+  it("coverage excludes echo and repair turns", () => {
+    const t = turns([def.opening, "Sorry, I didn't catch that."]);
+    // second candidate line is prospect repair echo, first is opening echo
+    expect(coverage(def, t)).toBe(0);
+  });
+  it("scorer prompt names objection handling, explicit time, confirmation", () => {
+    const mock = { ...def, mode: "mock-call" as const };
+    const prompt = scorerSystemPrompt(mock);
+    expect(prompt).toContain("objection handling");
+    expect(prompt).toContain("explicit time");
+    expect(prompt).toContain("candidate confirmation");
+    expect(prompt).not.toContain("QUESTIONS ASKED");
+  });
+  it("mock-call user prompt has no script order cues, Prospect label", () => {
+    const mock = { ...def, mode: "mock-call" as const };
+    const msg = interviewerUserMessage({
+      def: mock,
+      questionIndex: 1,
+      followUpsUsed: 0,
+      recentTurns: turns([STRONG]),
+      candidateText: STRONG,
+    });
+    expect(msg).not.toContain("Current question");
+    expect(msg).not.toContain("Next scripted");
+    expect(msg).toContain("Prospect:");
+    expect(msg).not.toContain("Interviewer:");
   });
 });

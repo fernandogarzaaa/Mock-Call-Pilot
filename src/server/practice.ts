@@ -1,3 +1,4 @@
+import { OFFER_LIMIT } from "../harness/conversation.ts";
 import type { CallTurn, FallbackCause, ScriptConfig, SessionState } from "../types/index.ts";
 
 /**
@@ -72,6 +73,11 @@ function parseTurn(value: unknown, index: number, knownIds: Set<string>): CallTu
     if (!CAUSES.includes(fallbackCause as FallbackCause)) return null;
     turn.fallbackCause = fallbackCause as FallbackCause;
   }
+  for (const flag of ["cutIn", "silent"] as const) {
+    if (value[flag] === undefined) continue;
+    if (value[flag] !== true) return null;
+    turn[flag] = true;
+  }
   return turn;
 }
 
@@ -118,11 +124,64 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
     if (mode !== undefined && mode !== "interviewer" && mode !== "mock-call") return null;
     if (!Number.isInteger(questionIndex) || (questionIndex as number) < 0) return null;
     if (!Number.isInteger(followUpsUsed) || (followUpsUsed as number) < 0) return null;
+    const ids = (value: unknown): value is string[] =>
+      Array.isArray(value) &&
+      value.length <= 100 &&
+      value.every((id) => typeof id === "string" && id.length <= 120);
+    const short = (value: unknown): value is string =>
+      typeof value === "string" && value.length <= 120;
+    const count = (value: unknown): value is number =>
+      Number.isInteger(value) && (value as number) >= 0;
+    const flag = (value: unknown): value is boolean => typeof value === "boolean";
+    const keep = <T>(field: string, valid: (value: unknown) => value is T): Record<string, T> => {
+      const value = interview[field];
+      return valid(value) ? { [field]: value } : {};
+    };
+    const slot = isRecord(interview.slot) ? interview.slot : null;
     state.interview = {
       definitionId,
       mode: mode as "interviewer" | "mock-call" | undefined,
       questionIndex: questionIndex as number,
       followUpsUsed: followUpsUsed as number,
+      ...keep("definitionVersion", count),
+      ...keep("raisedBankIds", ids),
+      ...keep("handledBankIds", ids),
+      ...keep("openBankIds", ids),
+      ...keep("reaskedBankIds", ids),
+      ...keep("onceIds", ids),
+      ...keep("currentBankId", short),
+      ...keep("emptyTurns", count),
+      ...keep("weakTurns", count),
+      ...keep("driftTurns", count),
+      ...keep("chatTurns", count),
+      ...keep(
+        "offered",
+        (value): value is string => typeof value === "string" && value.length <= OFFER_LIMIT,
+      ),
+      ...keep("figureTurns", count),
+      ...keep("materialTurns", count),
+      ...keep("pushyTurns", count),
+      ...keep("confirmedTurnIndex", count),
+      ...keep("confirmPending", flag),
+      ...keep("awaitingSlot", flag),
+      ...keep("introduced", flag),
+      ...keep("pitched", flag),
+      ...keep("asked", flag),
+      ...keep("agreed", flag),
+      ...keep("calledOff", flag),
+      ...keep("explained", flag),
+      ...keep("purposeAsked", flag),
+      ...keep("inviteSent", flag),
+      ...keep("sendOver", flag),
+      ...keep("harnessEnabled", flag),
+      ...(slot
+        ? {
+            slot: {
+              ...(short(slot.day) ? { day: slot.day } : {}),
+              ...(short(slot.time) ? { time: slot.time } : {}),
+            },
+          }
+        : {}),
     };
   }
   if (endReason !== undefined) {
