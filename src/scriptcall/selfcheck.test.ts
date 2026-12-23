@@ -46,6 +46,13 @@ describe("the AI testing its own setup", () => {
     expect(jobs.filter((job) => job.name === "prospect")).toHaveLength(1);
   });
 
+  it("counts hanging up without a word as hanging up", async () => {
+    const { ai } = scripted({ candidate: () => ({ say: " ", hang_up: "yes" }) });
+    const call = await practiceCall(ai, definitionFromScript(KILN, kilnAnswer()), "struggling");
+    expect(call.outcome).toBe("ended_without");
+    expect(call.lines).toHaveLength(1);
+  });
+
   it("still calls it booked when the day and time were settled before the goodbye", async () => {
     let said = 0;
     const { ai } = scripted({

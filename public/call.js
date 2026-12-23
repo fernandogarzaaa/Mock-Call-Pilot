@@ -132,9 +132,9 @@ const state = {
   harnessInterrupted: false,
   lineLost: false,
   lineGap: false,
-  failingSince: null,
+  failedAts: [],
   checkedAt: 0,
-  awakeSince: 0,
+  countFrom: 0,
   outage: false,
   redo: false,
   checking: false,
@@ -1151,7 +1151,7 @@ function resetCall() {
   state.harnessInterrupted = false;
   state.lineLost = false;
   state.lineGap = false;
-  state.failingSince = null;
+  state.failedAts = [];
   state.outage = false;
   state.retryAt = null;
   state.retries = 0;
@@ -1944,16 +1944,23 @@ function pickUpAgain(sentAt) {
 // Only failed check-ins sent while the page was awake count as a lost line. A phone that slept or a
 // tab the browser held back sends none, and a slow server still answers.
 function noteLine(sentAt, reached) {
-  if (sentAt < state.awakeSince || state.screen !== "call") return;
-  state.failingSince = reached ? null : (state.failingSince ?? sentAt);
-  if (!reached && sentAt - state.failingSince >= LINE_GAP_MS) state.lineGap = true;
+  if (sentAt < state.countFrom || state.screen !== "call") return;
+  if (reached) {
+    state.countFrom = sentAt;
+    state.failedAts = state.failedAts.filter((at) => at > sentAt);
+    return;
+  }
+  state.failedAts.push(sentAt);
+  if (Math.max(...state.failedAts) - Math.min(...state.failedAts) >= LINE_GAP_MS) {
+    state.lineGap = true;
+  }
 }
 
 function checkIn() {
   const sentAt = performance.now();
   if (sentAt - state.checkedAt > CHECK_IN_MS * 2) {
-    state.awakeSince = sentAt;
-    state.failingSince = null;
+    state.countFrom = sentAt;
+    state.failedAts = [];
   }
   state.checkedAt = sentAt;
   fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" })
@@ -1967,7 +1974,7 @@ function checkIn() {
 function startCheckIns() {
   clearInterval(state.pinger);
   state.checkedAt = performance.now();
-  state.awakeSince = state.checkedAt;
+  state.countFrom = state.checkedAt;
   state.pinger = setInterval(checkIn, CHECK_IN_MS);
 }
 

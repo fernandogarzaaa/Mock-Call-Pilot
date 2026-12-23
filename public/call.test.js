@@ -309,6 +309,13 @@ async function openCall({
       room.dropsUpload = false;
       room.offline = true;
     }
+    if (url.endsWith("/here") && room.answersLate) {
+      const late = room.answersLate;
+      room.answersLate = 0;
+      const response = await app.request(url, init);
+      await new Promise((done) => setTimeout(done, late));
+      return response;
+    }
     if (url.endsWith("/here")) {
       if (room.sleeping) await room.sleeping;
       if (room.slowCheckIns) await new Promise((done) => setTimeout(done, room.slowCheckIns));
@@ -1185,6 +1192,19 @@ describe("a final call in the browser client", () => {
     expect(state.lineQuietMs).toBeGreaterThanOrEqual(5000);
     expect(call.root.textContent).toContain("The hiring team will listen");
     expect(call.root.textContent).not.toContain("Take the call again");
+  }, 60_000);
+
+  it("is not misled by an older check-in whose answer comes in during the drop", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.answersLate = 5000;
+    await call.until(() => call.room.answersLate === 0, "a check-in to go out");
+    call.room.offline = true;
+    await call.wait(8500);
+    call.room.offline = false;
+    await call.wait(500);
+    expect(await hangUp(call)).toMatchObject({ line: "unconfirmed" });
   }, 60_000);
 
   it("does the same when they hang up before the line is back", async () => {

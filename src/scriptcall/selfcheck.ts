@@ -82,9 +82,9 @@ export async function practiceCall(
       }),
     );
     const said = words(answer.say);
+    hungUp = answer.hang_up === "yes";
     if (said === "") break;
     lines.push({ who: "caller", text: said });
-    hungUp = answer.hang_up === "yes";
     if (hungUp) break;
     const step = await scriptTurn(ai, def, script, state, { text: said }, turn * 10_000);
     state = step.state;
