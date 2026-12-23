@@ -295,21 +295,29 @@ export const asksAddress = (sentence: string): boolean =>
   (ASKS_ADDRESS.test(sentence) || ASKS_ADDRESS_PLAINLY.test(sentence)) &&
   !/\b(?:check|open|look (?:in|at)|see|in your e-?mail|spam)\b/i.test(sentence);
 
-const SPOKEN_ADDRESS =
-  /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )(?:com|org|net|gov|us|co)\b/i;
+const SPOKEN_ADDRESS = /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )[a-z]{2,}\b/i;
 export const addressIn = (text: string): string | null => {
   const plain = text.replace(/,? with (?:an?|no) \w+,?/gi, "");
   const said = SPOKEN_ADDRESS.exec(
     plain.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1"),
   )?.[0];
   if (!said) return null;
-  const plainly = said
+  return addressKey(said);
+};
+export const addressKey = (address: string): string =>
+  address
     .toLowerCase()
     .replace(/ at /g, "@")
     .replace(/ dot /g, ".")
+    .replace(/ (?:dash|hyphen|underscore)(?= )/g, "")
     .replace(/[^a-z0-9@.]/g, "");
-  return plainly;
-};
+export function readsAddress(sentence: string, own: string): boolean {
+  if (/@|\bdot (?:com|org|net|gov)\b/i.test(sentence)) return true;
+  const [mailbox = "", domain = ""] = own.split("@");
+  const heard = addressIn(sentence);
+  const [name = "", site = ""] = heard?.split("@") ?? [];
+  return name.endsWith(mailbox) || (site !== "" && site.split(".")[0] === domain.split(".")[0]);
+}
 
 const ASKS_ZONE = /\b(?:eastern|central|mountain|pacific|time ?zone|your time|my time)\b/i;
 export const asksZone = (sentence: string): boolean =>

@@ -2,6 +2,7 @@ import { figuresIn } from "../harness/invented.ts";
 import { matcher, says } from "../harness/match.ts";
 import { lintDefinition } from "../harness/router.ts";
 import { ConfigError } from "../types/index.ts";
+import { briefGivesTime, briefGivesZone, namesOtherTime } from "./briefTimes.ts";
 import { type InterviewDefinition, parseDefinition } from "./definition.ts";
 import type { IngestInput } from "./generate.ts";
 
@@ -14,6 +15,7 @@ export interface MockCallDraft {
 
 const MAX_WORDS = 35;
 const MAX_KEYWORD = 60;
+const ASK_TIME = "When were you thinking?";
 
 export function mockCallSystemPrompt(): string {
   return [
@@ -109,10 +111,20 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     if (!kept) leftOut.push(line);
     return kept;
   };
+  const timed = (line: string): boolean => {
+    const kept = !namesOtherTime(line, input.material);
+    if (!kept) leftOut.push(line);
+    return kept;
+  };
   const pickup = fields(raw.pickup);
   const figures = fields(raw.figures);
   const close = fields(raw.close);
   const invite = fields(close.invite);
+  const zone = text(close.zone);
+  const zoneGiven = zone === "" || briefGivesZone(zone, input.material);
+  if (!zoneGiven) leftOut.push(`${zone} time`);
+  const askTimes = texts(close.askTimes);
+  const askable = askTimes.filter(timed);
   const materials = texts(fields(raw.materials).lines);
   const doubts = texts(figures.lines);
   const approved = texts(figures.approved);
@@ -165,15 +177,20 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     noQuestions: text(raw.noQuestions),
     close: {
       agree: text(close.agree),
-      askTimes: texts(close.askTimes),
+      askTimes: askable.length > 0 || askTimes.length === 0 ? askable : [ASK_TIME],
       ...filled({
         times: list(close.times)
           .map(fields)
-          .map(({ day, time }) => ({ day: text(day), time: text(time) })),
-        zone: text(close.zone),
+          .map(({ day, time }) => ({ day: text(day), time: text(time) }))
+          .filter(({ day, time }) => {
+            const kept = briefGivesTime(day, time, input.material);
+            if (!kept) leftOut.push(`${day} at ${time}`);
+            return kept;
+          }),
+        zone: zoneGiven ? zone : "",
       }),
       pick: text(close.pick),
-      otherTime: texts(close.otherTime),
+      otherTime: texts(close.otherTime).filter(timed),
       invite: {
         confirm: text(invite.confirm),
         needsAsk: invite.needsAsk === true,
@@ -234,7 +251,9 @@ export function draftMockCall(input: IngestInput, answer: unknown): MockCallDraf
   const leftOut: string[] = [];
   const script = scriptFrom(fields(raw.harness), input, leftOut);
   const body = definitionFrom(raw, script, input);
-  const doubtful = spokenLines(script).filter((line) => unsupported(line, input.material));
+  const doubtful = spokenLines(script).filter(
+    (line) => unsupported(line, input.material) || namesOtherTime(line, input.material),
+  );
   const openQuestions = [
     ...texts(raw.openQuestions),
     ...leftOut.map(
@@ -242,7 +261,7 @@ export function draftMockCall(input: IngestInput, answer: unknown): MockCallDraf
     ),
     ...doubtful.map(
       (line) =>
-        `The prospect says "${line}" Is that right? The brief does not give that figure or address.`,
+        `The prospect says "${line}" Is that right? The brief does not give that figure, time or address.`,
     ),
   ];
   try {

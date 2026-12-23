@@ -4,6 +4,7 @@ import { says } from "./match.ts";
 import { withoutCompany } from "./scenario.ts";
 import {
   addressIn,
+  addressKey,
   asksAddress,
   asksReceipt,
   asksToAgree,
@@ -13,6 +14,7 @@ import {
   isQuestion,
   mentionsInvite,
   movesMeeting,
+  readsAddress,
   refusesMeeting,
   refusesSlot,
   type Slot,
@@ -64,18 +66,17 @@ const weekday = (slot: Slot): string => {
 const ACCEPTED = ["Yep, accepted.", "Yeah, I accepted it.", "Yes, I hit accept."];
 
 function checkAddress(turn: Turn): { line: string; right: boolean } | null {
-  const read = turn.heard.sentences.filter(
-    (sentence) =>
-      /@|\bdot (?:com|org|net|gov)\b/i.test(sentence) &&
-      !/\b(?:from|my|our|website)\b/i.test(sentence),
-  );
-  if (read.length === 0) return null;
-  const said = read.map(addressIn).find((address) => address !== null);
   const own = turn.scenario.facts
     .map((fact) => ({ fact, address: /[\w.-]+@[\w-]+(?:\.[\w-]+)+/.exec(fact.line)?.[0] }))
     .find((entry) => entry.address);
   if (!own?.address) return null;
-  if (said?.endsWith(own.address.toLowerCase())) {
+  const key = addressKey(own.address);
+  const read = turn.heard.sentences.filter(
+    (sentence) => readsAddress(sentence, key) && !/\b(?:from|my|our|website)\b/i.test(sentence),
+  );
+  if (read.length === 0) return null;
+  const said = read.map(addressIn).find((address) => address !== null);
+  if (said?.endsWith(key)) {
     return { line: say(turn.spoken, YES), right: true };
   }
   return { line: `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`, right: false };
