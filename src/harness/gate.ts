@@ -99,6 +99,9 @@ export interface CompletionCheck {
 
 /** Scoring runs only when the final line played, candidate confirmation was
  *  captured, and both voices are present in the manifest. */
+/** A line cut off sooner than this was not heard. */
+const HEARD_MS = 1000;
+
 export function completionGate(input: {
   finalLinePlayed: boolean;
   candidateConfirmed: boolean;
@@ -159,6 +162,11 @@ export function completionGate(input: {
   )
     reasons.push("prospect_line_missing_outcome");
   const played = outcomes.filter((outcome) => outcome.status === "played");
+  const cutOff = outcomes.filter(
+    ({ turnIndex, status, playMs }) =>
+      prospectTurns.includes(turnIndex) && status === "interrupted" && (playMs ?? 0) < HEARD_MS,
+  );
+  if (cutOff.length * 2 > prospectTurns.length) reasons.push("prospect_cut_off");
   if (played.length > prospect.length) reasons.push("prospect_line_missing_recording");
   if (played.some((outcome) => input.silentTurns?.includes(outcome.turnIndex))) {
     reasons.push("prospect_line_silent_in_recording");
