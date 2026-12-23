@@ -287,6 +287,41 @@ describe("importing a finished definition", () => {
     expect(call.status).toBe(200);
   });
 
+  it("replaces the candidate code when one is typed, and lets a call under way finish", async () => {
+    const { app } = await harness();
+    const definition = JSON.stringify(await script());
+    await send(app, { id: CAFE, candidateCode: "old-code", definition });
+    const activate = new FormData();
+    activate.append("adminCode", ADMIN);
+    await app.request(`/admin/definitions/${CAFE}/activate`, { method: "POST", body: activate });
+    const start = (code: string) =>
+      app.request("/api/sessions", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ code, name: "Ada", definitionId: CAFE }),
+      });
+    const call = (await (await start("old-code")).json()) as { id: string; openingText: string };
+
+    const saved = await send(app, { id: CAFE, candidateCode: "new-code", definition });
+    expect(saved.status).toBe(303);
+    const page = await app.request(saved.headers.get("location") ?? "", await signIn(app));
+    expect(await page.text()).toContain("The old code no longer opens this call");
+
+    expect((await start("old-code")).status).toBe(403);
+    expect((await app.request(`/call?code=old-code&definition=${CAFE}`)).status).toBe(403);
+    expect((await app.request(`/call?code=new-code&definition=${CAFE}`)).status).toBe(200);
+
+    const speech = (code: string) => {
+      const form = new FormData();
+      form.append("session", call.id);
+      form.append("code", code);
+      form.append("text", call.openingText);
+      return app.request("/api/speech", { method: "POST", body: form });
+    };
+    expect((await speech("old-code")).status).toBe(200);
+    expect((await speech("wrong-code")).status).toBe(403);
+  });
+
   it("refuses broken JSON, a script that fails the lint, a repo id and a caller without the code", async () => {
     const { app, storage } = await harness();
     const body = await script();

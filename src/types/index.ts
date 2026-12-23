@@ -193,6 +193,7 @@ export interface SessionState {
   name: string;
   stage: Stage;
   interview?: InterviewProgress;
+  accessCodeHash?: string;
   usedObjections: string[];
   turns: CallTurn[];
   startedAt: string;

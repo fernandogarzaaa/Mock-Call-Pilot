@@ -130,11 +130,15 @@ export class DefinitionStore {
     return this.#change(id, (record) => ({ ...record, status }));
   }
 
-  async replace(definition: InterviewDefinition): Promise<StoredDefinition | null> {
+  async replace(
+    definition: InterviewDefinition,
+    accessCode?: string,
+  ): Promise<StoredDefinition | null> {
+    const newCode = accessCode ? { accessCodeHash: hashAccessCode(accessCode) } : {};
     return this.#change(definition.id, async (record) => {
       const at = this.#now().toISOString().replace(/[:.]/g, "-");
       await this.#storage.putJson(`definitions/${definition.id}/before-${at}.json`, record, "0");
-      return { ...record, definition };
+      return { ...record, definition, ...newCode };
     });
   }
 

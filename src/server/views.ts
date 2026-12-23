@@ -628,8 +628,9 @@ ${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was
 <form method="post" action="/admin/definitions/import">
 <label for="import-id">Definition id</label>
 <input id="import-id" name="id" required placeholder="client-name-role">
-<label for="import-code">Candidate access code, for a new definition only</label>
+<label for="import-code">Candidate access code</label>
 <input id="import-code" name="candidateCode" autocomplete="off">
+<p class="field-hint">Blank keeps the current code, or makes one for a new client. A code typed here replaces the old one.</p>
 <label for="import-json">Definition JSON</label>
 <textarea id="import-json" name="definition" rows="10" required></textarea>
 <button type="submit">Import definition</button>
@@ -667,13 +668,15 @@ ${sessionRows(sessions)}
 <pre>${definitionJson}</pre>
 ${
   summary.source === "storage"
-    ? html`<h2>Replace this definition</h2>
+    ? html`<h2>Change this definition or its code</h2>
 <form method="post" action="/admin/definitions/import">
 <input type="hidden" name="id" value="${summary.id}">
 <label for="import-json">New definition JSON</label>
-<textarea id="import-json" name="definition" rows="10" required></textarea>
-<p class="field-hint">The candidate code and the status stay as they are. A copy of the old definition is kept in storage. New calls use the new one at once.</p>
-<button type="submit">Replace definition</button>
+<textarea id="import-json" name="definition" rows="10" required>${definitionJson}</textarea>
+<label for="import-code">New candidate access code</label>
+<input id="import-code" name="candidateCode" autocomplete="off">
+<p class="field-hint">Leave the code blank to keep the current one. A new code replaces it: the old one stops opening this call. The status stays as it is. A copy of the old definition is kept in storage. New calls use the new one at once.</p>
+<button type="submit">Save changes</button>
 </form>`
     : ""
 }`;

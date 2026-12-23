@@ -146,6 +146,12 @@ interface FileStore {
   read(key: string): Promise<{ bytes: Uint8Array; mime: string } | null>;
 }
 
+const SAVED_NOTICES: Record<string, string> = {
+  "new-code":
+    "Saved with a new candidate code. The old code no longer opens this call, so send candidates the new one. Calls already under way carry on.",
+  "same-code": "Saved. The candidate code is the same as before.",
+};
+
 interface TurnResult {
   text: string;
   ended: boolean;
@@ -578,6 +584,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return (await storage.getJson<SessionState>(stateKey(id)))?.value ?? null;
   };
   const codeOpensCall = async (state: SessionState, given: unknown): Promise<boolean> => {
+    if (state.accessCodeHash && registry.codeOpens(state.accessCodeHash, given)) return true;
     if (codeMatches(config.accessCode, given) || (await registry.codeOpensAny(given))) return true;
     const own = state.interview ? await store.get(state.interview.definitionId) : null;
     return own ? registry.codeOpens(own.accessCodeHash, given) : false;
@@ -687,6 +694,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         now(),
         harnessEnabled(deps.voiceHarnessDefinitions, def.id),
       );
+      if (resolved.accessCodeHash) state.accessCodeHash = resolved.accessCodeHash;
       if (harnessFor(state)) Object.assign(state, await stampStart(def.id, name, id));
       await storage.putJson(stateKey(id), state, "0");
       await definitions.pin(id, def);
@@ -1773,11 +1781,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const { errors } = lintDefinition(definition);
       if (errors.length > 0) return refuse(errors);
     }
-    const replaced = await store.replace(definition);
+    const typedCode = typeof form.candidateCode === "string" ? form.candidateCode.trim() : "";
+    const replaced = await store.replace(definition, typedCode);
     if (replaced) registry.edited(replaced);
-    const candidateCode =
-      (typeof form.candidateCode === "string" && form.candidateCode.trim()) ||
-      randomBytes(9).toString("base64url");
+    const candidateCode = typedCode || randomBytes(9).toString("base64url");
     if (!replaced) {
       try {
         registry.edited(await store.saveDraft(definition, candidateCode, "Imported by an admin."));
@@ -1793,12 +1800,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         action: "definition_import",
         sessionId: id,
         tenantId: GRANT_TENANT,
-        detail: definitionRevision(definition),
+        detail: `${definitionRevision(definition)}${replaced && typedCode ? ", new candidate code" : ""}`,
       },
       nowMs(),
     );
     return replaced
-      ? c.redirect(`/admin/definitions/${id}`, 303)
+      ? c.redirect(`/admin/definitions/${id}?saved=${typedCode ? "new-code" : "same-code"}`, 303)
       : c.html(await adminIngestedPage(demo, id, candidateCode), 201);
   });
 
@@ -1847,6 +1854,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         JSON.stringify(definition, null, 2),
         candidateLink,
         await sessionSummaries(id),
+        SAVED_NOTICES[c.req.query("saved") ?? ""],
       ),
     );
   });
