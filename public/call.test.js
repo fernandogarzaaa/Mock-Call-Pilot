@@ -530,7 +530,7 @@ describe("a final call in the browser client", () => {
         "interrupted",
       ]);
       expect(state.harnessIncompleteReasons).toContain("prospect_cut_off");
-      expect(call.root.textContent).toContain("headphones");
+      expect(call.root.textContent).toMatch(/talk over them or your microphone.*headphones/);
     },
     60_000,
   );

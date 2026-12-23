@@ -413,7 +413,9 @@ describe("the recording receipt", () => {
     expect(score).not.toHaveBeenCalled();
     expect((await start(app)).status).toBe(201);
     const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
-    expect(await page.text()).toContain("other sound kept cutting the prospect off");
+    expect(await page.text()).toContain(
+      "cut off, by other sound or by the candidate talking over them",
+    );
   });
 
   it("takes the spoken yes from the server transcript, never from the browser's claim", async () => {

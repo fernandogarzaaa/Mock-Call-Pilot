@@ -170,7 +170,7 @@ export function unscoredReason(
   if (state.duplicateFinal) return "Not scored: a finished call already has this name";
   if (state.harnessComplete === false) {
     if (state.harnessIncompleteReasons?.includes("prospect_cut_off")) {
-      return "Not scored: other sound kept cutting the prospect off, so the candidate hardly heard them";
+      return "Not scored: the prospect kept being cut off, by other sound or by the candidate talking over them";
     }
     return state.harnessIncompleteReasons?.some((reason) => VOICE_FAULTS.has(reason))
       ? "Not scored: the prospect's voice failed, which is not the candidate's fault"
