@@ -60,6 +60,33 @@ describe("a meeting time the brief gives", () => {
     expect(namesOtherZone("10 AM EST works.", "Thursday at 10 ET")).toBe(false);
   });
 
+  it("hears a time zone however it is typed", () => {
+    const brief = "Marlow repairs kilns. Offer Thursday at 10.";
+    for (const line of [
+      "10 AM est works.",
+      "At 10 am et.",
+      "10 AM EASTERN works.",
+      "Say 2 pm Pst.",
+      "I'm on cst.",
+      "Make it CENTRAL.",
+    ]) {
+      expect(namesOtherZone(line, brief), line).toBe(true);
+    }
+    for (const line of [
+      "We've been here since, est. 1998.",
+      "On Thursday, Mt. Laurel is busy.",
+      "We've got a CENTRAL office for that.",
+    ]) {
+      expect(namesOtherZone(line, brief), line).toBe(false);
+    }
+    for (const given of ["Thursday at 10 am est", "thursday at 10 et", "10 AM EASTERN"]) {
+      expect(namesOtherZone("10 AM EST works.", given), given).toBe(false);
+      expect(briefGivesZone("Eastern", given), given).toBe(true);
+    }
+    expect(briefGivesZone("est", "10 AM Eastern")).toBe(true);
+    expect(briefGivesZone("Eastern", "Marlow, est. 1998")).toBe(false);
+  });
+
   it("takes a time zone only from the brief", () => {
     expect(briefGivesZone("Eastern", "10 AM EST")).toBe(true);
     expect(briefGivesZone("Eastern", "10 AM")).toBe(false);

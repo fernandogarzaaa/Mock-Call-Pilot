@@ -7,12 +7,7 @@ const MONTH_NAMES =
     "|",
   );
 const NUMBERED = /\d|\b(?:first|second|third|\w+th|twent(?:y|ieth)|thirt(?:y|ieth))\b/i;
-const ZONES: Record<string, RegExp> = {
-  eastern: /\b[Ee]astern\b|\bE[SD]?T\b/,
-  central: /\b[Cc]entral\b|\bC[SD]?T\b/,
-  mountain: /\b[Mm]ountain\b|\bM[SD]?T\b/,
-  pacific: /\b[Pp]acific\b|\bP[SD]?T\b/,
-};
+const ZONE_NAMES = ["eastern", "central", "mountain", "pacific"];
 
 const spelled = (text: string): string =>
   text
@@ -78,22 +73,26 @@ export function namesOtherTime(line: string, material: string): boolean {
     .some((said) => !given.some((slot) => covers(slot, said)));
 }
 
+const anyCase = (text: string): string =>
+  text.replace(/[a-z]/gi, (letter) => `[${letter.toUpperCase()}${letter.toLowerCase()}]`);
+const AFTER_TIME =
+  "(?:\\d|\\}|\\w{3,6}day|\\b(?:[apAP]\\.?[mM]\\.?|o'?clock|noon|morning|afternoon)),?\\s+";
+const ZONES = ZONE_NAMES.map((name) => {
+  const word = anyCase(name);
+  const two = `${name.charAt(0)}t`;
+  const three = `${anyCase(name.charAt(0))}[SsDd][Tt]\\b(?!\\.?\\s*(?:in\\s+)?\\d{4}\\b)`;
+  const afterTime = `${AFTER_TIME}(?:${word}|${two.toUpperCase()}|${two})\\b`;
+  const whole = `${word}(?= (?:standard |daylight )?time\\b|\\s*(?:[.,?!]|$))`;
+  return {
+    given: new RegExp(`${afterTime}|\\b(?:${word}|${two.toUpperCase()})\\b|\\b${three}`),
+    said: new RegExp(`${afterTime}|\\b(?:${whole}|${three})`),
+  };
+});
+
 export function briefGivesZone(zone: string, material: string): boolean {
-  const known = Object.entries(ZONES).find(([, pattern]) => pattern.test(zone))?.[1];
+  const known = ZONES.find(({ given }) => given.test(zone.toUpperCase()))?.given;
   return known ? known.test(material) : material.toLowerCase().includes(zone.toLowerCase());
 }
 
-const AFTER_TIME =
-  "(?:\\d|\\}|\\w{3,6}day|\\b(?:[apAP]\\.?[mM]\\.?|o'?clock|noon|morning|afternoon)),?\\s+";
-const spokenZone = (name: string, letter: string): RegExp => {
-  const word = `[${name[0]?.toUpperCase()}${name[0]}]${name.slice(1)}`;
-  const whole = `${word}(?= (?:standard |daylight )?time\\b|\\s*(?:[.,?!]|$))`;
-  return new RegExp(`${AFTER_TIME}(?:${word}|${letter}T)\\b|\\b(?:${whole}|${letter}[SD]T\\b)`);
-};
-const SPOKEN_ZONES = Object.keys(ZONES).map((name) => ({
-  name,
-  said: spokenZone(name, name.charAt(0).toUpperCase()),
-}));
-
 export const namesOtherZone = (line: string, material: string): boolean =>
-  SPOKEN_ZONES.some(({ name, said }) => said.test(line) && !briefGivesZone(name, material));
+  ZONES.some(({ given, said }) => said.test(line) && !given.test(material));
