@@ -1220,6 +1220,22 @@ describe("a final call in the browser client", () => {
     expect(await call.saved()).toMatchObject({ line: "unconfirmed" });
   }, 60_000);
 
+  it("counts a call whose line dropped while the page let the prospect finish after End Call", async () => {
+    const call = await openCall();
+    call.room.lineMs = 12_000;
+    await call.speak(PITCH, 2500);
+    await call.until(() => call.room.playing === 1, "the reply to start");
+    await call.press("End Call");
+    call.room.offline = true;
+    await call.wait(9000);
+    call.room.offline = false;
+    await call.until(
+      () => /Your call was saved|Call complete/.test(call.root.textContent),
+      "the last screen",
+    );
+    expect(await call.saved()).toMatchObject({ line: "held" });
+  }, 60_000);
+
   it("counts a call whose line only dropped after the candidate hung up", async () => {
     const call = await openCall();
     await call.speak(PITCH, 2500);

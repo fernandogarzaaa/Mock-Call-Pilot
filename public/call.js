@@ -1944,7 +1944,7 @@ function pickUpAgain(sentAt) {
 // Only failed check-ins sent while the page was awake count as a lost line. A phone that slept or a
 // tab the browser held back sends none, and a slow server still answers.
 function noteLine(sentAt, reached) {
-  if (sentAt < state.countFrom || state.screen !== "call") return;
+  if (sentAt < state.countFrom) return;
   if (reached) {
     state.countFrom = sentAt;
     state.failedAts = state.failedAts.filter((at) => at > sentAt);
@@ -1963,12 +1963,15 @@ function checkIn() {
     state.failedAts = [];
   }
   state.checkedAt = sentAt;
+  const calling = !state.finishing;
   fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" })
     .then((response) => {
-      noteLine(sentAt, true);
+      if (calling) noteLine(sentAt, true);
       if (response.ok) pickUpAgain(sentAt);
     })
-    .catch(() => noteLine(sentAt, false));
+    .catch(() => {
+      if (calling) noteLine(sentAt, false);
+    });
 }
 
 function startCheckIns() {
