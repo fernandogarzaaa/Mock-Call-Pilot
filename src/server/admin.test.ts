@@ -28,7 +28,11 @@ async function generatedBody(): Promise<Record<string, unknown>> {
   return { ...raw, demo: false };
 }
 
-async function harness(generator?: DefinitionGenerator, adminCode: string | null = ADMIN) {
+async function harness(
+  generator?: DefinitionGenerator,
+  adminCode: string | null = ADMIN,
+  voiceHarnessDefinitions?: string,
+) {
   const dir = await mkdtemp(join(tmpdir(), "agency-admin-"));
   dirs.push(dir);
   const def = parseDefinition(
@@ -59,6 +63,7 @@ async function harness(generator?: DefinitionGenerator, adminCode: string | null
     interviewer: new FakeInterviewer(),
     adminCode: adminCode ?? undefined,
     generator,
+    voiceHarnessDefinitions,
   });
   return { app, storage };
 }
@@ -320,6 +325,49 @@ describe("importing a finished definition", () => {
     };
     expect((await speech("old-code")).status).toBe(200);
     expect((await speech("wrong-code")).status).toBe(403);
+  });
+
+  it("shows the rehearsal, the harness switch and, without a script, what that means", async () => {
+    const body = await script();
+    const page = async (definition: Record<string, unknown>, harnessFor?: string) => {
+      const { app } = await harness(undefined, ADMIN, harnessFor);
+      await send(app, { id: CAFE, candidateCode: "c", definition: JSON.stringify(definition) });
+      return (await app.request(`/admin/definitions/${CAFE}`, await signIn(app))).text();
+    };
+    const off = await page(body);
+    expect(off.match(/<strong>Passed:/g)).toHaveLength(3);
+    expect(off).toContain("Voice harness is off for this client on this server");
+    expect(off).not.toContain("will not stay on your script");
+
+    const { harness: _, ...bare } = body;
+    const unscripted = await page(bare, CAFE);
+    expect(unscripted).toContain("This prospect will not stay on your script");
+    expect(unscripted).not.toContain("Voice harness is off");
+    expect(unscripted).toContain("Activate definition");
+  });
+
+  it("refuses to activate a stored script with errors, in words, and offers no button", async () => {
+    const { app, storage } = await harness();
+    await send(app, { id: CAFE, candidateCode: "c", definition: JSON.stringify(await script()) });
+    const loaded = await storage.getJson<{ definition: { opening: string } }>(
+      `definitions/${CAFE}.json`,
+    );
+    if (!loaded) throw new Error("not stored");
+    loaded.value.definition.opening = "Hello there. ".repeat(12);
+    await storage.putJson(`definitions/${CAFE}.json`, loaded.value, loaded.generation);
+    const { headers } = await signIn(app);
+    const press = (accept: string) =>
+      app.request(`/admin/definitions/${CAFE}/activate`, {
+        method: "POST",
+        headers: { ...headers, accept },
+      });
+    const refused = await press("text/html");
+    expect(refused.status).toBe(422);
+    const html = await refused.text();
+    expect(html).toContain("120 characters at most");
+    expect(html).not.toContain("Activate definition");
+    expect((await press("application/json")).status).toBe(422);
+    expect((await stored(storage))?.status).toBe("draft");
   });
 
   it("refuses broken JSON, a script that fails the lint, a repo id and a caller without the code", async () => {

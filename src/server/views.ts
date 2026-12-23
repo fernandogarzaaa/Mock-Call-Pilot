@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
+import type { RehearsedCall } from "../harness/rehearse.ts";
 import type { CompetencyScore, HumanOverride, ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, SessionState, TurnManifestEntry, VoiceOutcome } from "../types/index.ts";
 import {
@@ -10,6 +11,7 @@ import {
   isSilent,
   unfinishedText,
 } from "./glance.ts";
+import { NO_SCRIPT, plainProblem } from "./plain.ts";
 
 export const DEMO_BANNER = "DEMO: placeholder content, not client-approved";
 
@@ -587,7 +589,7 @@ export async function adminNewPage(demo: boolean, problems: string[] = []): Prom
 <h1>Ingest a client</h1>
 <p class="admin-sub">Paste the client material. The platform generates a draft definition;
 nothing is candidate-facing until you review and activate it.</p>
-${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was rejected. Nothing was stored.</strong><ul>${problems.map((p) => html`<li>${p}</li>`)}</ul></div>`}
+${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was rejected. Nothing was stored.</strong><ul>${problems.map((p) => html`<li>${plainProblem(p)}</li>`)}</ul></div>`}
 <form method="post" action="/admin/definitions" class="ingest-form">
 <div class="form-grid">
 <div>
@@ -639,16 +641,55 @@ ${problems.length === 0 ? "" : html`<div class="problems"><strong>Generation was
   return String(await adminPage("Ingest a client", demo, body));
 }
 
+export interface MockCallChecks {
+  hasScript: boolean;
+  errors: string[];
+  warnings: string[];
+  rehearsal: RehearsedCall[];
+}
+
+const plainList = (problems: string[]) =>
+  html`<ul>${problems.map((problem) => html`<li>${plainProblem(problem)}</li>`)}</ul>`;
+
+function rehearsalView(calls: RehearsedCall[]) {
+  if (calls.length === 0) return "";
+  return html`<h3>Quick rehearsal</h3>
+<p class="field-hint">Scripted callers against this script, with no live model and no voice. A failed one is a warning. It does not stop activation.</p>
+${calls.map(
+  (call) => html`<details>
+<summary><strong>${call.passed ? "Passed" : "Failed"}:</strong> ${call.title}. ${call.outcome}</summary>
+<ol>${call.lines.map((line) => html`<li><strong>${line.who}:</strong> ${line.text}</li>`)}</ol>
+</details>`,
+)}`;
+}
+
+function checksView(id: string, voiceHarness: boolean, checks: MockCallChecks) {
+  const { hasScript, errors, warnings, rehearsal } = checks;
+  const notes = hasScript ? warnings : [];
+  return html`<section>
+<h2>Is this mock call ready?</h2>
+${errors.length > 0 ? html`<div class="problems"><strong>Fix these before it can be activated:</strong>${plainList(errors)}</div>` : ""}
+${hasScript ? "" : html`<div class="problems"><strong>No script.</strong> ${NO_SCRIPT}</div>`}
+${voiceHarness ? "" : html`<div class="problems"><strong>Voice harness is off for this client on this server.</strong> Candidates get the older call, which reads out the questions in order and does not use the script. To turn it on, someone with access to the server settings adds <code>${id}</code> to <code>VOICE_HARNESS_DEFINITIONS</code> and restarts it.</div>`}
+${notes.length > 0 ? html`<p><strong>Worth fixing:</strong></p>${plainList(notes)}` : ""}
+${rehearsalView(rehearsal)}
+</section>`;
+}
+
 export async function adminDefinitionPage(
   demo: boolean,
   summary: DefinitionSummary,
   definitionJson: string,
   candidateLink: string | null,
   sessions: SessionList,
+  voiceHarness: boolean,
+  checks: MockCallChecks | null,
   notice?: string,
 ): Promise<string> {
-  const toggle =
-    summary.source === "storage"
+  const blocked = summary.status !== "active" && (checks?.errors.length ?? 0) > 0;
+  const toggle = blocked
+    ? html`<p>This can be activated once the problems above are fixed.</p>`
+    : summary.source === "storage"
       ? html`<form method="post" action="/admin/definitions/${summary.id}/${summary.status === "active" ? "deactivate" : "activate"}">
 <button type="submit">${summary.status === "active" ? "Deactivate" : "Activate"} definition</button>
 </form>`
@@ -660,7 +701,9 @@ export async function adminDefinitionPage(
 ${notice ? html`<p class="note" role="status">${notice}</p>` : ""}
 <dl class="admin-dl">
 <dt>Candidate link</dt><dd>${candidateLink ?? "Activate the definition, then send the link with its candidate code."}</dd>
+<dt>Voice harness on this server</dt><dd>${voiceHarness ? "On" : "Off"}</dd>
 </dl>
+${checks ? checksView(summary.id, voiceHarness, checks) : ""}
 ${toggle}
 <h2>Sessions</h2>
 ${sessionRows(sessions)}

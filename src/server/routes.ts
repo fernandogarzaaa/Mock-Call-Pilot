@@ -20,6 +20,7 @@ import {
 import { completionGate, harnessEnabled, parseManifest } from "../harness/gate.ts";
 import { estimateManifestCost, summarizeManifest } from "../harness/metrics.ts";
 import { validateFeedback } from "../harness/patterns.ts";
+import { rehearse } from "../harness/rehearse.ts";
 import {
   signReviewerGrant,
   validateManifestEvents,
@@ -103,7 +104,7 @@ import {
   shouldScore,
   stateKey,
 } from "./services.ts";
-import type { DefinitionSummary, SessionList } from "./views.ts";
+import type { DefinitionSummary, MockCallChecks, SessionList } from "./views.ts";
 import {
   adminDashboardPage,
   adminDefinitionPage,
@@ -150,6 +151,7 @@ const SAVED_NOTICES: Record<string, string> = {
   "new-code":
     "Saved with a new candidate code. The old code no longer opens this call, so send candidates the new one. Calls already under way carry on.",
   "same-code": "Saved. The candidate code is the same as before.",
+  active: "Activated. Candidates with the code can open the link now.",
 };
 
 interface TurnResult {
@@ -1833,10 +1835,21 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const report = await maintenance.run();
     return c.json({ deleted: report.deleted, scored: report.scored });
   });
-  app.get("/admin/definitions/:id", async (c) => {
-    const gate = await adminGate(c);
-    if (gate) return gate;
-    const id = c.req.param("id");
+  const checksFor = async (def: InterviewDefinition): Promise<MockCallChecks | null> =>
+    def.mode === "mock-call"
+      ? {
+          hasScript: def.harness !== undefined,
+          ...lintDefinition(def),
+          rehearsal: await rehearse(def),
+        }
+      : null;
+
+  const definitionPage = async (
+    c: Context,
+    id: string,
+    notice?: string,
+    status: 200 | 422 = 200,
+  ) => {
     const { summaries } = await definitionSummaries();
     const summary = summaries.find((entry) => entry.id === id);
     if (!summary) return c.notFound();
@@ -1854,9 +1867,18 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         JSON.stringify(definition, null, 2),
         candidateLink,
         await sessionSummaries(id),
-        SAVED_NOTICES[c.req.query("saved") ?? ""],
+        harnessEnabled(deps.voiceHarnessDefinitions, id),
+        await checksFor(definition),
+        notice,
       ),
+      status,
     );
+  };
+
+  app.get("/admin/definitions/:id", async (c) => {
+    const gate = await adminGate(c);
+    if (gate) return gate;
+    return definitionPage(c, c.req.param("id"), SAVED_NOTICES[c.req.query("saved") ?? ""]);
   });
 
   const setStatus = (status: "draft" | "active") => async (c: Context) => {
@@ -1868,14 +1890,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const stored = await store.get(id);
       if (stored?.definition.mode === "mock-call") {
         const lint = lintDefinition(stored.definition);
-        if (lint.errors.length > 0)
-          return c.json({ error: "definition_lint", errors: lint.errors }, 422);
+        if (lint.errors.length > 0) {
+          return (c.req.header("accept") ?? "").includes("text/html")
+            ? definitionPage(c, id, "Not activated. The problems are listed below.", 422)
+            : c.json({ error: "definition_lint", errors: lint.errors }, 422);
+        }
       }
     }
     const record = id ? await store.setStatus(id, status) : null;
     if (!record) return c.notFound();
     registry.edited(record);
-    return c.redirect(`/admin/definitions/${id}`, 303);
+    return c.redirect(`/admin/definitions/${id}${status === "active" ? "?saved=active" : ""}`, 303);
   };
   app.post("/admin/definitions/:id/activate", adminLimit, setStatus("active"));
   app.post("/admin/definitions/:id/deactivate", adminLimit, setStatus("draft"));
