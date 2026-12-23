@@ -1,7 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadCalls, SYNTHETIC_CALLS } from "../harness/calls.fixture.ts";
 import { FakeInterviewer } from "../interviewer/engine.ts";
 import type { ScoreCard } from "../interviewer/score.ts";
@@ -232,6 +232,49 @@ describe("a reviewer's decision", () => {
       by: "Harold",
       note: "Talked over the owner",
     });
+
+  it("comes first in the list, with the machine's result beside it", async () => {
+    const h = await harness();
+    const call = await talk(h, "Booker", linesOf("cafe-full"));
+    await finish(h, call);
+    expect(await h.row("Booker")).toMatch(/score-advance">8\/10 · advance</);
+    await decide(h, call.id, "pass");
+    const row = await h.row("Booker");
+    expect(row).toMatch(
+      /score-pass">not recommended<.*decided by Harold.*machine: 8\/10 · advance/s,
+    );
+    const html = await h.page(`/r/${call.id}`);
+    expect(html.indexOf("Reviewer's decision")).toBeGreaterThan(0);
+    expect(html.indexOf("Reviewer's decision")).toBeLessThan(html.indexOf("Scorecard (machine)"));
+  });
+
+  it("can be recorded with no scorecard, and stays when a score arrives later", async () => {
+    const h = await harness();
+    const broken = await talk(h, "No Voice", linesOf("cafe-full"));
+    await finish(h, broken, (index) => (index === 3 ? { status: "failed" } : {}));
+    expect(await h.page(`/r/${broken.id}`)).toContain("Record your decision");
+    expect((await decide(h, broken.id, "hold")).status).toBe(200);
+    expect(await h.row("No Voice")).toMatch(/score-hold">hold<.*decided by Harold/s);
+    expect(await h.page(`/r/${broken.id}`)).toContain("Talked over the owner");
+    await h.post(`/admin/sessions/${broken.id}/score`, {});
+    await vi.waitFor(async () => {
+      const job = await h.storage.getJson(`reliability/scoring/${broken.id}.json`);
+      expect(job?.value).toMatchObject({ status: "done" });
+    });
+    expect(await h.row("No Voice")).toMatch(/hold<.*machine: 8\/10 · advance/s);
+    expect((await decide(h, "x".repeat(22), "hold")).status).toBe(404);
+  });
+
+  it("does not stop a finished final from being scored when its job was never written", async () => {
+    const h = await harness();
+    const call = await talk(h, "Booker", linesOf("cafe-full"));
+    await finish(h, call);
+    await h.storage.delete?.(`sessions/${call.id}/scorecard.json`);
+    await h.storage.delete?.(`reliability/scoring/${call.id}.json`);
+    expect((await decide(h, call.id, "hold")).status).toBe(200);
+    await h.post("/admin/scoring/recover", {});
+    expect(await h.row("Booker")).toMatch(/hold<.*machine: 8\/10 · advance/s);
+  });
 
   it("keeps the reviewer's name and note off the shared link, page and data alike", async () => {
     const h = await harness();

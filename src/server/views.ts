@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
-import type { ScoreCard } from "../interviewer/score.ts";
+import type { HumanOverride, ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
 import { type CallGlance, callGlance, type GlanceTone, isSilent } from "./glance.ts";
 
@@ -151,6 +151,7 @@ function unheardText({ unheard, answers }: CallGlance): string {
 export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
+    if (card.unavailableReason === undefined) return "";
     return html`<section class="scorecard">
 <h2>Scorecard</h2>
 <p>Scoring unavailable. ${card.unavailableReason ?? ""}</p>
@@ -168,7 +169,7 @@ ${c.evidenceTimestampsMs?.length ? html`<p class="cell-muted">Heard at ${c.evide
   const list = (items: string[]) =>
     items.length === 0 ? "" : html`<ul>${items.map((item) => html`<li>${item}</li>`)}</ul>`;
   return html`<section class="scorecard">
-<h2>Scorecard</h2>
+<h2>Scorecard (machine)</h2>
 <p class="scorecard-head">${scoreChip(card.overallScore, card.recommendation)}
 <span class="cell-muted">Coverage ${String(Math.round(card.coverage * 100))}% of questions answered.</span></p>
 <p>${card.summary}</p>
@@ -227,16 +228,16 @@ function trackCheckView(state: SessionState) {
 function overrideView(card: ScoreCard | null, admin: boolean) {
   const history = card?.overrideHistory ?? (card?.humanOverride ? [card.humanOverride] : []);
   if (history.length === 0) return "";
-  if (!admin) {
-    return html`<section class="override">
-<h3>Human override</h3>
-<p><strong>${history[history.length - 1]?.recommendation}</strong></p>
-</section>`;
-  }
+  const latest = history[history.length - 1];
   return html`<section class="override">
-<h3>Human override</h3>
-<ol>${history.map((entry) => html`<li><strong>${entry.recommendation}</strong> by ${entry.by}${entry.at ? `, ${humanDate(entry.at)}` : ""}: ${entry.note}</li>`)}</ol>
+<h2>Reviewer's decision</h2>
+<p>${decisionChip(latest?.recommendation ?? "")}</p>
+${admin ? decisionHistory(history) : ""}
 </section>`;
+}
+
+function decisionHistory(history: HumanOverride[]) {
+  return html`<ol>${history.map((entry) => html`<li><strong>${recommendationText(entry.recommendation)}</strong> by ${entry.by}${entry.at ? `, ${humanDate(entry.at)}` : ""}: ${entry.note}</li>`)}</ol>`;
 }
 
 function reviewerTools(state: SessionState, card: ScoreCard | null) {
@@ -249,17 +250,13 @@ function reviewerTools(state: SessionState, card: ScoreCard | null) {
 <input id="${prefix}-note" name="note" required maxlength="500">`;
   return html`<section class="reviewer-tools">
 <h2>Reviewer actions</h2>
-${
-  card === null
-    ? ""
-    : html`<form method="post" action="/admin/sessions/${state.id}/override">
-<h3>Override the recommendation</h3>
-<label for="ov-rec">Recommendation</label>
+<form method="post" action="/admin/sessions/${state.id}/override">
+<h3>Record your decision</h3>
+<label for="ov-rec">Decision</label>
 <select id="ov-rec" name="recommendation"><option value="advance">Advance</option><option value="hold">Hold</option><option value="pass">Not recommended</option></select>
 ${nameAndNote("ov", "Reason")}
-<button type="submit">Save override</button>
-</form>`
-}
+<button type="submit">Save decision</button>
+</form>
 ${
   state.interview && card?.status !== "scored"
     ? html`<form method="post" action="/admin/sessions/${state.id}/score"><button type="submit">Score this call</button></form>`
@@ -337,6 +334,7 @@ export interface SessionSummary {
   mode: string;
   overallScore: number | null;
   recommendation: string | null;
+  decision?: HumanOverride;
   hasAudio: boolean;
   glance: CallGlance;
 }
@@ -393,21 +391,31 @@ function modeChip(mode: string) {
  * out. A bare "2/10 · pass" reads as a passing grade. */
 function scoreChip(score: number | null, recommendation: string | null) {
   if (score === null) return html`<span class="score score-none">unscored</span>`;
-  const tone =
-    recommendation === "advance"
-      ? "score-advance"
-      : recommendation === "pass"
-        ? "score-pass"
-        : "score-hold";
-  const label =
-    recommendation === "pass"
-      ? "not recommended"
-      : recommendation === "advance"
-        ? "advance"
-        : recommendation === "hold"
-          ? "hold"
-          : recommendation;
-  return html`<span class="score ${tone}">${String(score)}/10${label ? ` · ${label}` : ""}</span>`;
+  return html`<span class="score ${toneOf(recommendation)}">${machineText(score, recommendation)}</span>`;
+}
+
+const toneOf = (recommendation: string | null): string =>
+  recommendation === "advance"
+    ? "score-advance"
+    : recommendation === "pass"
+      ? "score-pass"
+      : "score-hold";
+
+const recommendationText = (recommendation: string): string =>
+  recommendation === "pass" ? "not recommended" : recommendation;
+
+const machineText = (score: number, recommendation: string | null): string =>
+  `${score}/10${recommendation ? ` · ${recommendationText(recommendation)}` : ""}`;
+
+function decisionChip(recommendation: string) {
+  return html`<span class="score ${toneOf(recommendation)}">${recommendationText(recommendation)}</span>`;
+}
+
+function result({ decision, overallScore, recommendation }: SessionSummary) {
+  if (decision === undefined) return scoreChip(overallScore, recommendation);
+  return html`${decisionChip(decision.recommendation)}
+<span class="cell-sub">decided by ${decision.by}</span>
+${overallScore === null ? "" : html`<span class="cell-sub">machine: ${machineText(overallScore, recommendation)}</span>`}`;
 }
 
 function happened({ hasAudio, glance }: SessionSummary) {
@@ -421,7 +429,7 @@ ${glance.silent === 0 ? "" : html`<span class="cell-sub">Candidate silent: ${Str
 function sessionRows(sessions: SessionSummary[]) {
   if (sessions.length === 0) return html`<p>No sessions yet.</p>`;
   return html`<table>
-<thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>What happened</th><th>Score</th><th>Review</th></tr></thead>
+<thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>What happened</th><th>Result</th><th>Review</th></tr></thead>
 <tbody>
 ${sessions.map(
   (s) => html`<tr>
@@ -429,7 +437,7 @@ ${sessions.map(
 <td class="cell-muted">${humanDate(s.startedAt)}${s.glance.lengthMs === null ? "" : html`<span class="cell-sub">${clock(s.glance.lengthMs)} long</span>`}</td>
 <td class="cell-muted">${s.definitionId ?? "mock-call pilot"}<span class="cell-sub">${modeLabel(s.mode)}</span></td>
 <td>${happened(s)}</td>
-<td>${scoreChip(s.overallScore, s.recommendation)}</td>
+<td>${result(s)}</td>
 <td>${s.hasAudio ? html`<a href="/r/${s.id}">Recording and scorecard</a>` : html`<span class="cell-muted">in progress</span>`}</td>
 </tr>`,
 )}

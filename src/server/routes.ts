@@ -8,6 +8,7 @@ import {
   claimFinal,
   countStart,
   discardUpload,
+  enqueueScoringDurable,
   finalClaim,
   loadUpload,
   putChunkDurable,
@@ -1328,7 +1329,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.html(waiting);
     }
     if (access.reviewer) await auditRead(id, access.reviewer, "page");
-    const card = loaded.value.interview ? await storage.getJson<ScoreCard>(scoreCardKey(id)) : null;
+    const card = await storage.getJson<ScoreCard>(scoreCardKey(id));
     return c.html(
       await recordingPage(loaded.value, demo, card?.value ?? null, access.reviewer === "admin"),
     );
@@ -1439,9 +1440,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!loaded) continue;
       const state = loaded.value;
       if (definitionId !== undefined && state.interview?.definitionId !== definitionId) continue;
-      const card = state.interview
-        ? await storage.getJson<ScoreCard>(scoreCardKey(state.id))
-        : null;
+      const card = await storage.getJson<ScoreCard>(scoreCardKey(state.id));
       summaries.push({
         id: state.id,
         name: state.name,
@@ -1451,6 +1450,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         mode: state.interview ? (state.interview.mode ?? "interviewer") : "mock-call",
         overallScore: card?.value.overallScore ?? null,
         recommendation: card?.value.recommendation ?? null,
+        decision: card?.value.humanOverride,
         hasAudio: state.audio !== undefined,
         glance: callGlance(state),
       });
@@ -1494,6 +1494,22 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.html(await adminDashboardPage(demo, summaries, broken, await sessionSummaries()));
   });
 
+  const emptyCard = async (id: string): Promise<ScoreCard | null> => {
+    const state = (await storage.getJson<SessionState>(stateKey(id)))?.value;
+    if (!state) return null;
+    if (shouldScore(state)) await enqueueScoringDurable(storage, id, true, nowMs());
+    return {
+      status: "unavailable",
+      definitionId: scopeOf(state),
+      overallScore: null,
+      recommendation: null,
+      competencies: [],
+      strengths: [],
+      gaps: [],
+      coverage: 0,
+      summary: "",
+    };
+  };
   app.post("/admin/sessions/:id/override", adminLimit, async (c) => {
     const form = await readForm(c);
     const gate = await adminGate(c, form.adminCode);
@@ -1515,13 +1531,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     for (let attempt = 0; attempt < 4; attempt++) {
       const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
-      if (!loaded) return c.notFound();
-      const history = [...(loaded.value.overrideHistory ?? []), override];
+      const card = loaded?.value ?? (await emptyCard(id));
+      if (!card) return c.notFound();
+      const history = [...(card.overrideHistory ?? []), override];
       try {
         await storage.putJson(
           scoreCardKey(id),
-          { ...loaded.value, humanOverride: override, overrideHistory: history },
-          loaded.generation,
+          { ...card, humanOverride: override, overrideHistory: history },
+          loaded?.generation ?? "0",
         );
       } catch (error) {
         if (error instanceof PreconditionFailed) continue;
@@ -1534,7 +1551,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           action: "override",
           sessionId: id,
           tenantId: GRANT_TENANT,
-          detail: `${loaded.value.recommendation ?? "none"} to ${recommendation}: ${override.note}`,
+          detail: `${card.recommendation ?? "none"} to ${recommendation}: ${override.note}`,
         },
         nowMs(),
       );
