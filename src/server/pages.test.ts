@@ -9,7 +9,7 @@ import { FakePicker } from "../picker/fake.ts";
 import { fixtureScript } from "../script/fixture.ts";
 import { FsStorage } from "../storage/fs.ts";
 import { FakeSynthesizer } from "../tts/fake.ts";
-import { type SessionState, TranscribeError } from "../types/index.ts";
+import { type SessionState, type Storage, TranscribeError } from "../types/index.ts";
 import { buildApp } from "./app.ts";
 
 const MINUTE = 60_000;
@@ -292,5 +292,44 @@ describe("a reviewer's decision", () => {
       expect(shared, path).not.toContain("Harold");
       expect(await h.page(path), path).toContain("Talked over the owner");
     }
+  });
+});
+
+describe("the list of calls", () => {
+  it("shows the newest 200 whatever their ids are, says so, and reads side by side", async () => {
+    const saved = new Map<string, unknown>();
+    let open = 0;
+    let most = 0;
+    const slowly = async <T>(value: T): Promise<T> => {
+      most = Math.max(most, ++open);
+      await new Promise((resolve) => setTimeout(resolve, 1));
+      open--;
+      return value;
+    };
+    const storage: Storage = {
+      put: async () => undefined,
+      readUrl: async () => "",
+      list: (prefix) => slowly([...saved.keys()].filter((key) => key.startsWith(prefix)).sort()),
+      getJson: <T>(key: string) =>
+        slowly(saved.has(key) ? { value: saved.get(key) as T, generation: "1" } : null),
+      putJson: async (key, value) => {
+        saved.set(key, value);
+        return "1";
+      },
+    };
+    for (let i = 0; i < 260; i++) {
+      const id = `${String(999 - i)}${"x".repeat(19)}`;
+      const startedAt = new Date(START + i * MINUTE).toISOString();
+      const name = `Person ${i}`;
+      saved.set(`sessions/${id}/state.json`, { id, name, startedAt, turns: [] });
+    }
+    const h = await harness({ storage });
+    most = 0;
+    const html = await h.page("/admin");
+    const shown = [...html.matchAll(/>Person (\d+)</g)].map((match) => Number(match[1]));
+    expect(shown).toEqual(Array.from({ length: 200 }, (_, i) => 259 - i));
+    expect(html).toContain("Showing the newest 200 of 260 calls.");
+    expect(most).toBeGreaterThan(10);
+    expect(most).toBeLessThanOrEqual(24);
   });
 });

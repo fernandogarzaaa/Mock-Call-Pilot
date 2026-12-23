@@ -102,7 +102,7 @@ import {
   shouldScore,
   stateKey,
 } from "./services.ts";
-import type { DefinitionSummary, SessionSummary } from "./views.ts";
+import type { DefinitionSummary, SessionList } from "./views.ts";
 import {
   adminDashboardPage,
   adminDefinitionPage,
@@ -167,6 +167,7 @@ const SPEECH_BODY_LIMIT = 4 * 1024;
 const ADMIN_BODY_LIMIT = 256 * 1024;
 const MAX_MATERIAL_LENGTH = 100_000;
 const SESSION_LIST_CAP = 200;
+const LIST_READS_AT_ONCE = 24;
 const MAX_UPLOAD_CHUNKS = 100;
 const CHUNK_BODY_LIMIT = 512 * 1024;
 const SCORE_WAIT_MS = 1500;
@@ -225,6 +226,16 @@ function turnIndexOf(value: unknown): number | null {
   if (typeof value !== "string" || !/^\d+$/.test(value)) return null;
   const index = Number(value);
   return Number.isSafeInteger(index) ? index : null;
+}
+
+async function inParallel<T, R>(items: T[], work: (item: T) => Promise<R>): Promise<R[]> {
+  const results: R[] = [];
+  const queue = items.entries();
+  const lane = async () => {
+    for (const [index, item] of queue) results[index] = await work(item);
+  };
+  await Promise.all(Array.from({ length: LIST_READS_AT_ONCE }, lane));
+  return results;
 }
 
 async function readForm(c: Context): Promise<Record<string, unknown>> {
@@ -1430,32 +1441,36 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     return c.redirect("/admin", 303);
   });
 
-  const sessionSummaries = async (definitionId?: string): Promise<SessionSummary[]> => {
-    const keys = (await storage.list("sessions/"))
-      .filter((key) => key.endsWith("/state.json"))
-      .slice(-SESSION_LIST_CAP);
-    const summaries: SessionSummary[] = [];
-    for (const key of keys) {
-      const loaded = await storage.getJson<SessionState>(key);
-      if (!loaded) continue;
-      const state = loaded.value;
-      if (definitionId !== undefined && state.interview?.definitionId !== definitionId) continue;
-      const card = await storage.getJson<ScoreCard>(scoreCardKey(state.id));
-      summaries.push({
+  const sessionSummaries = async (definitionId?: string): Promise<SessionList> => {
+    const keys = (await storage.list("sessions/")).filter((key) => key.endsWith("/state.json"));
+    const states = await inParallel(keys, async (key) => {
+      const state = (await storage.getJson<SessionState>(key))?.value;
+      if (!state) return [];
+      if (definitionId !== undefined && state.interview?.definitionId !== definitionId) return [];
+      const { manifest: _manifest, voice: _voice, ...kept } = state;
+      return [{ state: { ...kept, turns: [] }, glance: callGlance(state) }];
+    });
+    const newest = states
+      .flat()
+      .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
+      .slice(0, SESSION_LIST_CAP);
+    const sessions = await inParallel(newest, async ({ state, glance }) => {
+      const card = (await storage.getJson<ScoreCard>(scoreCardKey(state.id)))?.value;
+      return {
         id: state.id,
         name: state.name,
         startedAt: state.startedAt,
         endedAt: state.endedAt,
         definitionId: state.interview?.definitionId,
         mode: state.interview ? (state.interview.mode ?? "interviewer") : "mock-call",
-        overallScore: card?.value.overallScore ?? null,
-        recommendation: card?.value.recommendation ?? null,
-        decision: card?.value.humanOverride,
+        overallScore: card?.overallScore ?? null,
+        recommendation: card?.recommendation ?? null,
+        decision: card?.humanOverride,
         hasAudio: state.audio !== undefined,
-        glance: callGlance(state),
-      });
-    }
-    return summaries.sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+        glance,
+      };
+    });
+    return { sessions, total: states.flat().length };
   };
 
   const definitionSummaries = async (): Promise<{

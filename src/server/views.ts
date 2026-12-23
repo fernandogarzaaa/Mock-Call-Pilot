@@ -339,6 +339,11 @@ export interface SessionSummary {
   glance: CallGlance;
 }
 
+export interface SessionList {
+  sessions: SessionSummary[];
+  total: number;
+}
+
 export interface DefinitionSummary {
   id: string;
   clientName: string;
@@ -426,7 +431,7 @@ ${glance.unheard === 0 ? "" : html`<span class="cell-sub cell-warn">${unheardTex
 ${glance.silent === 0 ? "" : html`<span class="cell-sub">Candidate silent: ${String(glance.silent)}</span>`}`;
 }
 
-function sessionRows(sessions: SessionSummary[]) {
+function sessionRows({ sessions, total }: SessionList) {
   if (sessions.length === 0) return html`<p>No sessions yet.</p>`;
   return html`<table>
 <thead><tr><th>Candidate</th><th>Date</th><th>Definition</th><th>What happened</th><th>Result</th><th>Review</th></tr></thead>
@@ -442,14 +447,15 @@ ${sessions.map(
 </tr>`,
 )}
 </tbody>
-</table>`;
+</table>
+${total > sessions.length ? html`<p class="field-hint">Showing the newest ${String(sessions.length)} of ${String(total)} calls.</p>` : ""}`;
 }
 
 export async function adminDashboardPage(
   demo: boolean,
   definitions: DefinitionSummary[],
   broken: { id: string; problems: string[] }[],
-  sessions: SessionSummary[],
+  sessions: SessionList,
 ): Promise<string> {
   const body = html`<div class="admin-head">
 <div>
@@ -542,7 +548,7 @@ export async function adminDefinitionPage(
   summary: DefinitionSummary,
   definitionJson: string,
   candidateLink: string | null,
-  sessions: SessionSummary[],
+  sessions: SessionList,
   notice?: string,
 ): Promise<string> {
   const toggle =
