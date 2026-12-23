@@ -333,6 +333,7 @@ function parseTrackCheck(raw: unknown): RecordingCheck {
       decodedBy: "browser",
       durationMs: Math.max(0, Math.round(value.durationMs)),
       silentTurns: turns(value.silentTurns),
+      missingProspectTurns: turns(value.missingProspectTurns),
       silentCandidateTurns: turns(value.silentCandidateTurns),
     };
   } catch {
@@ -1006,6 +1007,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             finalTurnIndex,
             spokenTurns,
             silentTurns: recordingCheck.silentTurns,
+            missingProspectTurns: recordingCheck.missingProspectTurns,
             silentCandidateTurns: recordingCheck.silentCandidateTurns,
             dualTrackPresent: Boolean(prospectAudio && prospectAudio.length > 0),
           })

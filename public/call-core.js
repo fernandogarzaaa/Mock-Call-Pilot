@@ -568,6 +568,21 @@ export function silentTurns(samples, sampleRate, entries, offsetMs = 0) {
   return silent;
 }
 
+const MIX_MARGIN_DB = 12;
+
+export function missingFromMix(mix, prospect, sampleRate, entries, offsetMs = 0) {
+  const level = (samples, entry) => {
+    const from = Math.max(0, Math.floor(((entry.startMs - offsetMs) / 1000) * sampleRate));
+    const to = Math.ceil(((entry.endMs - offsetMs) / 1000) * sampleRate);
+    return peakDb(samples.subarray(from, to));
+  };
+  return entries
+    .filter((entry) => entry.endMs - entry.startMs >= 300)
+    .filter((entry) => level(prospect, entry) >= QUIET_THRESHOLD_DB)
+    .filter((entry) => level(mix, entry) < level(prospect, entry) - MIX_MARGIN_DB)
+    .map((entry) => entry.turnIndex);
+}
+
 const CHUNK_BYTES = 256 * 1024;
 
 async function sha256Hex(bytes) {

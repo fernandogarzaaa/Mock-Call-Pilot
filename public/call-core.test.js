@@ -744,9 +744,8 @@ describe("hearing the candidate", async () => {
 });
 
 describe("speaking the prospect's lines", async () => {
-  const { splitSpeechText, voiceErrorCode, sessionErrorText, silentTurns } = await import(
-    "./call-core.js"
-  );
+  const { splitSpeechText, voiceErrorCode, sessionErrorText, silentTurns, missingFromMix } =
+    await import("./call-core.js");
   const server = await import("../src/tts/chunk.ts");
 
   it("splits a line the same way on both sides, first sentence first", () => {
@@ -787,5 +786,17 @@ describe("speaking the prospect's lines", async () => {
       { turnIndex: 2, startMs: 9000, endMs: 9100 },
     ];
     expect(silentTurns(samples, 8000, lines)).toEqual([1]);
+  });
+
+  it("finds prospect lines that only the prospect's own track has, even in a noisy room", () => {
+    const prospect = new Float32Array(8000 * 9).fill(0.3);
+    const mix = new Float32Array(8000 * 9).fill(0.03);
+    mix.fill(0.25, 0, 8000 * 4);
+    const lines = [
+      { turnIndex: 0, startMs: 1000, endMs: 3000 },
+      { turnIndex: 1, startMs: 6000, endMs: 8000 },
+    ];
+    expect(missingFromMix(mix, prospect, 8000, lines)).toEqual([1]);
+    expect(missingFromMix(mix, prospect.fill(0), 8000, lines)).toEqual([]);
   });
 });

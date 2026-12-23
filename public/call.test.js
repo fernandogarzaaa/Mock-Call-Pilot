@@ -164,6 +164,7 @@ async function openCall({
     inFlight: 0,
     lineMs: 1500,
     mics: 0,
+    wired: [],
   };
   const page = await (await app.request(`/call?code=${CODE}&definition=${CLIENT.id}`)).text();
   const root = new El("main");
@@ -210,7 +211,11 @@ async function openCall({
     createAnalyser = () =>
       node({ fftSize: 64, getFloatTimeDomainData: (samples) => samples.fill(room.level) });
     createMediaStreamSource = () => node();
-    createMediaElementSource = () => node();
+    createMediaElementSource = () => {
+      const wired = [];
+      room.wired.push(wired);
+      return node({ connect: (to) => wired.push(to.stream?.kind ?? "speakers") });
+    };
     createDelay = () => node({ delayTime: { value: 0 } });
     createMediaStreamDestination = () => node({ stream: { kind: kinds.shift() } });
   }
@@ -232,10 +237,14 @@ async function openCall({
     }
   }
   class Offline {
-    decodeAudioData = async () => ({
-      duration: 60,
-      getChannelData: () => new Float32Array(8000 * 60).fill(trackLevel),
-    });
+    decodeAudioData = async (bytes) => {
+      const kind = bytes.byteLength === 600_000 ? "mix" : "prospect";
+      const wired = room.wired.every((to) => to.includes(kind));
+      return {
+        duration: 60,
+        getChannelData: () => new Float32Array(8000 * 60).fill(wired ? trackLevel : 0.01),
+      };
+    };
   }
   const track = Object.assign(new EventTarget(), {
     label: "Mic",
@@ -384,7 +393,12 @@ describe("a final call in the browser client", () => {
     expect(state.endReason).toBe("interview_complete");
     expect(state.harnessIncompleteReasons).toEqual([]);
     expect(state.harnessComplete).toBe(true);
-    expect(state.recordingCheck).toMatchObject({ decodedBy: "browser", silentTurns: [] });
+    expect(state.recordingCheck).toMatchObject({
+      decodedBy: "browser",
+      silentTurns: [],
+      missingProspectTurns: [],
+    });
+    expect(call.room.wired).toEqual(state.voice.map(() => ["speakers", "mix", "prospect"]));
     expect(state.voice.every((line) => line.status === "played")).toBe(true);
     const audio = await call.storage.read(state.audio.key);
     expect(audio.bytes.byteLength).toBe(600_000);
@@ -477,6 +491,19 @@ describe("a final call in the browser client", () => {
     expect(state.harnessIncompleteReasons).toEqual(
       expect.arrayContaining(["prospect_line_silent_in_recording", "candidate_voice_missing"]),
     );
+  }, 30_000);
+
+  it("reports a prospect who is missing from the main recording", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.wired.push(["speakers", "prospect"]);
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    expect(call.root.textContent).toContain("part of the sound is missing");
+    const state = await call.saved();
+    expect(state.recordingCheck.silentTurns).toEqual([]);
+    expect(state.harnessIncompleteReasons).toEqual(["prospect_line_missing_from_main_recording"]);
   }, 30_000);
 
   it("falls back to one upload when the pieces can't get through", async () => {

@@ -172,6 +172,8 @@ const INCOMPLETE_REASONS: Record<string, string> = {
   prospect_line_missing_outcome: "The playback report is missing for at least one line.",
   prospect_line_missing_recording: "At least one prospect line is missing from the recording.",
   prospect_line_silent_in_recording: "At least one prospect line is silent on the recording.",
+  prospect_line_missing_from_main_recording:
+    "At least one prospect line is missing from the main recording.",
   line_not_heard: "At least one prospect line failed to play.",
   media_too_small: "The recording file is too small to hold a call.",
   media_corrupt_or_unsupported: "The recording file is damaged or in a format we don't take.",

@@ -14,6 +14,7 @@ import {
   meterFraction,
   micCheck,
   micConstraints,
+  missingFromMix,
   NAME_MAX,
   nextScreen,
   onTurnError,
@@ -1623,6 +1624,13 @@ async function checkRecording() {
       decoded: true,
       durationMs: mix.durationMs,
       silentTurns: silent,
+      missingProspectTurns: missingFromMix(
+        mix.samples,
+        track.samples,
+        8000,
+        lines("prospect"),
+        offset,
+      ),
       silentCandidateTurns: unheard,
     };
   } catch (error) {

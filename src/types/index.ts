@@ -175,6 +175,7 @@ export interface RecordingCheck {
   decodedBy: "server" | "browser" | "none";
   durationMs?: number;
   silentTurns?: number[];
+  missingProspectTurns?: number[];
   silentCandidateTurns?: number[];
 }
 
