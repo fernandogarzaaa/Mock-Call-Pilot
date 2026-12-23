@@ -398,4 +398,11 @@ describe("the last slips from the replayed calls", () => {
     expect(line).toContain("Thirty kayaks");
     expect(line).not.toContain("Four guides");
   });
+
+  it("moves the meeting when the caller corrects the day", async () => {
+    const text = "Wait, sorry, wrong day, I meant Friday the 11th at 4 PM.";
+    const step = await hears(boats, invited, text);
+    expect(step.displayText).toBe("Friday at 4 PM, once the boats are in.");
+    expect(await says(boats, pitched, "Oh, sorry, wrong number.")).toMatch(/trying to reach/);
+  });
 });

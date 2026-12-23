@@ -320,7 +320,7 @@ const ASKS_TO_AGREE =
 export const asksToAgree = (text: string): boolean => ASKS_TO_AGREE.test(text.trim());
 
 const MOVES =
-  /\b(?:instead|resched\w*|change|move (?:it|that|this|us|our)|push (?:it|that)|switch|rather|another (?:day|time)|different (?:day|time)|how about|what about|could we do|can we do|actually|make it|does .{0,30} work)\b/i;
+  /\b(?:instead|i meant|wrong (?:day|time|date)|resched\w*|change|move (?:it|that|this|us|our)|push (?:it|that)|switch|rather|another (?:day|time)|different (?:day|time)|how about|what about|could we do|can we do|actually|make it|does .{0,30} work)\b/i;
 export const movesMeeting = (text: string): boolean => MOVES.test(text);
 export const offersMaterial = (text: string): boolean =>
   splitClean(text).some(

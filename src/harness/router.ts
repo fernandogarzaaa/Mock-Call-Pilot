@@ -42,7 +42,11 @@ export function repairAnswer(text: string, practiceLine = PRACTICE_LINE): string
   ) {
     return "I can't help you with that. What were you calling about?";
   }
-  if (/\b(sorry,? wrong|(?:have|got|dialed|is this) the wrong (person|number|name))\b/.test(t)) {
+  if (
+    /\b(sorry,? wrong(?! (?:day|time|date|week|month|email|address|link|invite|one)\b)|(?:have|got|dialed|is this) the wrong (person|number|name))\b/.test(
+      t,
+    )
+  ) {
     return "No worries. Who were you trying to reach?";
   }
   if (/\b(and then|so basically|what i mean is)\s*$/.test(t) || t.endsWith("...")) {
