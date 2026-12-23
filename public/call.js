@@ -1113,8 +1113,7 @@ async function startCall() {
     cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
-  clearInterval(state.pinger);
-  state.pinger = setInterval(checkIn, CHECK_IN_MS);
+  startCheckIns();
   go({ type: "start", confirmed: state.confirmTicked });
   // The prospect picks up first: speak the opening greeting, then the candidate answers.
   if (session.openingText) {
@@ -1937,11 +1936,20 @@ function checkIn() {
     .catch(() => null);
 }
 
+function startCheckIns() {
+  clearInterval(state.pinger);
+  state.pinger = setInterval(checkIn, CHECK_IN_MS);
+}
+
 async function upload() {
   state.retryAt = null;
   await sendRecording();
-  if (state.screen === "retry" && !state.tooLarge && !state.refused) retryLater();
-  else clearInterval(state.pinger);
+  if (state.screen === "retry" && !state.tooLarge && !state.refused) {
+    retryLater();
+    startCheckIns();
+  } else {
+    clearInterval(state.pinger);
+  }
 }
 
 async function sendRecording() {

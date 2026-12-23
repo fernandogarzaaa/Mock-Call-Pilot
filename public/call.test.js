@@ -281,6 +281,7 @@ async function openCall({
     room.sent.push([url, init?.body]);
     if (room.editsEnd && url.endsWith("/end")) init.body.set("line", "dropped");
     if (room.offline) throw new TypeError("network");
+    if (room.refusesEnd && url.endsWith("/end")) return new Response("", { status: 403 });
     if (room.refuses && url.endsWith("/turn")) {
       const [status, error] = room.refuses;
       return new Response(JSON.stringify({ error }), { status });
@@ -915,6 +916,30 @@ describe("a final call in the browser client", () => {
     },
     60_000,
   );
+
+  it("goes back to saving by itself when a pressed retry fails on a lost line", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.refusesEnd = true;
+    await call.press("End Call");
+    await call.until(
+      () => call.root.textContent.includes("tell the hiring team if it keeps failing"),
+      "the refusal",
+    );
+    call.room.refusesEnd = false;
+    call.room.offline = true;
+    await call.press("Retry upload");
+    await call.until(
+      () => call.root.textContent.includes("we'll try again when the connection is back"),
+      "the lost line",
+    );
+    call.room.offline = false;
+    await call.until(
+      () => call.root.textContent.includes("Call complete"),
+      "the save, with nothing pressed",
+    );
+  }, 60_000);
 
   it("does not send an answer again by itself once the server turned it down", async () => {
     const call = await openCall();
