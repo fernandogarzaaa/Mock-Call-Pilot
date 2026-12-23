@@ -2,7 +2,7 @@ import { figuresIn } from "../harness/invented.ts";
 import { matcher, says } from "../harness/match.ts";
 import { lintDefinition } from "../harness/router.ts";
 import { ConfigError } from "../types/index.ts";
-import { briefGivesTime, briefGivesZone, namesOtherTime } from "./briefTimes.ts";
+import { briefGivesTime, briefGivesZone, namesOtherTime, namesOtherZone } from "./briefTimes.ts";
 import { type InterviewDefinition, parseDefinition } from "./definition.ts";
 import type { IngestInput } from "./generate.ts";
 
@@ -112,18 +112,7 @@ function scriptFrom(raw: Fields, input: IngestInput, leftOut: string[]): Fields 
     return kept;
   };
   const timed = (line: string): boolean => {
-    const zoneNames: Record<string, string> = {
-      eastern: "eastern|EST|EDT|ET",
-      central: "central|CST|CDT|CT",
-      mountain: "mountain|MST|MDT|MT",
-      pacific: "pacific|PST|PDT|PT",
-    };
-    const zones = Object.entries(zoneNames)
-      .filter(([, pattern]) => new RegExp(`\\b(?:${pattern})(?:\\s+time)?\\b`, "i").test(line))
-      .map(([zone]) => zone);
-    const kept =
-      !namesOtherTime(line, input.material) &&
-      zones.every((zone) => briefGivesZone(zone, input.material));
+    const kept = !namesOtherTime(line, input.material) && !namesOtherZone(line, input.material);
     if (!kept) leftOut.push(line);
     return kept;
   };

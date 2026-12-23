@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { briefGivesTime, briefGivesZone, namesOtherTime } from "./briefTimes.ts";
+import { briefGivesTime, briefGivesZone, namesOtherTime, namesOtherZone } from "./briefTimes.ts";
 import type { IngestInput } from "./generate.ts";
 import { draftMockCall } from "./mockCallDraft.ts";
 
@@ -9,6 +9,7 @@ describe("a meeting time the brief gives", () => {
   it.each([
     ["Tuesday", "10 AM", TIMES],
     ["Thursday", "2 PM", TIMES],
+    ["Thursday", "2 PM", "Tuesday at 10 or Thursday at 2."],
     ["Tuesday, December 8", "10 AM", "Times: Tuesday, December 8 at 10 AM"],
     ["Tuesday, December 8", "10 AM", "Dec 8 at 10am"],
     ["Thursday", "2 PM", "Tues 10am / Thurs 2pm"],
@@ -22,6 +23,7 @@ describe("a meeting time the brief gives", () => {
     ["Tuesday", "10 AM", "A twenty minute kiln check."],
     ["Tuesday", "2 PM", TIMES],
     ["Tuesday", "10 PM", TIMES],
+    ["Thursday", "2 AM", "Tuesday at 10 or Thursday at 2."],
     ["Tuesday, December 8", "10 AM", "Tuesday at 10 AM"],
     ["Thursday, December 8", "10 AM", "Tuesday, December 8 at 10 AM"],
     ["Friday", "9 AM", "Fri 2:30 pm\nMon 9 am"],
@@ -41,6 +43,21 @@ describe("a meeting time the brief gives", () => {
     for (const line of ["I've got Friday at 9.", "How about 4 PM?"]) {
       expect(namesOtherTime(line, TIMES), line).toBe(true);
     }
+  });
+
+  it("tells a time zone from an ordinary word", () => {
+    const brief = "Marlow repairs kilns. Offer Thursday at 10.";
+    for (const line of ["10 AM EST works.", "At 10 AM ET.", "I'm on CST.", "Make it Central."]) {
+      expect(namesOtherZone(line, brief), line).toBe(true);
+    }
+    for (const line of [
+      "We've got a central office for that.",
+      "Our shop is in Mt. Laurel.",
+      "I'm over on Pacific Avenue.",
+    ]) {
+      expect(namesOtherZone(line, brief), line).toBe(false);
+    }
+    expect(namesOtherZone("10 AM EST works.", "Thursday at 10 ET")).toBe(false);
   });
 
   it("takes a time zone only from the brief", () => {

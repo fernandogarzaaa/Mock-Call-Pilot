@@ -1,4 +1,4 @@
-import { type Slot, sameSlot, spokenSlot } from "../harness/utterance.ts";
+import { normalTime, type Slot, sameSlot, spokenSlot } from "../harness/utterance.ts";
 
 const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const DAY_NAMES = "monday|tuesday|wednesday|thursday|friday|saturday|sunday".split("|");
@@ -52,12 +52,18 @@ function slotsIn(text: string): Slot[] {
     });
 }
 
-const halfOf = (time?: string): string =>
-  /(am|pm|morning|afternoon|evening|night)\b/i.exec(time ?? "")?.[1]?.toLowerCase() ?? "";
+const officeHalf = (time: string): string => {
+  const { clock, half } = normalTime(time);
+  const hour = Number.parseInt(clock, 10);
+  return half || (hour >= 7 && hour < 12 ? "am" : "pm");
+};
+const sameHalf = (given = "", said = ""): boolean =>
+  !normalTime(said).half || officeHalf(given) === officeHalf(said);
+
 const covers = (given: Slot, said: Slot): boolean =>
   (!said.day || Boolean(given.day)) &&
   (!NUMBERED.test(said.day ?? "") || NUMBERED.test(given.day ?? "")) &&
-  (!/^(?:pm|afternoon|evening|night)$/.test(halfOf(said.time)) || Boolean(halfOf(given.time))) &&
+  sameHalf(given.time, said.time) &&
   sameSlot(given, said);
 
 export function briefGivesTime(day: string, time: string, material: string): boolean {
@@ -76,3 +82,18 @@ export function briefGivesZone(zone: string, material: string): boolean {
   const known = Object.entries(ZONES).find(([, pattern]) => pattern.test(zone))?.[1];
   return known ? known.test(material) : material.toLowerCase().includes(zone.toLowerCase());
 }
+
+const AFTER_TIME =
+  "(?:\\d|\\}|\\w{3,6}day|\\b(?:[apAP]\\.?[mM]\\.?|o'?clock|noon|morning|afternoon)),?\\s+";
+const spokenZone = (name: string, letter: string): RegExp => {
+  const word = `[${name[0]?.toUpperCase()}${name[0]}]${name.slice(1)}`;
+  const whole = `${word}(?= (?:standard |daylight )?time\\b|\\s*(?:[.,?!]|$))`;
+  return new RegExp(`${AFTER_TIME}(?:${word}|${letter}T)\\b|\\b(?:${whole}|${letter}[SD]T\\b)`);
+};
+const SPOKEN_ZONES = Object.keys(ZONES).map((name) => ({
+  name,
+  said: spokenZone(name, name.charAt(0).toUpperCase()),
+}));
+
+export const namesOtherZone = (line: string, material: string): boolean =>
+  SPOKEN_ZONES.some(({ name, said }) => said.test(line) && !briefGivesZone(name, material));

@@ -418,6 +418,11 @@ describe("the last slips from the replayed calls", () => {
       ["theo@saltgrass.io", "That's theo at saltgrass dot i o, correct?"],
       ["theo@saltgrass.co.uk", "theo@saltgrass.co.uk, is that right?"],
       ["theo-b@salt-grass.ai", "theo dash b at salt dash grass dot ai, right?"],
+      ["theo@saltgrass.edu", "So that's th eo at saltgrass dot edu, right?"],
+      ["theo@saltgrass.edu", "Um, theo, at saltgrass dot edu, right?"],
+      ["theo.reed@saltgrass.edu", "So theo dot reed at saltgrass dot edu, right?"],
+      ["frontdesk@saltgrass.edu", "That's front desk at saltgrass dot edu, right?"],
+      ["info2@saltgrass.edu", "So info 2 at saltgrass dot edu, right?"],
       ["theo@saltgrass.edu", "I have theo@saltgrass.edu, is that right?"],
       ["theo@saltgrass.edu", "Is it theo@saltgrass.edu?"],
       ["theo@saltgrass.edu", "I'm sending it to theo at saltgrass dot edu, right?"],
@@ -434,7 +439,9 @@ describe("the last slips from the replayed calls", () => {
       ["theo@saltgrass.co", "theo at saltgrass dot co dot uk, right?"],
       ["theo@saltgrass.edu", "So that's not-theo@saltgrass.edu, right?"],
       ["theo@saltgrass.edu", "I have mtheo@saltgrass.edu, is that right?"],
-      ["theo@saltgrass.edu", "So that's th eo at saltgrass dot edu, right?"],
+      ["theo@saltgrass.edu", "So that's m theo at saltgrass dot edu, right?"],
+      ["theo@saltgrass.edu", "So that's theo dash m theo at saltgrass dot edu, right?"],
+      ["reed@saltgrass.edu", "So that's theo dot reed at saltgrass dot edu, right?"],
     ])("%s is corrected when read back wrong: %s", async (address, text) => {
       expect(await says(written(address), booked, text)).toBe(`No, ${address}`);
     });

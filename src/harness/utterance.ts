@@ -187,7 +187,7 @@ export function similarity(a: string, b: string): number {
   return shared / (left.size + right.size - shared);
 }
 
-function normalTime(time: string): { clock: string; half: string } {
+export function normalTime(time: string): { clock: string; half: string } {
   const words = HOUR_WORDS.split("|");
   const lower = time.toLowerCase().replace(/[.\s]/g, " ");
   const word = lower.match(new RegExp(`\\b(${HOUR_WORDS})\\b`))?.[1];
@@ -299,6 +299,7 @@ const SPOKEN_ADDRESS = /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )[a-z]{
 function spokenAddress(text: string): string | null {
   const plain = text
     .replace(/,? with (?:an?|no) \w+,?/gi, "")
+    .replace(/,(?= at )/gi, "")
     .replace(/['’](?:s|m|re|ve|ll|d)\b/gi, "");
   const joined = plain.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1");
   return SPOKEN_ADDRESS.exec(joined)?.[0] ?? null;
@@ -308,25 +309,18 @@ export const addressIn = (text: string): string | null => {
   return said === null ? null : addressKey(said);
 };
 /** Whole words only: "I have theo@..." reads theo's address back, "not-theo@..." does not. */
+const RUNS_ON = /^(?:[b-hj-z]\.?|dash|hyphen|underscore|dot)$/i;
 export function saysAddress(text: string, own: string): boolean {
   const said = spokenAddress(text) ?? "";
   const at = Math.max(said.lastIndexOf("@"), said.toLowerCase().lastIndexOf(" at "));
   if (at < 0) return false;
   const before = said.slice(0, at).trim().split(/\s+/);
   const site = addressKey(said.slice(at).replace(/^(?:@| at )/i, ""));
-  const lead = /^(?:so|that'?s|it'?s|the|my|your|email|address|is|at|to|for)$/i;
-  return before.some((_, from) => {
-    const rest = before.slice(from);
-    const spelled = rest.every(
-      (word) => /^[A-Za-z]$/.test(word) || /^(?:dash|hyphen|underscore)$/i.test(word),
-    );
-    const plain =
-      rest.length === 1 ||
-      spelled ||
-      rest.some((w) => /^(?:dash|hyphen|underscore)$/i.test(w)) ||
-      rest.slice(0, -1).every((w) => lead.test(w));
-    return plain && `${addressKey(rest.join(" "))}@${site}` === own;
-  });
+  return before.some(
+    (_, from) =>
+      !RUNS_ON.test(before[from - 1] ?? "") &&
+      `${addressKey(before.slice(from).join(" "))}@${site}` === own,
+  );
 }
 export const addressKey = (address: string): string =>
   address
