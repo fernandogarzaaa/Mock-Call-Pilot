@@ -302,9 +302,12 @@ export interface FinalClaim {
   createdAt: number;
 }
 
+export function sameNameKey(scope: string, name: string): string {
+  return `${scope}\n${name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase()}`;
+}
+
 function finalKey(scope: string, name: string, kind = "finals"): string {
-  const person = name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
-  const digest = createHash("sha256").update(`${scope}\n${person}`).digest("hex");
+  const digest = createHash("sha256").update(sameNameKey(scope, name)).digest("hex");
   return `reliability/${kind}/${digest}.json`;
 }
 

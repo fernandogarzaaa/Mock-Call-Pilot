@@ -43,6 +43,8 @@ describe("a generated reaction", () => {
     "Okay, we've got a couple hundred of those.",
     "That's about twelve hundred a year.",
     "We're down to nineteen now.",
+    "One person handles that.",
+    "We've got one part-time guy on it.",
   ])("may not invent a count: %s", (text) => {
     expect(invents(cafe, text, heard)).toBe(true);
   });
@@ -59,6 +61,8 @@ describe("a generated reaction", () => {
     "DeShawn handles that.",
     "Don handles that.",
     "Bill handles that.",
+    "Bill's the one who handles washing.",
+    "Okay. Bill's our laundry man.",
     "Will would know.",
     "Mark Dunn does that.",
     "I leave that to Grace.",
@@ -77,6 +81,13 @@ describe("a generated reaction", () => {
     "Will do.",
     "Mark my words, somebody has to fold them.",
     "Bill's too high already.",
+    "One second.",
+    "Windy, mostly.",
+    "Laminated, if you can believe it.",
+    "The bill's the problem. I will look at it.",
+    "That's the one person I'd ask.",
+    "No one person decides that.",
+    "One of us, anyway. That one's new.",
     "Folding them too, huh.",
     "Aprons, right. Those pile up.",
     "Ada, right?",

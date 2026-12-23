@@ -111,6 +111,7 @@ export function completionGate(input: {
   prospectClosed?: boolean;
   spokenTurns?: number[];
   silentTurns?: number[];
+  missingProspectTurns?: number[];
   silentCandidateTurns?: number[];
 }): CompletionCheck {
   const reasons: string[] = [];
@@ -161,6 +162,9 @@ export function completionGate(input: {
   if (played.length > prospect.length) reasons.push("prospect_line_missing_recording");
   if (played.some((outcome) => input.silentTurns?.includes(outcome.turnIndex))) {
     reasons.push("prospect_line_silent_in_recording");
+  }
+  if (played.some((outcome) => input.missingProspectTurns?.includes(outcome.turnIndex))) {
+    reasons.push("prospect_line_missing_from_main_recording");
   }
   return { complete: reasons.length === 0, reasons };
 }

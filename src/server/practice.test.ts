@@ -7,7 +7,22 @@ describe("practice state round trip", () => {
     const state = {
       stage: fixtureScript.stages[0],
       usedObjections: [],
-      turns: [],
+      turns: [
+        {
+          index: 0,
+          clientMs: 0,
+          candidateText: "So we pick up, and we wash, and",
+          prospect: { lineId: null, text: "Hold on a second. What do you want?" },
+          cutIn: true,
+        },
+        {
+          index: 1,
+          clientMs: 9000,
+          candidateText: "",
+          prospect: { lineId: null, text: "Still there?" },
+          silent: true,
+        },
+      ],
       startedAt: "2026-12-23T00:00:00.000Z",
       interview: {
         definitionId: "gary",
@@ -28,8 +43,10 @@ describe("practice state round trip", () => {
         slot: { day: "Thursday", time: "10am" },
       },
     };
-    expect(parsePracticeState(JSON.stringify(state), fixtureScript)?.interview).toEqual(
-      state.interview,
-    );
+    const parsed = parsePracticeState(JSON.stringify(state), fixtureScript);
+    expect(parsed?.interview).toEqual(state.interview);
+    expect(parsed?.turns).toEqual(state.turns);
+    const forged = { ...state, turns: [{ ...state.turns[0], cutIn: "yes" }] };
+    expect(parsePracticeState(forged, fixtureScript)).toBeNull();
   });
 });

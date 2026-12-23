@@ -94,6 +94,8 @@ export interface CallTurn {
   candidateText: string;
   fallbackCause?: FallbackCause;
   echo?: boolean;
+  cutIn?: boolean;
+  silent?: boolean;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
@@ -127,6 +129,9 @@ export interface InterviewProgress {
   sendOver?: boolean;
   onceIds?: string[];
   driftTurns?: number;
+  chatTurns?: number;
+  offered?: string;
+  calledOff?: boolean;
   figureTurns?: number;
   materialTurns?: number;
   pushyTurns?: number;
@@ -174,6 +179,7 @@ export interface RecordingCheck {
   decodedBy: "server" | "browser" | "none";
   durationMs?: number;
   silentTurns?: number[];
+  missingProspectTurns?: number[];
   silentCandidateTurns?: number[];
 }
 
@@ -189,6 +195,7 @@ export interface SessionState {
   name: string;
   stage: Stage;
   interview?: InterviewProgress;
+  accessCodeHash?: string;
   usedObjections: string[];
   turns: CallTurn[];
   startedAt: string;

@@ -324,6 +324,16 @@ describe("the recording receipt", () => {
         { trackCheck: JSON.stringify({ decoded: true, durationMs: 25_000, silentTurns: [2] }) },
         "prospect_line_silent_in_recording",
       ],
+      [
+        {
+          trackCheck: JSON.stringify({
+            decoded: true,
+            durationMs: 25_000,
+            missingProspectTurns: [2],
+          }),
+        },
+        "prospect_line_missing_from_main_recording",
+      ],
     ];
     for (const [extra, reason] of cases) {
       const { app } = await harness();

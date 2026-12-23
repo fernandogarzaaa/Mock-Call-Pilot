@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { Storage } from "../types/index.ts";
 import { ConfigError, PreconditionFailed } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
-import { parseDefinition } from "./definition.ts";
+import { definitionRevision, parseDefinition } from "./definition.ts";
 
 /**
  * Stored client definitions: the phase 2 home for real client workspaces (D17, D19).
@@ -29,6 +29,12 @@ export interface StoredDefinition {
 }
 
 /** A stored record that failed validation, surfaced on the dashboard instead of hidden. */
+export interface DraftReview {
+  problems: string[];
+  openQuestions: string[];
+  refusedScript?: unknown;
+}
+
 export interface BrokenDefinition {
   id: string;
   problems: string[];
@@ -44,6 +50,7 @@ const recordSchema = z.strictObject({
 });
 
 const keyFor = (id: string) => `definitions/${id}.json`;
+const reviewKeyFor = (id: string) => `definitions/${id}/review.json`;
 const ID_FROM_KEY = /^definitions\/([a-z0-9]+(?:-[a-z0-9]+)*)\.json$/;
 
 export function hashAccessCode(code: string): string {
@@ -130,12 +137,39 @@ export class DefinitionStore {
     return this.#change(id, (record) => ({ ...record, status }));
   }
 
-  async replace(definition: InterviewDefinition): Promise<StoredDefinition | null> {
-    return this.#change(definition.id, async (record) => {
+  async replace(
+    definition: InterviewDefinition,
+    accessCode?: string,
+  ): Promise<StoredDefinition | null> {
+    const newCode = accessCode ? { accessCodeHash: hashAccessCode(accessCode) } : {};
+    let changed = false;
+    const replaced = await this.#change(definition.id, async (record) => {
+      changed = definitionRevision(record.definition) !== definitionRevision(definition);
       const at = this.#now().toISOString().replace(/[:.]/g, "-");
       await this.#storage.putJson(`definitions/${definition.id}/before-${at}.json`, record, "0");
-      return { ...record, definition };
+      return { ...record, definition, ...newCode };
     });
+    if (replaced && changed) await this.#fixed(definition.id);
+    return replaced;
+  }
+
+  async saveReview(id: string, review: DraftReview): Promise<void> {
+    await this.#storage.putJson(reviewKeyFor(id), review, "0");
+  }
+
+  async review(id: string): Promise<DraftReview | null> {
+    return (await this.#storage.getJson<DraftReview>(reviewKeyFor(id)))?.value ?? null;
+  }
+
+  async #fixed(id: string): Promise<void> {
+    const loaded = await this.#storage.getJson<DraftReview>(reviewKeyFor(id));
+    if (!loaded || (loaded.value.problems.length === 0 && !loaded.value.refusedScript)) return;
+    const { openQuestions } = loaded.value;
+    await this.#storage.putJson(
+      reviewKeyFor(id),
+      { problems: [], openQuestions },
+      loaded.generation,
+    );
   }
 
   async #change(
@@ -193,6 +227,7 @@ export interface ResolvedDefinition {
 }
 
 const REGISTRY_TTL_MS = 30_000;
+const REGISTRY_STALE_MS = 5 * 60_000;
 
 /**
  * Repo definitions merged with activated stored definitions, cached briefly so a call
@@ -204,6 +239,8 @@ export class DefinitionRegistry {
   readonly #now: () => number;
   readonly #opened = new Set<string>();
   #cache: { at: number; active: Map<string, ResolvedDefinition> } | null = null;
+  #loading: Promise<Map<string, ResolvedDefinition>> | null = null;
+  #edits = 0;
 
   constructor(
     repo: Map<string, InterviewDefinition>,
@@ -215,25 +252,57 @@ export class DefinitionRegistry {
     this.#now = now;
   }
 
-  invalidate(): void {
-    this.#cache = null;
+  edited(record: StoredDefinition): void {
+    this.#edits += 1;
+    if (!this.#cache) return;
+    const { id } = record.definition;
+    const active = new Map(this.#cache.active);
+    const shipped = this.#repo.get(id);
+    if (record.status === "active") active.set(id, resolve(record));
+    else if (shipped) active.set(id, { definition: shipped });
+    else active.delete(id);
+    this.#cache = { ...this.#cache, active };
   }
 
   async active(): Promise<Map<string, ResolvedDefinition>> {
-    if (this.#cache && this.#now() - this.#cache.at < REGISTRY_TTL_MS) return this.#cache.active;
+    const cache = this.#cache;
+    if (!cache) return this.#refresh();
+    const age = this.#now() - cache.at;
+    if (age < REGISTRY_TTL_MS) return cache.active;
+    const fresh = this.#refresh().catch((error: unknown) => {
+      console.warn(JSON.stringify({ event: "definitions_stale", detail: String(error) }));
+      return cache.active;
+    });
+    return age < REGISTRY_STALE_MS ? cache.active : fresh;
+  }
+
+  #refresh(): Promise<Map<string, ResolvedDefinition>> {
+    this.#loading ??= this.#load().finally(() => {
+      this.#loading = null;
+    });
+    return this.#loading;
+  }
+
+  async #load(): Promise<Map<string, ResolvedDefinition>> {
+    for (;;) {
+      const edits = this.#edits;
+      const active = await this.#read();
+      if (edits !== this.#edits) continue;
+      this.#cache = { at: this.#now(), active };
+      return active;
+    }
+  }
+
+  async #read(): Promise<Map<string, ResolvedDefinition>> {
     const active = new Map<string, ResolvedDefinition>();
     for (const definition of this.#repo.values()) active.set(definition.id, { definition });
     if (this.#store) {
       const { records } = await this.#store.list();
       for (const record of records) {
         if (record.status !== "active") continue;
-        active.set(record.definition.id, {
-          definition: record.definition,
-          accessCodeHash: record.accessCodeHash,
-        });
+        active.set(record.definition.id, resolve(record));
       }
     }
-    this.#cache = { at: this.#now(), active };
     return active;
   }
 
@@ -262,6 +331,10 @@ export class DefinitionRegistry {
       hashes.some((hash) => this.codeOpens(hash, given))
     );
   }
+}
+
+function resolve(record: StoredDefinition): ResolvedDefinition {
+  return { definition: record.definition, accessCodeHash: record.accessCodeHash };
 }
 
 function openedKey(hash: string, given: string): string {

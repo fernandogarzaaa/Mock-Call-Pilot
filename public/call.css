@@ -855,6 +855,32 @@ audio {
   margin: 1.25rem 0;
 }
 
+.player {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--paper);
+}
+.player audio {
+  margin: 0;
+  padding: 0.6rem 0;
+}
+.seek {
+  color: var(--muted);
+  font: 0.85rem / 1.4 var(--ui);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+button.seek {
+  min-height: 1.75rem;
+  margin: 0 0.15rem;
+  padding: 0.1rem 0.6rem;
+  border-color: var(--rule);
+  color: var(--ink-soft);
+}
+button.seek::before {
+  content: "\25B6\FE0E\00A0" / "";
+}
 .turns {
   margin: 0;
   padding: 0;
@@ -1247,6 +1273,13 @@ main.admin .problems {
 }
 .cell-muted {
   color: var(--muted);
+}
+.cell-warn {
+  color: var(--danger);
+  font-weight: 600;
+}
+.score.outcome {
+  white-space: normal;
 }
 .pill,
 .chip,

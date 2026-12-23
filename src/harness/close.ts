@@ -1,10 +1,18 @@
 import type { MockStep, Turn } from "./conversation.ts";
 import { missingPart, say } from "./conversation.ts";
+import { says } from "./match.ts";
+import { withoutCompany } from "./scenario.ts";
 import {
+  addressIn,
+  asksAddress,
   asksReceipt,
+  asksToAgree,
   asksWhen,
+  asksZone,
   isBareAck,
+  isQuestion,
   mentionsInvite,
+  movesMeeting,
   refusesMeeting,
   refusesSlot,
   type Slot,
@@ -18,8 +26,14 @@ import {
 
 const OTHER_ZONE = /\b(?:eastern|central|mountain|pacific)\b/i;
 const THANKS = /\b(?:thank you|thanks)\b/i;
+const WELCOME = ["No problem.", "Sure thing."];
 const NOTED = ["Okay.", "Alright.", "Mm-hm.", "Right."];
 const MOVED = "Alright. What would work instead?";
+const YES = ["Yep, that's right.", "Yeah, that's it.", "Yep, we're good."];
+const SEEN = ["Yep, it's here.", "Yeah, I see it.", "Yeah, I've got it."];
+const NOT_YET = ["Nothing here yet.", "I don't see anything yet.", "Not yet, no."];
+const ARRIVAL =
+  /\b(?:invit\w+|e-?mail|inbox|spam|calendar|pop\w*|land\w*|show\w* up|c[ao]me through|accept\w*|check|got it|get it|see it|seeing it|have it|it (?:there|in))\b/i;
 const CALLED_OFF = ["Alright, no problem.", "Okay, we can leave it."];
 
 type Choice = { slot: Slot } | { partial: Slot } | { none: true } | null;
@@ -47,10 +61,30 @@ const weekday = (slot: Slot): string => {
   return /^(?:to(?:day|morrow)|the )/i.test(day) ? day.toLowerCase() : day || "then";
 };
 
+const ACCEPTED = ["Yep, accepted.", "Yeah, I accepted it.", "Yes, I hit accept."];
+
+function checkAddress(turn: Turn): { line: string; right: boolean } | null {
+  const read = turn.heard.sentences.filter(
+    (sentence) =>
+      /@|\bdot (?:com|org|net|gov)\b/i.test(sentence) &&
+      !/\b(?:from|my|our|website)\b/i.test(sentence),
+  );
+  if (read.length === 0) return null;
+  const said = read.map(addressIn).find((address) => address !== null);
+  const own = turn.scenario.facts
+    .map((fact) => ({ fact, address: /[\w.-]+@[\w-]+(?:\.[\w-]+)+/.exec(fact.line)?.[0] }))
+    .find((entry) => entry.address);
+  if (!own?.address) return null;
+  if (said?.endsWith(own.address.toLowerCase())) {
+    return { line: say(turn.spoken, YES), right: true };
+  }
+  return { line: `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`, right: false };
+}
+
 export function arrangeMeeting(
   turn: Turn,
   justAgreed: boolean,
-  given: { text: string; unsure?: true } | null,
+  given: { text: string; unsure?: true; own?: true } | null,
 ): MockStep {
   const { scenario, progress, heard, spoken } = turn;
   const close = scenario.close;
@@ -61,19 +95,22 @@ export function arrangeMeeting(
   const reply = () => turn.speak(parts.join(" "));
   const settled = () => Boolean(progress.slot?.day && progress.slot.time);
   const isSet = settled();
-
+  const isKnown = (slot: Slot) => sameSlot(progress.slot ?? {}, slot);
   if (!justAgreed && refusesMeeting(text) && spokenSlots(text).length === 0) {
     progress.agreed = false;
     progress.asked = false;
     progress.slot = {};
+    progress.calledOff = true;
     add(say(spoken, CALLED_OFF));
     return reply();
   }
 
-  const offered = spokenSlots(text, progress.awaitingSlot === true);
-  const moving =
-    isSet && offered.length > 0 && !offered.some((s) => sameSlot(progress.slot ?? {}, s));
-  if (isSet && refusesSlot(text) && offered.length === 0) {
+  const now = spokenSlots(text, progress.awaitingSlot === true);
+  const offered = justAgreed && now.length === 0 ? spokenSlots(progress.offered ?? "") : now;
+  const changes = (slot: Slot) =>
+    !sameSlot(progress.slot ?? {}, slot) && (movesMeeting(text) || Boolean(slot.day && slot.time));
+  const moving = isSet && offered.some(changes) && !(offered.some(isKnown) && !movesMeeting(text));
+  if (isSet && refusesSlot(text, progress.slot) && offered.length === 0) {
     progress.slot = {};
     progress.awaitingSlot = true;
     progress.inviteSent = false;
@@ -81,18 +118,27 @@ export function arrangeMeeting(
     add(MOVED);
     return reply();
   }
-  const zone = close.zone && OTHER_ZONE.exec(text)?.[0];
+  const times = heard.sentences.filter((sentence) => spokenSlots(sentence).length > 0).join(" ");
+  const zone = close.zone && OTHER_ZONE.exec(times)?.[0];
   const wrongZone = zone && !zone.toLowerCase().startsWith(close.zone?.toLowerCase() ?? "");
+  const answerZone = () => {
+    if (!close.zone || !heard.sentences.some(asksZone)) return;
+    const own = new RegExp(`\\b${close.zone}\\b`, "i").test(text) || !OTHER_ZONE.test(text);
+    add(own ? `${close.zone}.` : `No, ${close.zone}.`);
+  };
+  const readBack = isSet && !moving ? checkAddress(turn) : null;
   if (!isSet || moving) {
     const choice =
       wrongZone && offered.length > 0 ? { none: true as const } : choose(turn, offered);
     if (choice && "slot" in choice) {
       progress.slot = choice.slot;
+      delete progress.calledOff;
       progress.awaitingSlot = false;
       if (moving) delete progress.confirmedTurnIndex;
       const { day, time } = choice.slot;
       const line = close.pick.replace("{when}", slotText({ day: weekday({ day }), time }));
       add(line.charAt(0).toUpperCase() + line.slice(1));
+      if (!spokenSlots(heard.questions.at(-1) ?? "").length) answerZone();
     } else if (choice && "partial" in choice) {
       progress.slot = choice.partial;
       progress.awaitingSlot = true;
@@ -108,23 +154,41 @@ export function arrangeMeeting(
   }
 
   const time = settled();
-  if (time && (mentionsInvite(text) || sendsIt(text))) {
-    progress.inviteSent = true;
-    if (progress.confirmedTurnIndex === undefined) {
-      if (!close.invite.needsAsk || asksReceipt(text)) {
-        progress.confirmedTurnIndex = turn.base.index;
-        add(close.invite.confirm);
-      } else add(close.invite.noted);
-    }
-  } else if (time && progress.inviteSent && progress.confirmedTurnIndex === undefined) {
-    if (asksReceipt(text)) {
+  const told = heard.sentences.filter((sentence) => !asksAddress(sentence)).join(" ");
+  const receipt = readBack?.right !== false && asksReceipt(told) && ARRIVAL.test(told);
+  const misread = readBack?.right === false;
+  const sends = !misread && (mentionsInvite(told) || sendsIt(told));
+  const last = heard.sentences.findLast(isQuestion);
+  if (time && sends) progress.inviteSent = true;
+  if (readBack) add(readBack.line);
+  if (time && progress.inviteSent && progress.confirmedTurnIndex === undefined) {
+    if (receipt || (sends && !close.invite.needsAsk)) {
       progress.confirmedTurnIndex = turn.base.index;
       add(close.invite.confirm);
-    }
+    } else if (sends && parts.length === 0 && !given) add(close.invite.noted);
+  } else if (time && receipt && (!last || (asksReceipt(last) && ARRIVAL.test(last)))) {
+    const got = /\baccept/i.test(last ?? told) ? ACCEPTED : SEEN;
+    add(say(spoken, progress.inviteSent ? got : NOT_YET));
   }
-  const leaving = signsOff(text);
-  const answered = given?.unsure && parts.length > 0 ? null : given;
+  const words = wordsOf(heard.statements).length;
+  const plain = !sends && offered.length === 0 && !asksReceipt(text) && !signsOff(text);
+  if (
+    isSet &&
+    plain &&
+    words >= 8 &&
+    says(scenario.anchors, withoutCompany(scenario, heard.statements))
+  ) {
+    progress.explained = true;
+  }
+
+  const leaving = signsOff(text) && !heard.asksLast;
+  const spare = given?.unsure ? parts.length > 0 : given?.own && justAgreed;
+  const answered = spare ? null : given;
   if (answered && !leaving) add(answered.text);
+  if (parts.length === 0 && !leaving) {
+    answerZone();
+    if (isSet && parts.length === 0 && asksToAgree(last ?? text)) add(say(spoken, YES));
+  }
 
   const confirmed = progress.confirmedTurnIndex;
   const confirmedNow = confirmed === turn.base.index;
@@ -150,6 +214,6 @@ export function arrangeMeeting(
         : { reason: "interview_complete", confirmedBy: confirmed },
     );
   }
-  if (parts.length === 0) add(say(spoken, NOTED));
+  if (parts.length === 0) add(say(spoken, THANKS.test(text) ? WELCOME : NOTED));
   return reply();
 }

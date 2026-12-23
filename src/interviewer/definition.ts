@@ -132,6 +132,7 @@ export interface HarnessConfig {
   warm?: HarnessReply[];
   noQuestions?: string;
   silence?: string[];
+  interrupt?: { lines: string[] };
   simulation?: string;
   persona?: string[];
   close?: HarnessClose;
@@ -262,6 +263,7 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
       warm: z.array(reply).optional(),
       noQuestions: spokenLine.optional(),
       silence: spokenLines.optional(),
+      interrupt: z.strictObject({ lines: z.array(text.max(120)).min(1) }).optional(),
       simulation: spokenLine.optional(),
       persona: spokenLines.optional(),
       close: z
@@ -414,6 +416,7 @@ export function harnessLines(harness: HarnessConfig | undefined): string[] {
     ...(harness.backToTopic ?? []),
     ...(harness.figures?.lines ?? []),
     ...(harness.silence ?? []),
+    ...(harness.interrupt?.lines ?? []),
     ...(materials ? [...materials.lines, ...(materials.ends ? [materials.ends.line] : [])] : []),
     ...(pickup ? [pickup.casual, pickup.formal] : []),
     ...[harness.intro, harness.pushy?.line, harness.simulation].filter((l) => l !== undefined),

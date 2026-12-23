@@ -1,3 +1,4 @@
+import { OFFER_LIMIT } from "../harness/conversation.ts";
 import type { CallTurn, FallbackCause, ScriptConfig, SessionState } from "../types/index.ts";
 
 /**
@@ -71,6 +72,11 @@ function parseTurn(value: unknown, index: number, knownIds: Set<string>): CallTu
   if (fallbackCause !== undefined) {
     if (!CAUSES.includes(fallbackCause as FallbackCause)) return null;
     turn.fallbackCause = fallbackCause as FallbackCause;
+  }
+  for (const flag of ["cutIn", "silent"] as const) {
+    if (value[flag] === undefined) continue;
+    if (value[flag] !== true) return null;
+    turn[flag] = true;
   }
   return turn;
 }
@@ -147,6 +153,11 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("emptyTurns", count),
       ...keep("weakTurns", count),
       ...keep("driftTurns", count),
+      ...keep("chatTurns", count),
+      ...keep(
+        "offered",
+        (value): value is string => typeof value === "string" && value.length <= OFFER_LIMIT,
+      ),
       ...keep("figureTurns", count),
       ...keep("materialTurns", count),
       ...keep("pushyTurns", count),
@@ -157,6 +168,7 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("pitched", flag),
       ...keep("asked", flag),
       ...keep("agreed", flag),
+      ...keep("calledOff", flag),
       ...keep("explained", flag),
       ...keep("purposeAsked", flag),
       ...keep("inviteSent", flag),

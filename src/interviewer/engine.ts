@@ -1,7 +1,8 @@
 import { mockTurn, type Phrase, unheardStep, unreadStep } from "../harness/conversation.ts";
-import { isEchoOf } from "../harness/utterance.ts";
+import { isEchoOf, spokenSlot } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
+import { repliesOnly } from "./interject.ts";
 
 /**
  * The interview live loop, prep/live/post style after DeepInterview (Apache-2.0, see
@@ -27,6 +28,7 @@ export interface InterviewerInput {
 export interface InterviewerReply {
   text: string;
   action: InterviewAction;
+  pick?: string;
 }
 
 export interface Interviewer {
@@ -184,9 +186,12 @@ export async function interviewTurnStep(
 
   if (def.mode === "mock-call" && harness) {
     const spoken = state.turns.flatMap((turn) => turn.prospect.text || []).slice(-3);
-    if (spoken.some((line) => isEchoOf(input.text, line))) {
+    const slot = progress.agreed ? spokenSlot(input.text) : {};
+    const confirms = Boolean(slot.day && slot.time);
+    if (!confirms && spoken.some((line) => isEchoOf(input.text, line))) {
       return unheardStep(state, progress, turnBase, { practice, echo: true });
     }
+    const before = { ...state, turns: repliesOnly(def, state.turns) };
     const phrase: Phrase | null =
       interviewer instanceof FakeInterviewer
         ? null
@@ -196,13 +201,15 @@ export async function interviewTurnStep(
                 def,
                 questionIndex: progress.questionIndex,
                 followUpsUsed: progress.followUpsUsed,
-                recentTurns: state.turns.slice(-RECENT_TURN_LIMIT),
+                recentTurns: before.turns.filter((t) => !t.silent).slice(-RECENT_TURN_LIMIT),
                 candidateText: input.text,
                 grounding,
               }),
               PHRASE_DEADLINE_MS,
             );
-    return mockTurn(def, state, progress, turnBase, input.text, phrase, practice);
+    const step = await mockTurn(def, before, progress, turnBase, input.text, phrase, practice);
+    const turns = [...state.turns, ...step.state.turns.slice(state.turns.length)];
+    return { ...step, state: { ...step.state, turns } };
   }
 
   let reply: InterviewerReply;

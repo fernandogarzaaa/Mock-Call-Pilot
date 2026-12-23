@@ -1,0 +1,408 @@
+import { describe, expect, it } from "vitest";
+import type { InterviewDefinition } from "../interviewer/definition.ts";
+import {
+  FakeInterviewer,
+  freshInterviewState,
+  type Interviewer,
+  type InterviewerReply,
+  interviewTurnStep,
+} from "../interviewer/engine.ts";
+import type { InterviewProgress } from "../types/index.ts";
+import { loadCalls, SYNTHETIC_CALLS } from "./calls.fixture.ts";
+import { transcriptionOutage } from "./conversation.ts";
+
+const { definitions } = loadCalls(SYNTHETIC_CALLS);
+const boats = definitions.get("test-boats-sdr") as InterviewDefinition;
+const cafe = definitions.get("test-cafe-sdr") as InterviewDefinition;
+
+const pitched = { introduced: true, pitched: true };
+const agreed = { ...pitched, asked: true, agreed: true };
+const booked = { ...agreed, slot: { day: "Wednesday, December 9", time: "11 AM" } };
+const invited = { ...booked, inviteSent: true, confirmedTurnIndex: 0 };
+const about = (topic: string) => ({
+  ...pitched,
+  raisedBankIds: ["launching", topic],
+  handledBankIds: ["launching"],
+  openBankIds: [topic],
+});
+
+function model(reply: Partial<InterviewerReply>) {
+  const prompts: string[] = [];
+  const interviewer: Interviewer = {
+    next: async ({ grounding = "" }) => {
+      prompts.push(grounding);
+      return { text: "Hard to say.", action: "follow_up", ...reply };
+    },
+  };
+  return { interviewer, prompts };
+}
+
+async function hears(
+  def: InterviewDefinition,
+  progress: Partial<InterviewProgress>,
+  text: string,
+  interviewer: Interviewer = new FakeInterviewer(),
+) {
+  const state = freshInterviewState(def, "s", "Ada", new Date("2026-12-01T15:30:00Z"));
+  if (state.interview) Object.assign(state.interview, progress);
+  return interviewTurnStep(def, state, { text }, 1000, interviewer);
+}
+const says = async (...args: Parameters<typeof hears>) => (await hears(...args)).displayText;
+
+describe("once the meeting is agreed", () => {
+  it.each([
+    "What's the best email to send the invite to?",
+    "And which email do I send the calendar invite to?",
+    "Can I have your email so I can send the calendar invite?",
+  ])("gives the email when asked where the invite goes: %s", async (text) => {
+    const step = await hears(boats, booked, text);
+    expect(step.displayText).toBe("theo@saltgrass.example");
+    expect(step.state.interview?.inviteSent).toBeFalsy();
+  });
+
+  it("corrects an address that was read back wrong, and accepts the right one", async () => {
+    const wrong = await hears(boats, booked, "Got it, theo at salty grass dot com, right?");
+    expect(wrong.displayText).toBe("No, theo@saltgrass.example");
+    expect(wrong.state.interview?.confirmedTurnIndex).toBeUndefined();
+  });
+
+  it.each([
+    "Did you see it pop up yet on your end?",
+    "So, is it there?",
+    "did you receive the invite",
+    "Is that a yes, you accepted it?",
+    "do you have the invite now yes or no",
+  ])("says yes when asked again about an invite it has: %s", async (text) => {
+    for (const def of [boats, cafe]) {
+      expect(await says(def, invited, text)).toMatch(/it's here|see it|got it|accept/);
+    }
+  });
+
+  it("does not claim an invite nobody sent", async () => {
+    expect(await says(boats, booked, "Is it there, in your inbox?")).toMatch(
+      /^(?:Nothing here yet|I don't see|Not yet)/,
+    );
+  });
+
+  it("keeps the meeting when the day is only mentioned", async () => {
+    const step = await hears(
+      boats,
+      invited,
+      "So on Wednesday we'll look at how you take bookings today. Anything you want us to have ready?",
+    );
+    expect(step.displayText).toBe("Nope, nothing from me.");
+    expect(step.state.interview?.slot).toEqual(booked.slot);
+  });
+
+  it("still moves it when asked to", async () => {
+    const step = await hears(boats, invited, "Can we do Friday the 11th at 4 PM instead?");
+    expect(step.displayText).toBe("Friday at 4 PM, once the boats are in.");
+  });
+
+  it("answers a question that comes after the goodbye", async () => {
+    const { interviewer } = model({ text: "Just me, I think." });
+    const text = "Thank you, bye... oh wait, is it only you, or somebody from your crew too?";
+    const step = await hears(boats, { ...invited, explained: true }, text, interviewer);
+    expect(step.displayText).toBe("Just me, I think.");
+    expect(step.ended).toBe(false);
+    expect((await hears(boats, { ...invited, explained: true }, "Thank you, bye!")).ended).toBe(
+      true,
+    );
+  });
+
+  it("agrees with a correct recap and corrects a wrong time zone", async () => {
+    expect(await says(boats, invited, "Wednesday, 11 AM. Did I get that right?")).toBe(
+      "Yep, that's right.",
+    );
+    expect(await says(boats, invited, "And that's Eastern time, right?")).toBe("No, Pacific.");
+    expect(await says(boats, invited, "Is that 11 your time, Pacific, or Eastern?")).toBe(
+      "Pacific.",
+    );
+  });
+
+  it("does not take a repeated time for its own echo", async () => {
+    const state = freshInterviewState(cafe, "s", "Ada", new Date("2026-12-01T15:30:00Z"));
+    Object.assign(state.interview ?? {}, booked);
+    state.turns.push({
+      index: 1,
+      clientMs: 1,
+      candidateText: "Wednesday at eleven AM?",
+      prospect: { lineId: null, text: "Wednesday at eleven AM, I'll chalk it on the wall." },
+    });
+    const text = { text: "Wednesday at eleven AM." };
+    const step = await interviewTurnStep(cafe, state, text, 2000, new FakeInterviewer());
+    expect(step.displayText).not.toContain("catch that");
+  });
+});
+
+describe("ordinary sentences after the booking", () => {
+  it.each([
+    "You should get an email from Ravi with the calendar invite.",
+    "I got your email address, so I'm sending the invite now.",
+  ])("hears that the invite is on its way: %s", async (text) => {
+    const step = await hears(cafe, booked, text);
+    expect(step.state.interview?.confirmedTurnIndex).toBe(1);
+  });
+
+  it.each([
+    "You won't be the first shop we've helped, so don't worry.",
+    "I don't want to take more of your time today.",
+    "Ravi can't stay past 11:30, by the way.",
+    "You keep the notes even if you never call us again.",
+  ])("does not cancel anything: %s", async (text) => {
+    const { state } = await hears(boats, invited, text);
+    expect(state.interview).toMatchObject({ agreed: true, slot: booked.slot });
+  });
+
+  it("still gives up a time the candidate withdraws", async () => {
+    const step = await hears(boats, invited, "Wednesday at 11 AM doesn't work for Ravi, sorry.");
+    expect(step.displayText).toBe("Alright. What would work instead?");
+  });
+
+  it("does not correct somebody else's address, or recite its own unasked", async () => {
+    const theirs = await says(boats, booked, "It comes from ravi at tidebook dot com.");
+    expect(theirs).not.toContain("theo@");
+    const { interviewer } = model({ text: "It is blowing." });
+    const check = "Please check your email and hit accept. How's the wind over there?";
+    expect(await says(boats, { ...booked, inviteSent: true }, check, interviewer)).toBe(
+      "My pocket buzzed. I pressed yes. It is blowing.",
+    );
+  });
+
+  it.each(["Yep, just got the invite.", "Actually, I think I'll pass on this.", "Friday at noon."])(
+    "does not let the model change what was booked: %s",
+    async (text) => {
+      const { interviewer } = model({ text });
+      const asks = "Anything on your mind about the day itself, or the crew?";
+      expect(await says(boats, booked, asks, interviewer)).not.toContain(text);
+    },
+  );
+
+  it("keeps the answer when the model adds a question", async () => {
+    const { interviewer } = model({ text: "Seals, mostly. Do you kayak?" });
+    const asks = "What do people like to see out there on the water?";
+    expect(await says(boats, invited, asks, interviewer)).toBe("Seals, mostly.");
+  });
+});
+
+describe("hearing a time", () => {
+  it("does not mix up two offers, or take a number of openings for an hour", async () => {
+    expect(await says(cafe, agreed, "thursday ten or um friday two pm")).toBe(
+      "Thursday at ten, I'll chalk it on the wall.",
+    );
+    expect(await says(cafe, agreed, "I have two afternoon slots, Tuesday or Wednesday")).toBe(
+      "What time on Tuesday?",
+    );
+  });
+
+  it("remembers the times offered before the last concern", async () => {
+    const offer =
+      "Sure, it hangs on a hook. Tuesday at 10 AM or Thursday at 2 PM, which is easier?";
+    const last = { ...pitched, raisedBankIds: ["own-washer", "moving-soon"] };
+    const done = { ...last, handledBankIds: ["own-washer", "moving-soon"], openBankIds: [] };
+    const first = await hears(cafe, done, offer);
+    expect(first.state.interview?.agreed).toBeFalsy();
+    const { interviewer } = model({ text: "Right.", action: "next_question" });
+    const second = await hears(
+      cafe,
+      first.state.interview ?? {},
+      "We tag every towel and count them both ways, and there is no bin at all.",
+      interviewer,
+    );
+    expect(second.displayText).toContain("Go on then, come and measure. Tuesday at 10 AM");
+  });
+
+  it("answers the time zone and still picks a time", async () => {
+    const text =
+      "Wednesday the 9th at 11 or Friday the 11th at 4, you pick. Is that Eastern for you?";
+    expect(await says(boats, agreed, text)).toBe(
+      "Wednesday at 11 AM, once the boats are in. No, Pacific.",
+    );
+    expect(await says(boats, agreed, "What time zone are you in?")).toBe("Pacific.");
+  });
+
+  it.each([
+    ["Wednesday the 9th at 11 AM, or Friday the 11th at 4 PM, which is easier?", "Wednesday"],
+    ["Wednesday, December ninth, eleven A M, or Friday the eleventh at four", "Wednesday"],
+    ["I have Friday the 11th at 4 PM", "Friday"],
+  ])("finds the one it can do: %s", async (text, day) => {
+    const step = await hears(boats, agreed, text);
+    expect(step.displayText).toContain(`${day} at `);
+    expect(step.state.interview?.slot?.day).toContain(day);
+  });
+
+  it("still refuses a date it cannot do", async () => {
+    expect(await says(boats, agreed, "How about Wednesday the 16th at 11 AM?")).toBe(
+      "I'm on the water then. Next?",
+    );
+  });
+
+  it("hears half past ten without the word in", async () => {
+    expect(await says(cafe, agreed, "tuesday ten thirty morning")).toBe(
+      "Tuesday at ten thirty in the morning, I'll chalk it on the wall.",
+    );
+  });
+});
+
+describe("a question the script has no line for", () => {
+  it("is answered, not met with the same concern again", async () => {
+    const { interviewer } = model({ text: "She does it at the weekend, mostly." });
+    const text = "And how does she like looking after the spreadsheet?";
+    const step = await hears(boats, about("own-spreadsheet"), text, interviewer);
+    expect(step.displayText).toBe("She does it at the weekend, mostly.");
+    expect(step.state.interview?.openBankIds).toEqual(["own-spreadsheet"]);
+  });
+
+  it("gets the prepared answer when the model says one fits", async () => {
+    const { interviewer, prompts } = model({ pick: "boat-count" });
+    expect(await says(boats, pitched, "And your little navy, big or small?", interviewer)).toBe(
+      "Thirty kayaks and a canoe nobody likes.",
+    );
+    expect(prompts[0]).toContain('boat-count: "Thirty kayaks');
+  });
+
+  it("allows some small talk, then asks what it has to do with the call", async () => {
+    const { interviewer } = model({ text: "Windy, mostly." });
+    let progress: Partial<InterviewProgress> = pitched;
+    const said: string[] = [];
+    for (const text of [
+      "Which country would you love to visit someday?",
+      "Which football team do you follow these days?",
+      "Which singer do you like the most, then?",
+    ]) {
+      const step = await hears(boats, progress, text, interviewer);
+      said.push(step.displayText);
+      progress = step.state.interview ?? {};
+    }
+    expect(said.slice(0, 2)).toEqual(["Windy, mostly.", "Windy, mostly."]);
+    expect(said[2]).not.toBe("Windy, mostly.");
+  });
+});
+
+describe("judging an answer", () => {
+  it("raises the concern that is due after a pitch that ends in a question", async () => {
+    const { interviewer } = model({ text: "Some days." });
+    const text = "We make a booking page for small tour shops. Do you get two parties at once?";
+    const shown = { ...pitched, raisedBankIds: ["launching"], handledBankIds: ["launching"] };
+    expect(await says(boats, shown, text, interviewer)).toBe(
+      "Some days. My daughter built us a spreadsheet for that.",
+    );
+  });
+
+  it("asks the model once a turn, and says what it wrote", async () => {
+    const good = "The sheet stays, and nobody lands two families on the same boat.";
+    for (const text of [good, `${good} Who looks after it?`]) {
+      const { interviewer, prompts } = model({
+        text: "Yeah, a double booking did happen.",
+        action: "next_question",
+      });
+      const step = await hears(boats, about("own-spreadsheet"), text, interviewer);
+      expect(prompts).toHaveLength(1);
+      expect(step.displayText).toContain("a double booking did happen");
+      expect(step.state.interview?.handledBankIds).toEqual(["launching", "own-spreadsheet"]);
+    }
+  });
+
+  it("does not call a good answer a pitch because of one word", async () => {
+    const text = "It isn't better than her sheet, it stops two people taking the same boat.";
+    const good = model({ text: "Fair, that has happened.", action: "next_question" });
+    expect(await says(boats, about("own-spreadsheet"), text, good.interviewer)).toBe(
+      "Fair, that has happened.",
+    );
+    const poor = model({ action: "follow_up" });
+    expect(await says(boats, about("own-spreadsheet"), text, poor.interviewer)).toBe(
+      "Careful. That sheet is family.",
+    );
+  });
+
+  it("keeps a concern about the meeting until there is a meeting to be concerned about", async () => {
+    const text = "Any concerns so far?";
+    const asked = {
+      ...pitched,
+      raisedBankIds: ["launching", "own-spreadsheet"],
+      handledBankIds: ["launching", "own-spreadsheet"],
+    };
+    const step = await hears(boats, asked, text);
+    expect(step.state.interview?.raisedBankIds).not.toContain("watch-video");
+  });
+});
+
+describe("picking up", () => {
+  it.each(["Theo? Theo Marsh?", "Theo Marsh?"])("knows its own name: %s", async (text) => {
+    expect(await says(boats, {}, text)).toBe("That's me. Who've I got?");
+  });
+
+  it("does not take a question about the business for how are you", async () => {
+    const { interviewer } = model({ text: "On that sheet." });
+    const text = "I'm curious, how are you folks keeping track of bookings today?";
+    expect(await says(boats, pitched, text, interviewer)).not.toContain("Doing alright");
+  });
+});
+
+it("still sees a speech-to-text outage when the prospect filled a silence in between", () => {
+  const state = freshInterviewState(boats, "s", "Ada", new Date("2026-12-01T15:30:00Z"));
+  const turn = { clientMs: 1, candidateText: "", prospect: { lineId: null, text: "Hello?" } };
+  state.turns.push(
+    { ...turn, index: 1, fallbackCause: "stt_error" },
+    { ...turn, index: 2, silent: true },
+    { ...turn, index: 3, fallbackCause: "stt_error" },
+  );
+  expect(transcriptionOutage(state)).toBe(true);
+});
+
+describe("the last slips from the replayed calls", () => {
+  it.each(["Wednesday the 9th at 11, Central", "Friday the 11th at 4 Central"])(
+    "hears a time zone, not an amount in cents: %s",
+    async (when) => {
+      const step = await hears(boats, pitched, `Can I get you ten minutes, ${when}?`);
+      expect(boats.harness?.figures?.lines).not.toContain(step.displayText);
+      expect(step.state.interview?.figureTurns ?? 0).toBe(0);
+    },
+  );
+
+  it("still doubts a real amount", async () => {
+    const step = await hears(boats, pitched, "It's only 85 cents a booking.");
+    expect(step.state.interview?.figureTurns).toBe(1);
+  });
+
+  it("does not accept an invite that went to the wrong address", async () => {
+    const step = await hears(
+      boats,
+      booked,
+      "So that's theo at salty grass dot com. I just sent it. Can you open it and hit accept?",
+    );
+    expect(step.displayText).toBe("No, theo@saltgrass.example");
+    expect(step.state.interview?.inviteSent).toBeFalsy();
+  });
+
+  it("does not call an address right when it cannot follow it", async () => {
+    const text =
+      "Let me read that back, theo at salty grass, all one word, dot com. Is that right?";
+    expect(await says(boats, booked, text)).toBe("No, theo@saltgrass.example");
+  });
+
+  it("gives the email when it is asked for in the middle of a sentence", async () => {
+    const text = "okay. i will send you invite in the email, what is your email sir";
+    const step = await hears(boats, booked, text);
+    expect(step.displayText).toBe("theo@saltgrass.example");
+    expect(step.state.interview?.inviteSent).toBeFalsy();
+  });
+
+  it("says it accepted when asked about accepting", async () => {
+    expect(await says(boats, invited, "so you accept already sir? or not yet")).toMatch(/accept/i);
+  });
+
+  it("answers the question asked, not the words around it", async () => {
+    const text = "I know you have people on the dock. So how many boats are out there?";
+    const line = await says(boats, { ...pitched, raisedBankIds: ["launching"] }, text);
+    expect(line).toContain("Thirty kayaks");
+    expect(line).not.toContain("Four guides");
+  });
+
+  it("moves the meeting when the caller corrects the day", async () => {
+    const text = "Wait, sorry, wrong day, I meant Friday the 11th at 4 PM.";
+    const step = await hears(boats, invited, text);
+    expect(step.displayText).toBe("Friday at 4 PM, once the boats are in.");
+    expect(await says(boats, pitched, "Oh, sorry, wrong number.")).toMatch(/trying to reach/);
+  });
+});
