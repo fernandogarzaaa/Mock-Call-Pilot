@@ -1,4 +1,5 @@
 import { callOutcome } from "../interviewer/callFacts.ts";
+import { mustRedo } from "../interviewer/rules.ts";
 import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, EndReason, SessionState } from "../types/index.ts";
 
@@ -33,6 +34,10 @@ const wasEmpty = (turn: CallTurn): boolean =>
 
 function howItEnded(state: SessionState): string | null {
   if (state.endReason === undefined) return null;
+  if (state.line === "dropped") return "The line dropped before the call was finished";
+  if (state.line === "held" && state.endReason === "candidate_ended") {
+    return "The candidate ended the call";
+  }
   const last = state.turns[state.turns.length - 1];
   if (state.endReason === "prospect_ended" && last && wasLost(last)) {
     return "Ended because our side could not hear the candidate";
@@ -117,6 +122,7 @@ export function callGlance(state: SessionState): CallGlance {
   const silent = taken.filter(isSilent).length;
   return {
     ...meeting(state),
+    ...(mustRedo(state) ? { headline: "Line dropped, can redo", tone: "part" as const } : {}),
     ended: howItEnded(state),
     lengthMs: callLength(state),
     answers: taken.length - silent,
@@ -140,6 +146,8 @@ export function unscoredReason(
   nowMs: number,
 ): string | null {
   if (card?.status === "scored") return null;
+  if (mustRedo(state))
+    return "Not scored: the line dropped, so the candidate can take the call again";
   const problem = card?.unavailableReason;
   if (problem !== undefined) {
     if (/ended too early/.test(problem)) return "Not scored: the call ended too early to grade";

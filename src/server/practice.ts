@@ -148,6 +148,7 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("handledBankIds", ids),
       ...keep("openBankIds", ids),
       ...keep("reaskedBankIds", ids),
+      ...keep("askedBankIds", ids),
       ...keep("onceIds", ids),
       ...keep("currentBankId", short),
       ...keep("emptyTurns", count),

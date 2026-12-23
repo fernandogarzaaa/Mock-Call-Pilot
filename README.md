@@ -133,6 +133,18 @@ recommendation, score again, allow a retake or make a review link for one call. 
 logged with a name and a reason. Everything a candidate leaves is deleted after
 `gaps.retentionDays`; the server checks when it starts and every six hours.
 
+### Hiring rules
+
+`src/interviewer/rules.ts` holds three rules, each switched off by setting it to `false`:
+
+- `advanceNeedsMeeting`: a mock call with no meeting booked is held, whatever its score. The scorer
+  reads whether one was booked from what both people meant and must quote the prospect. Without a
+  usable quote the app's own notes of the call decide.
+- `droppedLineIsRedone`: a call whose line dropped is saved but not scored, and the candidate can
+  take it again. The line counts as dropped when the candidate's answer could not reach the server
+  and they ended the call before it came back. End Call on a working line is hanging up.
+- `oneFinal`: any other finished call with a complete recording is the candidate's one final.
+
 ### Synthetic separation gate
 
 Before a definition scores real candidates, run the synthetic harness:
@@ -147,6 +159,16 @@ pass) with at least 1.5 points between neighbouring personas. With
 `ANTHROPIC_API_KEY` set it calls the real scorer; without one it runs a deterministic
 stub and says so in the report. A stubbed pass proves the pipeline and transcript
 spread, never model judgement. The real run is the go-live gate.
+
+To check a mock call's scoring against grades people agreed on beforehand, keep the sample
+calls, `expected.json` and the clients' definitions outside this repository and run:
+
+```bash
+SCORING_CASES_DIR=/path/to/cases CLIENT_SCRIPTS_DIR=/path/to/definitions node scripts/scoring-check.ts
+```
+
+That lists the calls and estimates the cost, and sends nothing. Add `--live` to score them with
+Claude. It costs money, and it stops at `--max-cost` dollars (2 unless you say otherwise).
 
 ## Checks
 

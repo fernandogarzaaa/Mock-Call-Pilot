@@ -115,6 +115,7 @@ export interface InterviewProgress {
   confirmPending?: boolean;
   openBankIds?: string[];
   reaskedBankIds?: string[];
+  askedBankIds?: string[];
   currentBankId?: string;
   slot?: { day?: string; time?: string };
   awaitingSlot?: boolean;
@@ -222,6 +223,7 @@ export interface SessionState {
   confirmedTurnIndex?: number;
   recordingCheck?: RecordingCheck;
   duplicateFinal?: boolean;
+  line?: "held" | "dropped";
   attempt?: number;
   build?: BuildStamp;
 }
@@ -252,6 +254,7 @@ export interface Transcript {
   prospectAudio?: { key: string; mime: string };
   confirmedTurnIndex?: number;
   recordingCheck?: RecordingCheck;
+  line?: SessionState["line"];
 }
 export type TurnBase = Pick<CallTurn, "index" | "clientMs" | "candidateText">;
 

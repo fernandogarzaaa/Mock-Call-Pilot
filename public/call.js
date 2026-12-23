@@ -126,6 +126,8 @@ const state = {
   warning: "",
   stopped: false,
   harnessInterrupted: false,
+  lineLost: false,
+  redo: false,
   cutIn: null,
   cuttingIn: null,
   noticesSilence: false,
@@ -567,11 +569,30 @@ const views = {
               "We saved what you did. Keep this link in case the hiring team asks for it.",
             ),
           ]
-        : [
-            h("div", { className: "tick-mark", "aria-hidden": "true" }),
-            h("h1", {}, copy.doneHeading),
-            h("p", {}, copy.doneLine),
-          ]),
+        : state.redo
+          ? [
+              h("h1", {}, "Your connection dropped"),
+              h(
+                "p",
+                { role: "alert" },
+                "This call won't be scored and doesn't count as your final. When your connection is steady, start it again.",
+              ),
+              h(
+                "button",
+                { type: "button", className: "primary", onclick: () => location.reload() },
+                "Take the call again",
+              ),
+              h(
+                "p",
+                {},
+                "We saved what you did. Keep this link in case the hiring team asks for it.",
+              ),
+            ]
+          : [
+              h("div", { className: "tick-mark", "aria-hidden": "true" }),
+              h("h1", {}, copy.doneHeading),
+              h("p", {}, copy.doneLine),
+            ]),
       ...(state.warning ? [h("p", { className: "error", role: "alert" }, state.warning)] : []),
       h("div", { className: "link-row" }, link, copyButton),
     );
@@ -1101,6 +1122,8 @@ function resetCall() {
   state.timing = null;
   state.warning = "";
   state.harnessInterrupted = false;
+  state.lineLost = false;
+  state.redo = false;
   state.cutIn = null;
   state.cuttingIn = null;
   state.noticesSilence = false;
@@ -1697,6 +1720,7 @@ async function submitPending() {
 
   if (status === 200 && typeof body?.text === "string") {
     state.pending = null;
+    state.lineLost = false;
     if (body.progress) state.progress = body.progress;
     updateProgress();
     state.turnIndex = turn.index + 1;
@@ -1714,12 +1738,14 @@ async function submitPending() {
   const next = onTurnError(status, body, turn.resent);
   if (next.action === "upload") {
     state.pending = null;
+    state.lineLost = false;
     setStatus("");
     beginFinish("candidate_ended");
   } else if (next.action === "resend") {
     turn.resent = true;
     await submitPending();
   } else {
+    state.lineLost = true;
     setStatus(next.message);
   }
 }
@@ -1749,9 +1775,13 @@ async function sendLastWords() {
   if (!turn || !cfg.voiceHarness) return;
   const form = turnForm(turn);
   form.append("last", "1");
-  await postWithRetry(fetchWithin(TURN_TIMEOUT_MS), `/api/s/${state.id}/turn`, form, 2).catch(
-    () => null,
-  );
+  const response = await postWithRetry(
+    fetchWithin(TURN_TIMEOUT_MS),
+    `/api/s/${state.id}/turn`,
+    form,
+    2,
+  ).catch(() => null);
+  if (!response || response.status >= 500) state.lineLost = true;
 }
 
 async function beginFinish(reason) {
@@ -1825,6 +1855,7 @@ function endForm(chunked) {
   const form = new FormData();
   form.append("mime", type);
   form.append("reason", state.reason);
+  form.append("line", state.lineLost ? "dropped" : "held");
   form.append("voice", JSON.stringify(state.voiceLog));
   form.append("manifest", JSON.stringify(state.manifest));
   if (state.trackCheck) form.append("trackCheck", JSON.stringify(state.trackCheck));
@@ -1859,9 +1890,10 @@ async function upload() {
   const result = response?.ok ? await response.json().catch(() => null) : null;
   if (typeof result?.url === "string") {
     state.link = result.url;
+    state.redo = result.redo === true;
     state.stopped = Boolean(result.incompleteReasons?.includes("transcription_failed"));
     state.warning =
-      result.receipt === "incomplete" && !state.stopped
+      result.receipt === "incomplete" && !state.stopped && !state.redo
         ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
         : "";
     go({ type: "uploaded" });
