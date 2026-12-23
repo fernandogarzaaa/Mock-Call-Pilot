@@ -86,6 +86,7 @@ async function talk(
   start: SessionState,
   lines: (string | TurnInput)[],
   interviewer: Interviewer = new FakeInterviewer(),
+  practice = false,
 ) {
   let state = start;
   const said: string[] = [];
@@ -97,6 +98,8 @@ async function talk(
       typeof line === "string" ? { text: line } : line,
       1000,
       interviewer,
+      true,
+      practice,
     );
     state = step.state;
     said.push(step.displayText);
@@ -282,6 +285,34 @@ describe("listening", () => {
     const silence = await talk(town, freshInterviewState(town, "s", "Ada", NOW), ["", "", ""]);
     expect(silence.state.endReason).toBeUndefined();
     expect(silence.state.interview?.raisedBankIds).toEqual([]);
+  });
+
+  it("practice unheard loop escalates across causes and ends at three", async () => {
+    const { state, said } = await talk(
+      town,
+      freshInterviewState(town, "s", "Ada", NOW),
+      ["", "uh", { sttError: "stt_error" }, ""],
+      new FakeInterviewer(),
+      true,
+    );
+    expect(said).toHaveLength(3);
+    expect(said[1]).toContain("Check your microphone");
+    expect(said[2]).toContain("end this call");
+    expect(state.endReason).toBe("prospect_ended");
+    expect(state.interview?.emptyTurns).toBe(3);
+  });
+
+  it("final unheard turns get a mic check and never hang up", async () => {
+    const { state, said } = await talk(town, freshInterviewState(town, "s", "Ada", NOW), [
+      "",
+      "thank you for watching",
+      { sttError: "stt_timeout" },
+      "",
+    ]);
+    expect(said[1]).toContain("Check your microphone");
+    expect(said[3]).toContain("Check your microphone");
+    expect(state.endReason).toBeUndefined();
+    expect(state.interview?.emptyTurns).toBe(4);
   });
 
   it("speech resets the count of silent turns", async () => {

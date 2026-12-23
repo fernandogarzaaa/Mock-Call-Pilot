@@ -166,10 +166,10 @@ export function loadConfig(dir: string, env: Record<string, string | undefined>)
     const groqKeyNeeded = env.STT === "groq" || env.TTS === "groq";
     if (env.STT === "fake") {
       problems.push("env.STT: fake speech-to-text is not allowed in live mode");
-    } else if (env.STT !== "groq" && !env.ELEVENLABS_API_KEY) {
+    } else if (env.STT !== "groq" && env.STT !== "deepgram" && !env.ELEVENLABS_API_KEY) {
       problems.push("env.ELEVENLABS_API_KEY: not set");
     }
-    if (env.TTS === "deepgram" && !env.DEEPGRAM_API_KEY) {
+    if ((env.TTS === "deepgram" || env.STT === "deepgram") && !env.DEEPGRAM_API_KEY) {
       problems.push("env.DEEPGRAM_API_KEY: not set");
     }
     if (env.STORAGE === "r2") {

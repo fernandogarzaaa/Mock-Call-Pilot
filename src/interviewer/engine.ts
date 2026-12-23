@@ -1,4 +1,4 @@
-import { mockTurn, type Phrase, unheardLine } from "../harness/conversation.ts";
+import { mockTurn, type Phrase, unheardStep } from "../harness/conversation.ts";
 import { isEchoOf } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
@@ -124,6 +124,7 @@ export async function interviewTurnStep(
   clientMs: number,
   interviewer: Interviewer,
   harness = true,
+  practice = false,
 ): Promise<{ state: SessionState; displayText: string; ended: boolean }> {
   const progress = state.interview;
   if (!progress) throw new Error("interviewTurnStep on a session with no interview progress");
@@ -164,19 +165,11 @@ export async function interviewTurnStep(
 
   if (def.mode === "mock-call" && (!("text" in input) || input.text.trim() === "")) {
     const heardNothing = "text" in input;
-    const emptyTurns = (progress.emptyTurns ?? 0) + (heardNothing ? 1 : 0);
-    const cause = heardNothing ? "empty" : input.sttError;
-    const text = unheardLine(state, heardNothing ? def.harness?.silence : undefined);
-    const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, fallbackCause: cause };
-    return {
-      state: {
-        ...state,
-        turns: [...state.turns, turn],
-        interview: { ...progress, emptyTurns },
-      },
-      displayText: text,
-      ended: false,
-    };
+    return unheardStep(state, progress, turnBase, {
+      practice,
+      silence: heardNothing ? def.harness?.silence : undefined,
+      fallbackCause: heardNothing ? "empty" : input.sttError,
+    });
   }
   if (!("text" in input) || input.text.trim() === "") {
     // Nothing understood. Ask the next scripted question rather than burning a follow-up
@@ -193,13 +186,7 @@ export async function interviewTurnStep(
   if (def.mode === "mock-call" && harness) {
     const spoken = state.turns.flatMap((turn) => turn.prospect.text || []).slice(-3);
     if (spoken.some((line) => isEchoOf(input.text, line))) {
-      const text = unheardLine(state);
-      const turn: CallTurn = { ...turnBase, prospect: { lineId: null, text }, echo: true };
-      return {
-        state: { ...state, turns: [...state.turns, turn], interview: { ...progress } },
-        displayText: text,
-        ended: false,
-      };
+      return unheardStep(state, progress, turnBase, { practice, echo: true });
     }
     const phrase: Phrase | null =
       interviewer instanceof FakeInterviewer
@@ -216,7 +203,7 @@ export async function interviewTurnStep(
               }),
               PHRASE_DEADLINE_MS,
             );
-    return mockTurn(def, state, progress, turnBase, input.text, phrase);
+    return mockTurn(def, state, progress, turnBase, input.text, phrase, practice);
   }
 
   let reply: InterviewerReply;

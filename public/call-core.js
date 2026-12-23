@@ -129,7 +129,7 @@ export const MIC_CHECK_PATIENCE_MS = 6000;
  * Anything that is not a device id (a click event, say) means the default.
  */
 export function micConstraints(deviceId) {
-  const audio = { echoCancellation: true, noiseSuppression: true, autoGainControl: true };
+  const audio = { echoCancellation: true, noiseSuppression: false, autoGainControl: true };
   if (typeof deviceId !== "string" || deviceId === "") return { audio };
   return { audio: { ...audio, deviceId: { exact: deviceId } } };
 }
@@ -439,7 +439,7 @@ export function createNoiseFloor(startDb = -52) {
 
 export function createEndpointer({
   marginDb = 10,
-  silenceMs = 900,
+  silenceMs = 1200,
   minSpeechMs = 400,
   noise = createNoiseFloor(),
 } = {}) {
@@ -450,8 +450,8 @@ export function createEndpointer({
   let lastAt = null;
   let lastVoicedAt = null;
   const pauseFor = (spokenMs) => {
-    if (spokenMs > 4000) return silenceMs + 250;
-    return spokenMs < 1500 ? Math.min(silenceMs, 700) : silenceMs;
+    if (spokenMs > 4000) return silenceMs + 400;
+    return spokenMs < 1500 ? Math.min(silenceMs, 1000) : silenceMs;
   };
   return {
     get lastVoicedAt() {
@@ -472,12 +472,12 @@ export function createEndpointer({
       noise.feed(db, nowMs);
       const threshold = this.thresholdDb;
       if (prospectSpeaking && !inSpeech) {
-        if (db < threshold + 7) {
+        if (db < threshold + 10) {
           bargeMs = 0;
           return null;
         }
         bargeMs += dt;
-        if (bargeMs < 300) return null;
+        if (bargeMs < 450) return null;
         inSpeech = true;
         lastVoicedAt = nowMs;
         speechMs = bargeMs;
@@ -525,7 +525,13 @@ export function fetchWithin(ms, fetchFn = (url, init) => fetch(url, init)) {
 export function turnAfterSpeech(event, prospectLine) {
   if (event === "speech_end") return "send";
   if (event !== "too_short") return null;
-  return /\?["')\]]*\s*$/.test(prospectLine ?? "") ? "send" : "discard";
+  const line = prospectLine ?? "";
+  if (
+    /didn'?t catch|cut out|line dropped|missed that|breaking up|check your microphone/i.test(line)
+  ) {
+    return "discard";
+  }
+  return /\?["')\]]*\s*$/.test(line) ? "send" : "discard";
 }
 
 export function tailWaitMs(lastVoicedAt, nowMs) {

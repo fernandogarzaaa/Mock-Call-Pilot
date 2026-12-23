@@ -750,6 +750,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             clientMs,
             interviewer,
             harnessFor(state),
+            true,
           )
       : await turnStep(
           config.script,
@@ -772,6 +773,19 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
     if (harnessFor(state)) result.timing = timing(heardAt);
+    console.info(
+      JSON.stringify({
+        event: "practice_turn",
+        definitionId: practice.interview?.definitionId ?? null,
+        audioBytes: audio.byteLength,
+        mime,
+        transcriptChars: "text" in input ? input.text.length : 0,
+        fallbackCause:
+          "text" in input ? (input.text.trim() === "" ? "empty" : null) : input.sttError,
+        emptyTurns: step.state.interview?.emptyTurns ?? null,
+        ended: step.ended,
+      }),
+    );
     return c.json(result);
   });
 

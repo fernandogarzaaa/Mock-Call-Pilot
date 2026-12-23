@@ -471,28 +471,28 @@ describe("the sound check", () => {
 describe("micConstraints", () => {
   it("asks for the default microphone unless a device id string is given", () => {
     expect(micConstraints()).toEqual({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
     expect(micConstraints("")).toEqual({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
     expect(micConstraints(null)).toEqual({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
   });
   it("ignores a click event passed in by a button handler", () => {
     expect(micConstraints({ type: "click", target: {} })).toEqual({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
     expect(micConstraints(7)).toEqual({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      audio: { echoCancellation: true, noiseSuppression: false, autoGainControl: true },
     });
   });
   it("asks for exactly the chosen microphone", () => {
     expect(micConstraints("abc123")).toEqual({
       audio: {
         echoCancellation: true,
-        noiseSuppression: true,
+        noiseSuppression: false,
         autoGainControl: true,
         deviceId: { exact: "abc123" },
       },
@@ -574,7 +574,8 @@ describe("voice harness core", () => {
     expect(vad2.feed(-42, 0, true)).toBe(null);
     expect(vad2.feed(-30, 100, true)).toBe(null);
     vad2.feed(-30, 250, true);
-    expect(vad2.feed(-30, 450, true)).toBe("barge_in");
+    expect(vad2.feed(-30, 400, true)).toBeNull();
+    expect(vad2.feed(-30, 550, true)).toBe("barge_in");
     expect(splitSentences("One. Two? Three")).toEqual(["One.", "Two?", "Three"]);
     expect(latencySummary([100, 200, 300]).p50).toBe(200);
     const manifest = [
@@ -612,7 +613,8 @@ describe("silence does not auto-start turns", async () => {
     expect(endpointer.feed(-30, 100)).toBe("speech_start");
     endpointer.feed(-30, 400);
     expect(endpointer.feed(-60, 1000)).toBeNull();
-    expect(endpointer.feed(-60, 2000)).toBe("speech_end");
+    expect(endpointer.feed(-60, 1300)).toBeNull();
+    expect(endpointer.feed(-60, 1500)).toBe("speech_end");
     expect(endpointer.feed(-60, 5000)).toBeNull();
   });
 });
@@ -713,9 +715,9 @@ describe("hearing the candidate", async () => {
       const events = run(endpointer, [...speech(-20, seconds), ...hold(-70, 3)]);
       return events[1][1] - endpointer.lastVoicedAt;
     };
-    expect(pause(0.9)).toBe(700);
-    expect(pause(3)).toBe(900);
-    expect(pause(8)).toBe(1200);
+    expect(pause(0.9)).toBe(1000);
+    expect(pause(3)).toBe(1200);
+    expect(pause(8)).toBe(1600);
   });
 
   it("sends a one-word yes only when the prospect asked something", () => {
@@ -726,6 +728,9 @@ describe("hearing the candidate", async () => {
     ]);
     expect(short[0]).toBe("too_short");
     expect(turnAfterSpeech("too_short", "Just to confirm, Thursday at 10am?")).toBe("send");
+    expect(turnAfterSpeech("too_short", "Sorry, I didn't catch that. Say that again?")).toBe(
+      "discard",
+    );
     expect(turnAfterSpeech("too_short", "We already use Xpress.")).toBe("discard");
     expect(turnAfterSpeech("speech_end", "Okay.")).toBe("send");
     expect(turnAfterSpeech(null, "Who is this?")).toBeNull();

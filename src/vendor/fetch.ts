@@ -31,7 +31,12 @@ export async function fetchWithOneRetry(url: string, init: RequestInit): Promise
     return attempt();
   }
   if (response.status !== 429 && response.status < 500) return response;
-  const wait = retryAfterMs(response.headers.get("retry-after")) ?? DEFAULT_WAIT_MS;
+  const retryAfter = retryAfterMs(response.headers.get("retry-after"));
+  // A 429 with no short retry-after is a quota cap. Retrying burns the same counter.
+  if (response.status === 429 && (retryAfter === null || retryAfter > LONGEST_WAIT_MS)) {
+    return response;
+  }
+  const wait = retryAfter ?? DEFAULT_WAIT_MS;
   if (wait > LONGEST_WAIT_MS) return response;
   await response.body?.cancel().catch(() => undefined);
   await sleep(wait);

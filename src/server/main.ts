@@ -10,6 +10,7 @@ import { ClaudePicker } from "../picker/claude.ts";
 import { FakePicker } from "../picker/fake.ts";
 import { systemPrompt } from "../picker/prompt.ts";
 import { buildStorage, type Env, requireEnv } from "../storage/build.ts";
+import { DeepgramTranscriber, FallbackTranscriber } from "../stt/deepgram.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
 import { GroqTranscriber } from "../stt/groq.ts";
 import { ScribeTranscriber } from "../stt/scribe.ts";
@@ -25,6 +26,19 @@ import { startMaintenance } from "./services.ts";
 
 function buildTranscriber(env: Env): Transcriber {
   if (env.STT === "fake") return new FakeTranscriber();
+  if (env.STT === "deepgram") {
+    const primary = new DeepgramTranscriber(
+      requireEnv(env, "DEEPGRAM_API_KEY"),
+      env.DEEPGRAM_STT_MODEL || "nova-3",
+    );
+    if (!env.GROQ_API_KEY) return primary;
+    return new FallbackTranscriber(
+      primary,
+      new GroqTranscriber(env.GROQ_API_KEY, env.GROQ_STT_MODEL || "whisper-large-v3-turbo"),
+      "deepgram",
+      "groq",
+    );
+  }
   if (env.STT === "groq") {
     return new GroqTranscriber(
       requireEnv(env, "GROQ_API_KEY"),

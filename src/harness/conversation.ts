@@ -115,6 +115,50 @@ export function unheardLine(state: SessionState, silence?: readonly string[]): s
   );
 }
 
+export const MIC_CHECK_LINE =
+  "I still can't hear you. Check your microphone is unmuted and close to you, then try again.";
+export const MIC_END_LINE =
+  "I still can't hear you, so I need to end this call. Please check your microphone and try again.";
+
+/** One counter for every unheard cause: empty, STT error, filler, hallucination, echo.
+ *  Practice ends at three so a broken mic path cannot loop. A final never hangs up on
+ *  the candidate for a transcription outage; it repeats the mic check instead. */
+export function unheardStep(
+  state: SessionState,
+  progress: InterviewProgress,
+  turnBase: TurnBase,
+  options: {
+    practice?: boolean;
+    silence?: readonly string[];
+    fallbackCause?: string;
+    echo?: boolean;
+  } = {},
+): MockStep {
+  const emptyTurns = (progress.emptyTurns ?? 0) + 1;
+  const ended = options.practice === true && emptyTurns >= 3;
+  const text = ended
+    ? MIC_END_LINE
+    : emptyTurns >= 2
+      ? MIC_CHECK_LINE
+      : unheardLine(state, options.silence);
+  const turn = {
+    ...turnBase,
+    prospect: { lineId: null, text },
+    ...(options.fallbackCause ? { fallbackCause: options.fallbackCause } : {}),
+    ...(options.echo ? { echo: true } : {}),
+  } as SessionState["turns"][number];
+  return {
+    state: {
+      ...state,
+      turns: [...state.turns, turn],
+      ...(ended ? { endReason: "prospect_ended" as const } : {}),
+      interview: { ...progress, emptyTurns },
+    },
+    displayText: text,
+    ended,
+  };
+}
+
 const join = (...parts: (string | null | undefined)[]): string => parts.filter(Boolean).join(" ");
 
 export interface Heard {
@@ -195,7 +239,7 @@ export class Turn {
       openBankIds: [...(progress.openBankIds ?? [])],
       reaskedBankIds: [...(progress.reaskedBankIds ?? [])],
       onceIds: [...(progress.onceIds ?? [])],
-      emptyTurns: 0,
+      emptyTurns: progress.emptyTurns ?? 0,
       confirmPending: progress.confirmPending ?? false,
     };
     this.#phrase = phrase;
@@ -537,6 +581,7 @@ export async function mockTurn(
   turnBase: TurnBase,
   candidateText: string,
   phrase: Phrase | null,
+  practice = false,
 ): Promise<MockStep> {
   const turn = new Turn(def, state, given, turnBase, candidateText, phrase);
   const { scenario, progress, heard, spoken } = turn;
@@ -549,11 +594,14 @@ export async function mockTurn(
   if (LINE_CHECK.test(candidateText.trim())) return turn.speak(say(spoken, HERE));
 
   const repair = repairAnswer(candidateText, config?.simulation);
+  if (repair === UNHEARD_LINE) {
+    return unheardStep(state, given, turnBase, { practice });
+  }
+  // A substantive heard turn resets the unheard counter.
+  progress.emptyTurns = 0;
   if (repair) {
     const last = spoken[spoken.length - 1] ?? def.opening;
-    return turn.speak(
-      repair === REPEAT_LAST ? last : repair === UNHEARD_LINE ? unheardLine(state) : repair,
-    );
+    return turn.speak(repair === REPEAT_LAST ? last : repair);
   }
 
   if (progress.confirmPending) return confirmLegacy(turn);
