@@ -224,9 +224,15 @@ function trackCheckView(state: SessionState) {
   return html`<p class="field-hint">Audio check: ${text}</p>`;
 }
 
-function overrideView(card: ScoreCard | null) {
+function overrideView(card: ScoreCard | null, admin: boolean) {
   const history = card?.overrideHistory ?? (card?.humanOverride ? [card.humanOverride] : []);
   if (history.length === 0) return "";
+  if (!admin) {
+    return html`<section class="override">
+<h3>Human override</h3>
+<p><strong>${history[history.length - 1]?.recommendation}</strong></p>
+</section>`;
+  }
   return html`<section class="override">
 <h3>Human override</h3>
 <ol>${history.map((entry) => html`<li><strong>${entry.recommendation}</strong> by ${entry.by}${entry.at ? `, ${humanDate(entry.at)}` : ""}: ${entry.note}</li>`)}</ol>
@@ -302,7 +308,7 @@ ${state.prospectAudio ? html`<p>Prospect track only</p><audio class="prospect-tr
 ${trackCheckView(state)}
 ${incompleteView(state)}
 ${state.duplicateFinal ? html`<p class="voice voice-failed">This candidate already had a completed final. This one was kept but not scored.</p>` : ""}
-${overrideView(scoreCard)}
+${overrideView(scoreCard, admin)}
 ${scoreCardView(scoreCard)}
 ${admin ? reviewerTools(state, scoreCard) : ""}
 <ol class="turns">${turns}</ol>

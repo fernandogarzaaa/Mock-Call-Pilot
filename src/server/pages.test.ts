@@ -224,3 +224,30 @@ describe("what happened on the call", () => {
     expect(html).toContain("1 turn where the candidate said nothing");
   });
 });
+
+describe("a reviewer's decision", () => {
+  const decide = (h: Harness, id: string, recommendation: string) =>
+    h.post(`/admin/sessions/${id}/override`, {
+      recommendation,
+      by: "Harold",
+      note: "Talked over the owner",
+    });
+
+  it("keeps the reviewer's name and note off the shared link, page and data alike", async () => {
+    const h = await harness();
+    const call = await talk(h, "Booker", linesOf("cafe-full"));
+    await finish(h, call);
+    expect((await decide(h, call.id, "pass")).status).toBe(200);
+    const granted = await h.post(`/admin/sessions/${call.id}/grant`, { by: "Client" });
+    const { url } = (await granted.json()) as { url: string };
+    const opened = await h.app.request(new URL(url).pathname + new URL(url).search);
+    const guest = { cookie: (opened.headers.get("set-cookie") ?? "").split(";")[0] ?? "" };
+    for (const path of [`/r/${call.id}`, `/r/${call.id}/scorecard.json`]) {
+      const shared = await h.page(path, guest);
+      expect(shared, path).toContain("Fine.");
+      expect(shared, path).not.toContain("Talked over the owner");
+      expect(shared, path).not.toContain("Harold");
+      expect(await h.page(path), path).toContain("Talked over the owner");
+    }
+  });
+});

@@ -1342,7 +1342,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
     if (!loaded) return c.notFound();
     if (access.reviewer) await auditRead(id, access.reviewer, "scorecard");
-    return c.json(loaded.value);
+    if (access.reviewer === "admin") return c.json(loaded.value);
+    const { overrideHistory: _history, humanOverride, ...card } = loaded.value;
+    return c.json(
+      humanOverride
+        ? { ...card, humanOverride: { recommendation: humanOverride.recommendation } }
+        : card,
+    );
   });
 
   app.get("/r/:id/audio", async (c) => {
