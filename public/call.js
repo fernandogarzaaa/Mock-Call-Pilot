@@ -47,6 +47,7 @@ const SPEECH_TAIL_MS = 350;
 // vendor must not trap the candidate; the outcome is recorded as failed/timeout.
 const TURN_TIMEOUT_MS = 40_000;
 const CHECK_IN_MS = 2000;
+const RETRY_CAP_MS = 30_000;
 const SAVE_TIMEOUT_MS = 120_000;
 const BUSY_WAIT_MS = 20_000;
 const QUIET_TURN = "We did not hear you in that turn. Check that your microphone is not muted.";
@@ -83,6 +84,7 @@ const state = {
   timer: null,
   blob: null,
   tooLarge: false,
+  refused: false,
   link: "",
   // Practice calls live only in this page; the server sends the state back each turn.
   practiceState: null,
@@ -128,9 +130,13 @@ const state = {
   stopped: false,
   harnessInterrupted: false,
   lineLost: false,
+  outage: false,
   redo: false,
   checking: false,
   pinger: null,
+  retryAt: null,
+  failedAt: 0,
+  retries: 0,
   cutIn: null,
   cuttingIn: null,
   noticesSilence: false,
@@ -1107,8 +1113,7 @@ async function startCall() {
     cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
-  clearInterval(state.pinger);
-  state.pinger = setInterval(checkIn, CHECK_IN_MS);
+  startCheckIns();
   go({ type: "start", confirmed: state.confirmTicked });
   // The prospect picks up first: speak the opening greeting, then the candidate answers.
   if (session.openingText) {
@@ -1140,6 +1145,9 @@ function resetCall() {
   state.warning = "";
   state.harnessInterrupted = false;
   state.lineLost = false;
+  state.outage = false;
+  state.retryAt = null;
+  state.retries = 0;
   state.redo = false;
   state.checking = false;
   state.cutIn = null;
@@ -1741,6 +1749,9 @@ async function submitPending() {
   if (status === 200 && typeof body?.text === "string") {
     state.pending = null;
     state.lineLost = false;
+    state.outage = false;
+    state.retryAt = null;
+    state.retries = 0;
     if (body.progress) state.progress = body.progress;
     updateProgress();
     state.turnIndex = turn.index + 1;
@@ -1766,6 +1777,9 @@ async function submitPending() {
     await submitPending();
   } else {
     state.lineLost = true;
+    state.outage = status === 0 || status >= 500;
+    if (state.outage) retryLater();
+    else state.retryAt = null;
     setStatus(next.message);
   }
 }
@@ -1773,6 +1787,11 @@ async function submitPending() {
 function onEndCall() {
   if (state.screen === "practice") {
     finishPractice("candidate_ended");
+    return;
+  }
+  // A lost call ends at the first press: some browsers never show the question.
+  if (state.outage) {
+    beginFinish("candidate_ended");
     return;
   }
   const warning = state.speech
@@ -1890,14 +1909,45 @@ function endForm(chunked) {
   return form;
 }
 
+function retryLater() {
+  state.failedAt = performance.now();
+  state.retryAt = state.failedAt + Math.min(RETRY_CAP_MS, CHECK_IN_MS * 2 ** state.retries);
+  state.retries++;
+}
+
+function pickUpAgain(sentAt) {
+  if (state.retryAt === null || performance.now() < state.retryAt || sentAt < state.failedAt)
+    return;
+  if (state.screen === "retry") {
+    state.retryAt = null;
+    retryUpload();
+  } else if (state.screen === "call" && state.pending && !state.busy && !state.finishing) {
+    state.retryAt = null;
+    onDone();
+  }
+}
+
 function checkIn() {
-  fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" }).catch(() => null);
+  const sentAt = performance.now();
+  fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" })
+    .then((response) => {
+      if (response.ok) pickUpAgain(sentAt);
+    })
+    .catch(() => null);
+}
+
+function startCheckIns() {
+  clearInterval(state.pinger);
+  state.pinger = setInterval(checkIn, CHECK_IN_MS);
 }
 
 async function upload() {
-  try {
-    await sendRecording();
-  } finally {
+  state.retryAt = null;
+  await sendRecording();
+  if (state.screen === "retry" && !state.tooLarge && !state.refused) {
+    retryLater();
+    startCheckIns();
+  } else {
     clearInterval(state.pinger);
   }
 }
@@ -1937,7 +1987,11 @@ async function sendRecording() {
     return;
   }
   state.tooLarge = response?.status === 413;
-  state.error = "The upload did not go through. Check your connection and retry.";
+  state.refused =
+    response?.status >= 400 && response.status < 500 && ![409, 429].includes(response.status);
+  state.error = state.refused
+    ? "The upload did not go through. Try again, and tell the hiring team if it keeps failing."
+    : "The upload did not go through. Keep this page open and we'll try again when the connection is back.";
   go({ type: "failed" });
 }
 
