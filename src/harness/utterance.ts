@@ -99,8 +99,18 @@ function namedSlot(clause: string): Slot {
   return spokenSlot(clause.replace(NEGATION_ALL, ""));
 }
 
+const SAYS_WHAT_IT_IS_NOT =
+  /(?:\b(?:is|are|was)|'s) not (?:a|an|that|your|one of|just|really|exactly|some)\b(?: [\w-]+){0,3}? (?:call|meeting|appointment)\b/i;
+const SPARES_THEM_A_CALL =
+  /\b(?:you|no one|nobody|anyone|anybody|someone|somebody)\b(?:(?!\b(?:book|schedule|meeting|invite|appointment)\b).){0,40}?\b(?:call|meet)\b/i;
+
 export function refusesMeeting(text: string): boolean {
-  return clauses(text).some((clause) => MEETING_REFUSED.test(clause));
+  return clauses(text).some(
+    (clause) =>
+      MEETING_REFUSED.test(clause) &&
+      !SAYS_WHAT_IT_IS_NOT.test(clause) &&
+      !SPARES_THEM_A_CALL.test(clause),
+  );
 }
 
 const LEADS =
@@ -253,7 +263,7 @@ export function spokenSlots(text: string, answeringWhen = false): Slot[] {
 }
 
 const GOODBYE =
-  /\b(?:good ?bye|bye(?: bye)?|take care|have a (?:good|great|nice|wonderful|lovely|blessed)\b|enjoy the rest of)/i;
+  /\b(?:good ?bye(?! to\b)|bye(?: bye)?|take care(?! of\b)|have a (?:very |really )?(?:good|great|nice|wonderful|lovely|blessed)(?: and (?:good|great|nice|wonderful|lovely|blessed|safe))? (?:one|rest|day|night|morning|afternoon|evening|week|weekend|time|holidays?|christmas|new year|thanksgiving|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b(?! (?:slot|spot|works?|open|to|in mind|for)\b)|enjoy the rest of)/i;
 const SIGN_OFF =
   /\b(?:see you|talk to you|speak (?:to|with) you|talk) (?:then|there|soon|later|on |(?:mon|tues|wednes|thurs|fri)day)/i;
 
@@ -298,6 +308,7 @@ export const asksAddress = (sentence: string): boolean =>
 const SPOKEN_ADDRESS = /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )[a-z]{2,}\b/i;
 function spokenAddress(text: string): string | null {
   const plain = text
+    .replace(/,? (?:(?:it'?s |that'?s )?all )?(?:in )?one word,?/gi, "")
     .replace(/,? with (?:an?|no) \w+,?/gi, "")
     .replace(/,(?= at )/gi, "")
     .replace(/['’](?:s|m|re|ve|ll|d)\b/gi, "");
