@@ -226,7 +226,9 @@ export function unknownNames(
       if (said.has(lower)) return false;
       if (!opens) return true;
       if (OPENERS.has(lower) || plain.has(lower)) return false;
-      return asksWho || PERSON_NEXT.test(after) || /^[\s.!]*$/.test(after);
+      return (
+        (asksWho && /^\s*[,.!]/.test(after)) || PERSON_NEXT.test(after) || /^[\s.!]*$/.test(after)
+      );
     })
     .map(({ word }) => word);
 }

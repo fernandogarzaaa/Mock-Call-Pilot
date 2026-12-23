@@ -130,6 +130,7 @@ export interface InterviewProgress {
   onceIds?: string[];
   driftTurns?: number;
   chatTurns?: number;
+  offered?: string;
   figureTurns?: number;
   materialTurns?: number;
   pushyTurns?: number;

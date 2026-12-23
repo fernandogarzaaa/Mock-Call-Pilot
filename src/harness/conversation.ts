@@ -16,6 +16,7 @@ import {
 } from "./scenario.ts";
 import {
   agreesTo,
+  asksAddress,
   asksPermission,
   asksReceipt,
   asksToAgree,
@@ -85,6 +86,7 @@ const HERE = ["Yeah, I'm here.", "Yep, still here.", "I can hear you."];
 const LINE_CHECK =
   /^(?:(?:hello|hi|hey|sorry|okay|ok)[\s,.!?]*)*(?:[a-z]+[\s,]+)?(?:(?:are )?you (?:still )?there|(?:can|do) you (?:still )?hear me(?: (?:okay|ok|now|clearly|well))?|hello)[\s.?!]*$/i;
 const FINE = "Doing alright.";
+const FINE_TOO = ["Doing alright, thanks.", "Can't complain."];
 
 const NO_MEETING = ["Understood, no meeting.", "Okay. No meeting, then."];
 const GOODBYE = "Alright. Take care.";
@@ -99,6 +101,8 @@ const NUDGES_FOR_A_NEXT_STEP =
   /\b(?:next step|what are you (?:asking|proposing|offering|looking)|should we|(?:do|would) you (?:want|like) to (?:meet|set|book|send)|set (?:up|something)|when would|what day|what time|tell me about the (?:price|cost))\b/i;
 const CONCERNS =
   /\b(?:concerns?|hesita\w+|worr(?:y|ies|ied)|holding you back|(?:any|other) questions|questions (?:for me|about)|what do you think|your thoughts|any thoughts)\b/i;
+const CHOOSES =
+  /\bwhich (?:one|of|works?|is|would)\b|\b(?:easier|better|best) for you\b|\byou (?:pick|choose)\b/i;
 const ANYTHING =
   /\banything (?:else )?(?:(?:that )?(?:you(?:'d| would)?|we|i) (?:want|need|like|should|can|could)|for (?:us|me)|else)\b/i;
 const CLAIMS =
@@ -110,6 +114,7 @@ const LIMITS_OF_A_REACTION =
   "Raise no concern of your own, do not agree to anything, do not mention a meeting, a time, an invite, a price or a figure, and do not suggest what they should say or do next.";
 
 const CHAT_LIMIT = 2;
+export const OFFER_LIMIT = 300;
 
 export function say(spoken: string[], lines: readonly string[]): string {
   const at = (line: string) => spoken.findLastIndex((text) => text.includes(line));
@@ -128,6 +133,7 @@ export function unheardLine(state: SessionState, silence?: readonly string[]): s
 
 export const MIC_CHECK_LINE =
   "I still can't hear you. Check your microphone is unmuted and close to you, then try again.";
+const MIC_AGAIN_LINE = "Still nothing on this end. Check your microphone, then say that once more.";
 export const MIC_END_LINE =
   "I still can't hear you, so I need to end this call. Please check your microphone and try again.";
 export const SERVICE_CHECK_LINE =
@@ -138,7 +144,8 @@ export const SERVICE_END_LINE =
 const SERVICE_STOP = 3;
 const SERVICE_OUTAGE = 2;
 
-function failedRun(turns: readonly CallTurn[]): number {
+function failedRun(all: readonly CallTurn[]): number {
+  const turns = all.filter((turn) => !turn.silent);
   const readable = turns.findLastIndex(
     (turn) => turn.fallbackCause !== "stt_error" && turn.fallbackCause !== "stt_timeout",
   );
@@ -190,7 +197,10 @@ export function unheardStep(
   const text = ended
     ? MIC_END_LINE
     : emptyTurns >= 2
-      ? MIC_CHECK_LINE
+      ? say(
+          state.turns.map((turn) => turn.prospect.text),
+          [MIC_CHECK_LINE, MIC_AGAIN_LINE],
+        )
       : unheardLine(state, options.silence);
   const turn = {
     ...turnBase,
@@ -389,7 +399,7 @@ export class Turn {
         [
           task,
           `At most ${limits.words} words, one or two short spoken sentences.`,
-          limits.question ? "" : "Do not ask a question.",
+          limits.question && !this.scenario.close ? "" : "Do not ask a question.",
           this.#limits(),
           prepared,
         ]
@@ -398,12 +408,29 @@ export class Turn {
       );
       const picked = prepared && this.#picked(reply.pick);
       if (picked) return picked;
-      const text = reply.text.trim();
+      const text = this.#told(reply.text);
       if (text === "" || reply.action === "close") return null;
       return this.#keeps(text, persona, limits) ? text : null;
     } catch {
       return null;
     }
+  }
+
+  #told(text: string): string {
+    if (!this.scenario.close) return text.trim();
+    return splitSentences(text)
+      .filter((sentence) => !sentence.endsWith("?"))
+      .join(" ");
+  }
+
+  #rebooks(text: string): boolean {
+    const claimed =
+      this.progress.confirmedTurnIndex === undefined &&
+      /\b(?:invit\w+|accept\w*|got it|calendar|inbox)\b/i.test(text);
+    const other = spokenSlots(text).some((slot) => !sameSlot(this.progress.slot ?? {}, slot));
+    const backsOut =
+      /\b(?:pass on|cancel|call (?:it|this) off|not (?:do|going to) (?:it|this|do)|changed my mind|rather not)\b/i;
+    return claimed || other || backsOut.test(text);
   }
 
   #limits(): string {
@@ -445,8 +472,9 @@ export class Turn {
     if (!this.progress.agreed && WON_OVER.test(text)) return false;
     if ((text.match(/\?/g) ?? []).length > 1) return false;
     const canClose = this.progress.agreed === true;
+    if (canClose && this.#rebooks(text)) return false;
     if (!checkReply(scenario.profile, text, { canClose }).allowed) return false;
-    if ((!canClose && asksToClose(text)) || offersMaterial(text)) return false;
+    if (!canClose && (asksToClose(text) || offersMaterial(text))) return false;
     if (NUDGES_FOR_A_NEXT_STEP.test(text)) return false;
     if (driftIn(scenario, splitSentences(text))) return false;
     if (spoken.some((prior) => similarity(prior, text) >= REPEAT_LIMIT)) return false;
@@ -481,7 +509,7 @@ export class Turn {
           .join(" "),
       );
       if (reply.action === "close") return null;
-      const text = reply.text.trim();
+      const text = this.#told(reply.text);
       const limits = { words: ACK_WORDS, question: false, about: objection.topic };
       const persona = this.scenario.config?.persona ?? [];
       const picked = asked ? this.#picked(reply.pick) : null;
@@ -597,7 +625,7 @@ function noteCovered(turn: Turn): void {
   }
 }
 
-type Answer = { text: string; from: Objection | null; unsure?: true };
+type Answer = { text: string; from: Objection | null; unsure?: true; own?: true };
 
 const DISCLAIMER = /\bnot (?:asking|talking|calling|here) (?:about|to talk about)\b/i;
 const withoutDisclaimers = (text: string): string =>
@@ -626,15 +654,18 @@ async function answer(turn: Turn): Promise<Answer | null> {
   if (heard.questions.length === 0) return null;
   const concerned = heard.questions.some((question) => CONCERNS.test(question));
   const asked = heard.questions.map(withoutDisclaimers).join(" ");
+  const last = heard.questions.at(-1) ?? "";
+  const address = heard.questions.some(asksAddress);
   const facts = inOrder(scenario.facts, asked)
+    .filter((fact) => address || !/^e-?mail/i.test(fact.id) || !asksReceipt(last))
     .slice(0, 2)
     .map((fact) => turn.bankLine(fact));
-  const last = heard.questions.at(-1) ?? "";
   const arranging =
     asksWhen(last) ||
     spokenSlots(last).length > 0 ||
     asksReceipt(last) ||
     asksToAgree(last) ||
+    CHOOSES.test(last) ||
     (asksZone(last) && scenario.close?.zone);
   if (progress.agreed && facts.length === 0 && !concerned && arranging) return null;
   const topic = facts.length > 1 ? undefined : inOrder(scenario.objections, asked)[0];
@@ -669,16 +700,23 @@ async function answer(turn: Turn): Promise<Answer | null> {
   if (strays) progress.chatTurns = chats;
   if (told && !progress.agreed) {
     const reply = strays && chats > CHAT_LIMIT ? null : await turn.respond();
-    return reply ? { text: reply, from: null } : null;
+    return reply ? { text: reply, from: null, own: true } : null;
   }
   if (strays) {
-    const reply = progress.pitched && chats <= CHAT_LIMIT ? await turn.respond() : null;
-    if (reply) return { text: reply, from: null };
+    const reply = progress.introduced && chats <= CHAT_LIMIT ? await turn.respond() : null;
+    if (reply) return { text: reply, from: null, own: true };
     return { text: say(turn.spoken, scenario.config?.offProduct ?? OFF_TOPIC_LINES), from: null };
   }
   const reply = await turn.respond();
-  if (reply) return { text: reply, from: null };
+  if (reply) return { text: reply, from: null, own: true };
   return { text: say(turn.spoken, UNKNOWN), from: null, unsure: true };
+}
+
+function rememberOffer(turn: Turn): void {
+  const offered = spokenSlots(turn.heard.text);
+  if (offered.some((slot) => slot.day && slot.time)) {
+    turn.progress.offered = turn.heard.text.slice(-OFFER_LIMIT);
+  }
 }
 
 function challenge(turn: Turn, lines: readonly string[]): MockStep {
@@ -752,6 +790,8 @@ export async function mockTurn(
       says(entry.match, candidateText) && !spoken.some((text) => text.includes(entry.line)),
   );
   if (warm) turn.lead.push(warm.line);
+  if (progress.agreed && heard.smallTalk && !heard.goodbye)
+    return turn.speak(say(spoken, FINE_TOO));
   if (progress.agreed) return arrangeMeeting(turn, false, await answer(turn));
 
   if (heard.smallTalk) {
@@ -844,7 +884,9 @@ export async function mockTurn(
   const answered = await answer(turn);
   const raise = async (objection: Objection): Promise<MockStep> => {
     const lead = answered?.text ?? (settled ? await turn.acknowledge(settled) : null);
-    return turn.speak(join(lead, turn.voice(objection)));
+    const brief = lead && !(answered && !answered.own) ? splitSentences(lead)[0] : lead;
+    rememberOffer(turn);
+    return turn.speak(join(brief, turn.voice(objection)));
   };
   const agree = (): Promise<MockStep> | MockStep => {
     if (scenario.close) {
@@ -868,8 +910,11 @@ export async function mockTurn(
       return conclude();
     }
   }
-  if (answered) return turn.speak(answered.text);
-
+  if (answered) {
+    const pitch = !turn.open && wordsOf(heard.statements).length >= 5;
+    const due = pitch ? nextUp(turn) : undefined;
+    return due ? raise(due) : turn.speak(answered.text);
+  }
   if (settled) {
     const due = nextUp(turn);
     if (due) return raise(due);

@@ -9,6 +9,7 @@ import {
 } from "../interviewer/engine.ts";
 import type { InterviewProgress } from "../types/index.ts";
 import { loadCalls, SYNTHETIC_CALLS } from "./calls.fixture.ts";
+import { transcriptionOutage } from "./conversation.ts";
 
 const { definitions } = loadCalls(SYNTHETIC_CALLS);
 const boats = definitions.get("test-boats-sdr") as InterviewDefinition;
@@ -134,7 +135,92 @@ describe("once the meeting is agreed", () => {
   });
 });
 
+describe("ordinary sentences after the booking", () => {
+  it.each([
+    "You should get an email from Ravi with the calendar invite.",
+    "I got your email address, so I'm sending the invite now.",
+  ])("hears that the invite is on its way: %s", async (text) => {
+    const step = await hears(cafe, booked, text);
+    expect(step.state.interview?.confirmedTurnIndex).toBe(1);
+  });
+
+  it.each([
+    "You won't be the first shop we've helped, so don't worry.",
+    "I don't want to take more of your time today.",
+    "Ravi can't stay past 11:30, by the way.",
+    "You keep the notes even if you never call us again.",
+  ])("does not cancel anything: %s", async (text) => {
+    const { state } = await hears(boats, invited, text);
+    expect(state.interview).toMatchObject({ agreed: true, slot: booked.slot });
+  });
+
+  it("still gives up a time the candidate withdraws", async () => {
+    const step = await hears(boats, invited, "Wednesday at 11 AM doesn't work for Ravi, sorry.");
+    expect(step.displayText).toBe("Alright. What would work instead?");
+  });
+
+  it("does not correct somebody else's address, or recite its own unasked", async () => {
+    const theirs = await says(boats, booked, "It comes from ravi at tidebook dot com.");
+    expect(theirs).not.toContain("theo@");
+    const { interviewer } = model({ text: "It is blowing." });
+    const check = "Please check your email and hit accept. How's the wind over there?";
+    expect(await says(boats, { ...booked, inviteSent: true }, check, interviewer)).toBe(
+      "My pocket buzzed. I pressed yes. It is blowing.",
+    );
+  });
+
+  it.each(["Yep, just got the invite.", "Actually, I think I'll pass on this.", "Friday at noon."])(
+    "does not let the model change what was booked: %s",
+    async (text) => {
+      const { interviewer } = model({ text });
+      const asks = "Anything on your mind about the day itself, or the crew?";
+      expect(await says(boats, booked, asks, interviewer)).not.toContain(text);
+    },
+  );
+
+  it("keeps the answer when the model adds a question", async () => {
+    const { interviewer } = model({ text: "Seals, mostly. Do you kayak?" });
+    const asks = "What do people like to see out there on the water?";
+    expect(await says(boats, invited, asks, interviewer)).toBe("Seals, mostly.");
+  });
+});
+
 describe("hearing a time", () => {
+  it("does not mix up two offers, or take a number of openings for an hour", async () => {
+    expect(await says(cafe, agreed, "thursday ten or um friday two pm")).toBe(
+      "Thursday at ten, I'll chalk it on the wall.",
+    );
+    expect(await says(cafe, agreed, "I have two afternoon slots, Tuesday or Wednesday")).toBe(
+      "What time on Tuesday?",
+    );
+  });
+
+  it("remembers the times offered before the last concern", async () => {
+    const offer =
+      "Sure, it hangs on a hook. Tuesday at 10 AM or Thursday at 2 PM, which is easier?";
+    const last = { ...pitched, raisedBankIds: ["own-washer", "moving-soon"] };
+    const done = { ...last, handledBankIds: ["own-washer", "moving-soon"], openBankIds: [] };
+    const first = await hears(cafe, done, offer);
+    expect(first.state.interview?.agreed).toBeFalsy();
+    const { interviewer } = model({ text: "Right.", action: "next_question" });
+    const second = await hears(
+      cafe,
+      first.state.interview ?? {},
+      "We tag every towel and count them both ways, and there is no bin at all.",
+      interviewer,
+    );
+    expect(second.displayText).toContain("Go on then, come and measure. Tuesday at 10 AM");
+  });
+
+  it("answers the time zone and still picks a time", async () => {
+    const text =
+      "Wednesday the 9th at 11 or Friday the 11th at 4, you pick. Is that Eastern for you?";
+    expect(await says(boats, agreed, text)).toBe(
+      "Wednesday at 11 AM, once the boats are in. No, Pacific.",
+    );
+    expect(await says(boats, agreed, "What time zone are you in?")).toBe("Pacific.");
+  });
+
   it.each([
     ["Wednesday the 9th at 11 AM, or Friday the 11th at 4 PM, which is easier?", "Wednesday"],
     ["Wednesday, December ninth, eleven A M, or Friday the eleventh at four", "Wednesday"],
@@ -194,6 +280,15 @@ describe("a question the script has no line for", () => {
 });
 
 describe("judging an answer", () => {
+  it("raises the concern that is due after a pitch that ends in a question", async () => {
+    const { interviewer } = model({ text: "Some days." });
+    const text = "We make a booking page for small tour shops. Do you get two parties at once?";
+    const shown = { ...pitched, raisedBankIds: ["launching"], handledBankIds: ["launching"] };
+    expect(await says(boats, shown, text, interviewer)).toBe(
+      "Some days. My daughter built us a spreadsheet for that.",
+    );
+  });
+
   it("asks the model once a turn, and says what it wrote", async () => {
     const good = "The sheet stays, and nobody lands two families on the same boat.";
     for (const text of [good, `${good} Who looks after it?`]) {
@@ -242,4 +337,15 @@ describe("picking up", () => {
     const text = "I'm curious, how are you folks keeping track of bookings today?";
     expect(await says(boats, pitched, text, interviewer)).not.toContain("Doing alright");
   });
+});
+
+it("still sees a speech-to-text outage when the prospect filled a silence in between", () => {
+  const state = freshInterviewState(boats, "s", "Ada", new Date("2026-12-01T15:30:00Z"));
+  const turn = { clientMs: 1, candidateText: "", prospect: { lineId: null, text: "Hello?" } };
+  state.turns.push(
+    { ...turn, index: 1, fallbackCause: "stt_error" },
+    { ...turn, index: 2, silent: true },
+    { ...turn, index: 3, fallbackCause: "stt_error" },
+  );
+  expect(transcriptionOutage(state)).toBe(true);
 });

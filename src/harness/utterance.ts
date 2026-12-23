@@ -11,7 +11,14 @@ const TIME_PATTERNS = [
   /\b(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]\.?\s?m\b\.?)?/i,
   /\b(?:1[0-2]|0?[1-9])\s*[ap]\.?\s?m\b\.?/i,
   new RegExp(`\\b${HOUR}\\s*(?:[ap]\\.?\\s?m\\b\\.?|o'?clock|in the (?:morning|afternoon))`, "i"),
-  new RegExp(`\\b(?!one\\b)${HOUR} (?:morning|afternoon)\\b`, "i"),
+  new RegExp(
+    `\\b(?!one\\b)${HOUR} (?:morning|afternoon)\\b(?!\\s+[a-z]*(?:slot|opening|spot|time|option|appointment|meeting|call)s?\\b)`,
+    "i",
+  ),
+  new RegExp(
+    `day (?!one\\b(?! ?(?:[ap]\\.?m|thirty|fifteen)))(?:at |the )?(${HOUR})${NOT_AN_HOUR}(?! (?:or|and) (?:${HOUR_WORDS}|\\d)\\b(?! ?(?:on|[ap]\\.?m)))`,
+    "i",
+  ),
   new RegExp(`\\b(?:at|around|by)\\s+(?:about\\s+)?(${HOUR})${NOT_AN_HOUR}`, "i"),
   /\b(?:noon|midday)\b/i,
   new RegExp(`\\b(${HOUR}) on (?:mon|tues|wednes|thurs|fri|satur|sun)day\\b`, "i"),
@@ -24,11 +31,12 @@ const MONTHS =
 const ORDINALS =
   "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty[- ]first|twenty[- ]second|twenty[- ]third|twenty[- ]fourth|twenty[- ]fifth|twenty[- ]sixth|twenty[- ]seventh|twenty[- ]eighth|twenty[- ]ninth|thirtieth|thirty[- ]first";
 const DATE = new RegExp(
-  `\\b(the (?:\\d{1,2}(?:st|nd|rd|th)|(?:${ORDINALS}))|(?:${MONTHS})\\s+(?:the )?(?:\\d{1,2}(?:st|nd|rd|th)?|(?:${ORDINALS})))\\b`,
+  `\\b(the (?:\\d{1,2}(?:st|nd|rd|th)|(?:${ORDINALS})(?=\\s*(?:$|[,.;!?]|(?:at|of|or|around|by|works?|instead)\\b)))|(?:${MONTHS})\\s+(?:the )?(?:\\d{1,2}(?:st|nd|rd|th)?|(?:${ORDINALS})))\\b`,
   "i",
 );
 export const NEGATION =
   /\b(?:not|no|never|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|can'?t|cannot|couldn'?t|won'?t|wouldn'?t|shouldn'?t|unable)\b/i;
+const NEGATION_ALL = new RegExp(NEGATION.source, "gi");
 const MEETING_REFUSED =
   /\b(?:no|not|never|don'?t|won'?t|can'?t|cannot|wouldn'?t)\b(?:\s+[\w']+){0,3}?\s+(?:book|schedule|meet|meeting|invite|call|appointment)\b/i;
 
@@ -37,6 +45,7 @@ const POLITE: [RegExp, string][] = [
   [/\bcan'?t we\b/gi, "can we"],
   [/\bno (?:problem|worries|rush|pressure|obligation|charge|cost)\b/gi, ""],
   [/\bdon'?t (?:worry|mind)\b[^,.;!?]*/gi, ""],
+  [/\b(?:even )?if you (?:never|don'?t|decide not|choose not)\b[^,.;!?]*/gi, ""],
   [/\bif (?:that'?s not|it'?s not|you (?:don'?t|aren'?t|can'?t))\b[^,.;!?]*/gi, ""],
   [/\b(?:won'?t|will not|wouldn'?t) (?:keep|take|be long|waste|hold|need more)\b[^,.;!?]*/gi, ""],
   [/\bdon'?t have (?:much|a lot of|long|any|the) (?:time|long)\b/gi, ""],
@@ -77,12 +86,17 @@ export function spokenSlot(text: string, answeringWhen = false): Slot {
   return { ...(day ? { day } : {}), ...(time ? { time } : {}) };
 }
 
-export function refusesSlot(text: string): boolean {
+export function refusesSlot(text: string, known?: Slot): boolean {
   return clauses(text).some(
     (clause) =>
       NEGATION.test(clause) &&
-      [WEEKDAY, DATE, ...TIME_PATTERNS].some((pattern) => pattern.test(clause)),
+      [WEEKDAY, DATE, ...TIME_PATTERNS].some((pattern) => pattern.test(clause)) &&
+      (!known || sameSlot(known, namedSlot(clause))),
   );
+}
+
+function namedSlot(clause: string): Slot {
+  return spokenSlot(clause.replace(NEGATION_ALL, ""));
 }
 
 export function refusesMeeting(text: string): boolean {
@@ -256,7 +270,7 @@ const INVITE = /\b(?:invites?|invitation|calendar|meeting link)\b/i;
 const SENDS =
   /\b(?:send|sent|sending|shoot|shot|shooting|going out|on its way|put|putting|get|got|check|landed|see|accept|receiv\w*|should have|confirm)\b/i;
 const RECEIPT =
-  /\b(?:let me know|check|(?:did|do|have|can|could|would|will|are) (?:you|u|ya)(?: \w+){0,3}? (?:get|got|getting|receive|received|see|seeing|confirm|accept|accepted|look|open|click|hit|press) (?:the |that |my |your |our |a )?(?:it|that|this|one|invite|invitation|calendar|email|inbox|spam|accept|yes)|do you have (?:it|the invite)|you (?:get|got|see|received|accepted) (?:it|that|the (?:calendar )?invite|my invite)|(?:is|was) (?:it|the invite) (?:there|in)|is it (?:showing|coming)|landed|c[ao]me through|see it|accept|tell me (?:when|once|if)|pop(?:s|ped)? up|show(?:s|ed|ing)? up|on your calendar)\b/i;
+  /\b(?:let me know|check|(?:did|do|have|can|could|would|will|are) (?:you|u|ya)(?: \w+){0,3}? (?:get|got|getting|receive|received|see|seeing|confirm|accept|accepted|look|open|click|hit|press) (?:the |that |my |your |our |an? )?(?:calendar )?(?:it|that|this|one|invite|invitation|calendar|email|inbox|spam|accept|yes)|do you have (?:it|the invite)|you (?:get|got|see|received|accepted) (?:it|that|the (?:calendar )?invite|my invite)|(?:is|was) (?:it|the invite) (?:there|in)|is it (?:showing|coming)|landed|c[ao]me through|see it|accept|tell me (?:when|once|if)|pop(?:s|ped)? up|show(?:s|ed|ing)? up|on your calendar)\b/i;
 
 export const mentionsInvite = (text: string): boolean =>
   INVITE.test(text) &&
@@ -269,10 +283,13 @@ export const sendsIt = (text: string): boolean => {
   return at >= 0 && !offersMaterial(text) && !NEGATION.test(text.slice(0, at));
 };
 export const asksReceipt = (text: string): boolean => RECEIPT.test(text);
+const INVITE_GOT = /\b(?:receiv\w+|got|get|accept\w*) (?:the|my|that|it|our)\b/i;
 const ASKS_ADDRESS =
   /\b(?:what|which|where|give me|have|got|get|need|confirm|spell|use)\b[^.?!]{0,60}\b(?:e-?mail|address|send)\b/i;
 export const asksAddress = (sentence: string): boolean =>
   /\b(?:e-?mail|address|where)\b/i.test(sentence) &&
+  isQuestion(sentence) &&
+  !INVITE_GOT.test(sentence) &&
   ASKS_ADDRESS.test(sentence) &&
   !/\b(?:check|open|look (?:in|at)|see|in your e-?mail|spam)\b/i.test(sentence);
 
@@ -296,7 +313,7 @@ export const asksZone = (sentence: string): boolean =>
   isQuestion(sentence) && ASKS_ZONE.test(sentence);
 
 const ASKS_TO_AGREE =
-  /\b(?:right|correct|yes|okay|ok|good)\s*\?\s*$|\bdid i (?:get|say|hear) (?:that|it)\b|\b(?:are|is) (?:we|that|it|you)\b[^.?!]{0,20}\b(?:still |all )?(?:good|set|right|correct|on|okay|fine)\b[^.?!]{0,40}\?|\bsound(?:s)? (?:good|right)\b/i;
+  /\b(?:right|correct|yes|okay|ok|good)\s*\?\s*$|\bdid i (?:get|say|hear) (?:that|it)\b|\b(?:are|is) (?:we|that|it) (?:still |all )*(?:good|set|right|correct|on|okay|fine)\b[^.?!]{0,40}\?|\bsound(?:s)? (?:good|right)\b/i;
 export const asksToAgree = (text: string): boolean => ASKS_TO_AGREE.test(text.trim());
 
 const MOVES =
@@ -361,5 +378,5 @@ export function nameCheck(text: string, name = ""): "formal" | "casual" | null {
 }
 
 const ASKS_WHEN =
-  /\b(?:when (?:works|would|is|are|can|do)|what (?:day|time|times|days)|which (?:day|time)|next week|this week|(?:mornings?|afternoons?) (?:or|better|work)|another (?:day|time)|your (?:availability|schedule|calendar look)|when's (?:good|best)|what works)\b/i;
+  /\b(?:when (?:works|would|is|are|can|do)|what (?:day|time(?! ?zone)|times|days)|which (?:day|time)|next week|this week|(?:mornings?|afternoons?) (?:or|better|work)|another (?:day|time)|your (?:availability|schedule|calendar look)|when's (?:good|best)|what works)\b/i;
 export const asksWhen = (text: string): boolean => ASKS_WHEN.test(text);

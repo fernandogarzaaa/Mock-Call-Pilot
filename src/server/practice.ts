@@ -1,3 +1,4 @@
+import { OFFER_LIMIT } from "../harness/conversation.ts";
 import type { CallTurn, FallbackCause, ScriptConfig, SessionState } from "../types/index.ts";
 
 /**
@@ -153,6 +154,10 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("weakTurns", count),
       ...keep("driftTurns", count),
       ...keep("chatTurns", count),
+      ...keep(
+        "offered",
+        (value): value is string => typeof value === "string" && value.length <= OFFER_LIMIT,
+      ),
       ...keep("figureTurns", count),
       ...keep("materialTurns", count),
       ...keep("pushyTurns", count),

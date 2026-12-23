@@ -26,6 +26,7 @@ import {
 
 const OTHER_ZONE = /\b(?:eastern|central|mountain|pacific)\b/i;
 const THANKS = /\b(?:thank you|thanks)\b/i;
+const WELCOME = ["No problem.", "Sure thing."];
 const NOTED = ["Okay.", "Alright.", "Mm-hm.", "Right."];
 const MOVED = "Alright. What would work instead?";
 const YES = ["Yep, that's right.", "Yeah, that's it.", "Yep, we're good."];
@@ -61,7 +62,10 @@ const weekday = (slot: Slot): string => {
 };
 
 function checkAddress(turn: Turn): string | null {
-  const said = turn.heard.sentences.map(addressIn).find((address) => address !== null);
+  const said = turn.heard.sentences
+    .filter((sentence) => !/\b(?:from|my|our|me|website)\b/i.test(sentence))
+    .map(addressIn)
+    .find((address) => address !== null);
   if (!said) return null;
   const own = turn.scenario.facts
     .map((fact) => ({ fact, address: /[\w.-]+@[\w-]+(?:\.[\w-]+)+/.exec(fact.line)?.[0] }))
@@ -74,7 +78,7 @@ function checkAddress(turn: Turn): string | null {
 export function arrangeMeeting(
   turn: Turn,
   justAgreed: boolean,
-  given: { text: string; unsure?: true } | null,
+  given: { text: string; unsure?: true; own?: true } | null,
 ): MockStep {
   const { scenario, progress, heard, spoken } = turn;
   const close = scenario.close;
@@ -94,11 +98,12 @@ export function arrangeMeeting(
     return reply();
   }
 
-  const offered = spokenSlots(text, progress.awaitingSlot === true);
+  const now = spokenSlots(text, progress.awaitingSlot === true);
+  const offered = justAgreed && now.length === 0 ? spokenSlots(progress.offered ?? "") : now;
   const changes = (slot: Slot) =>
     !sameSlot(progress.slot ?? {}, slot) && (movesMeeting(text) || Boolean(slot.day && slot.time));
   const moving = isSet && offered.some(changes) && !(offered.some(isKnown) && !movesMeeting(text));
-  if (isSet && refusesSlot(text) && offered.length === 0) {
+  if (isSet && refusesSlot(text, progress.slot) && offered.length === 0) {
     progress.slot = {};
     progress.awaitingSlot = true;
     progress.inviteSent = false;
@@ -106,8 +111,14 @@ export function arrangeMeeting(
     add(MOVED);
     return reply();
   }
-  const zone = close.zone && OTHER_ZONE.exec(text)?.[0];
+  const times = heard.sentences.filter((sentence) => spokenSlots(sentence).length > 0).join(" ");
+  const zone = close.zone && OTHER_ZONE.exec(times)?.[0];
   const wrongZone = zone && !zone.toLowerCase().startsWith(close.zone?.toLowerCase() ?? "");
+  const answerZone = () => {
+    if (!close.zone || !heard.sentences.some(asksZone)) return;
+    const own = new RegExp(`\\b${close.zone}\\b`, "i").test(text) || !OTHER_ZONE.test(text);
+    add(own ? `${close.zone}.` : `No, ${close.zone}.`);
+  };
   const readBack = isSet && !moving ? checkAddress(turn) : null;
   if (!isSet || moving) {
     const choice =
@@ -119,6 +130,7 @@ export function arrangeMeeting(
       const { day, time } = choice.slot;
       const line = close.pick.replace("{when}", slotText({ day: weekday({ day }), time }));
       add(line.charAt(0).toUpperCase() + line.slice(1));
+      if (!spokenSlots(heard.questions.at(-1) ?? "").length) answerZone();
     } else if (choice && "partial" in choice) {
       progress.slot = choice.partial;
       progress.awaitingSlot = true;
@@ -160,13 +172,12 @@ export function arrangeMeeting(
   }
 
   const leaving = signsOff(text) && !heard.asksLast;
-  const answered = given?.unsure && parts.length > 0 ? null : given;
+  const spare = given?.unsure ? parts.length > 0 : given?.own && justAgreed;
+  const answered = spare ? null : given;
   if (answered && !leaving) add(answered.text);
-  if (isSet && parts.length === 0 && !leaving) {
-    if (close.zone && heard.sentences.some(asksZone)) {
-      const own = new RegExp(`\\b${close.zone}\\b`, "i").test(text);
-      add(own ? `${close.zone}.` : `No, ${close.zone}.`);
-    } else if (asksToAgree(last ?? text)) add(say(spoken, YES));
+  if (parts.length === 0 && !leaving) {
+    answerZone();
+    if (isSet && parts.length === 0 && asksToAgree(last ?? text)) add(say(spoken, YES));
   }
 
   const confirmed = progress.confirmedTurnIndex;
@@ -193,6 +204,6 @@ export function arrangeMeeting(
         : { reason: "interview_complete", confirmedBy: confirmed },
     );
   }
-  if (parts.length === 0) add(say(spoken, NOTED));
+  if (parts.length === 0) add(say(spoken, THANKS.test(text) ? WELCOME : NOTED));
   return reply();
 }
