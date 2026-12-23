@@ -174,8 +174,10 @@ const DOUBLES = new Set(
   `),
 );
 const CONTRACTED = /^['’]t\b/;
+const ONE_PERSON =
+  /(?<!\b(?:the|that|this|which|any|no|every|each|another|last|only|other) )\bone (?:(?:full|part)[- ]time )?(?:person|guy|gal|girl|woman|man|lady|employee|clerk|worker|staffer|assistant|department|vendor|printer|supplier|company|contractor|office|truck|driver|machine|server)\b/i;
 const PERSON_NEXT =
-  /^['’](?:ll|d)\b|^\s+(?:(?:and|or|can|could|did|had|has|is|might|never|told|took|was|went|will|would|usually|always|in|over|from|knew|ran|made|gets?)\b|[a-z]+(?:s|ed)\b|\p{Lu}\p{Ll})/u;
+  /^['’](?:ll|d)\b|^['’]s\s+(?:the (?:one|guy|person|man|woman|clerk|manager|boss)|our|my|in charge|on (?:it|vacation|leave)|handling|running|out)\b|^\s+(?:(?:and|or|can|could|did|had|has|is|might|never|told|took|was|went|will|would|usually|always|in|over|from|knew|ran|made|gets?)\b|[a-z]+(?:s|ed)\b|\p{Lu}\p{Ll})/u;
 
 const LETTERS = "[\\p{L}\\p{M}]";
 const CAPITAL = new RegExp(
@@ -203,7 +205,12 @@ function withoutFullNames(text: string, sources: string): string {
 }
 
 /** Names in the text that neither the script nor the candidate has said. */
-export function unknownNames(text: string, sources: string, vocabulary = ""): string[] {
+export function unknownNames(
+  text: string,
+  sources: string,
+  vocabulary = "",
+  asksWho = false,
+): string[] {
   const said = new Set(wordsIn(sources.toLowerCase()));
   const plain = new Set(wordsIn(vocabulary).filter((word) => /^\p{Ll}/u.test(word)));
   const named = new Set(
@@ -216,7 +223,10 @@ export function unknownNames(text: string, sources: string, vocabulary = ""): st
       if (CONTRACTED.test(after)) return false;
       const lower = word.toLowerCase();
       if (DOUBLES.has(lower)) return !named.has(lower) && (!opens || PERSON_NEXT.test(after));
-      return !(said.has(lower) || (opens && (OPENERS.has(lower) || plain.has(lower))));
+      if (said.has(lower)) return false;
+      if (!opens) return true;
+      if (OPENERS.has(lower) || plain.has(lower)) return false;
+      return asksWho || PERSON_NEXT.test(after) || /^[\s.!]*$/.test(after);
     })
     .map(({ word }) => word);
 }
@@ -263,8 +273,16 @@ function scriptOf(def: InterviewDefinition): Script {
 }
 
 /** True when a generated reaction holds a count, an amount or a name the call never gave it. */
-export function invents(def: InterviewDefinition, text: string, heard: string): boolean {
+export function invents(
+  def: InterviewDefinition,
+  text: string,
+  heard: string,
+  settled = "",
+): boolean {
   const script = scriptOf(def);
-  if (figuresIn(text).some((figure) => !script.figures.has(figure))) return true;
-  return unknownNames(text, `${script.lines}\n${heard}`, script.vocabulary).length > 0;
+  const agreed = new Set(figuresIn(settled));
+  const known = (figure: string) => script.figures.has(figure) || agreed.has(figure);
+  if (ONE_PERSON.test(text) || !figuresIn(text).every(known)) return true;
+  const asksWho = /\b(?:who|whose|whom|names?)\b/i.test(heard);
+  return unknownNames(text, `${script.lines}\n${heard}`, script.vocabulary, asksWho).length > 0;
 }

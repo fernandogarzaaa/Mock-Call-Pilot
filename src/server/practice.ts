@@ -147,6 +147,7 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("emptyTurns", count),
       ...keep("weakTurns", count),
       ...keep("driftTurns", count),
+      ...keep("chatTurns", count),
       ...keep("figureTurns", count),
       ...keep("materialTurns", count),
       ...keep("pushyTurns", count),

@@ -127,6 +127,7 @@ export interface InterviewProgress {
   sendOver?: boolean;
   onceIds?: string[];
   driftTurns?: number;
+  chatTurns?: number;
   figureTurns?: number;
   materialTurns?: number;
   pushyTurns?: number;

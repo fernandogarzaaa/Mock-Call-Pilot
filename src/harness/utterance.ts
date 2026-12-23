@@ -8,9 +8,10 @@ const HOUR = `(?:half past\\s+)?(?:1[0-2]|[1-9]|${HOUR_WORDS})(?:[ -](?:thirty|f
 const NOT_AN_HOUR =
   "\\b(?!\\s*(?:minutes?|mins?|seconds?|percent|dollars?|bills?|trucks?|years?|days?|weeks?|people|cities|towns|locations|offices|places|clients|customers|%|st\\b|nd\\b|rd\\b|th\\b))";
 const TIME_PATTERNS = [
-  /\b(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]\.?m\b\.?)?/i,
-  /\b(?:1[0-2]|0?[1-9])\s*[ap]\.?m\b\.?/i,
-  new RegExp(`\\b${HOUR}\\s*(?:[ap]\\.?m\\b\\.?|o'?clock|in the (?:morning|afternoon))`, "i"),
+  /\b(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]\.?\s?m\b\.?)?/i,
+  /\b(?:1[0-2]|0?[1-9])\s*[ap]\.?\s?m\b\.?/i,
+  new RegExp(`\\b${HOUR}\\s*(?:[ap]\\.?\\s?m\\b\\.?|o'?clock|in the (?:morning|afternoon))`, "i"),
+  new RegExp(`\\b(?!one\\b)${HOUR} (?:morning|afternoon)\\b`, "i"),
   new RegExp(`\\b(?:at|around|by)\\s+(?:about\\s+)?(${HOUR})${NOT_AN_HOUR}`, "i"),
   /\b(?:noon|midday)\b/i,
   new RegExp(`\\b(${HOUR}) on (?:mon|tues|wednes|thurs|fri|satur|sun)day\\b`, "i"),
@@ -18,8 +19,14 @@ const TIME_PATTERNS = [
 const BARE_HOUR = new RegExp(`\\b(?<!\\b(?:that|this|which|any|no) )(${HOUR})${NOT_AN_HOUR}`, "i");
 const WEEKDAY =
   /\b((?:mon|tues|wednes|thurs|fri|satur|sun)day(?: (?:morning|afternoon))?|tomorrow|today)\b/i;
-const DATE =
-  /\b(the \d{1,2}(?:st|nd|rd|th)|(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,2}(?:st|nd|rd|th)?)\b/i;
+const MONTHS =
+  "january|february|march|april|may|june|july|august|september|october|november|december";
+const ORDINALS =
+  "first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty[- ]first|twenty[- ]second|twenty[- ]third|twenty[- ]fourth|twenty[- ]fifth|twenty[- ]sixth|twenty[- ]seventh|twenty[- ]eighth|twenty[- ]ninth|thirtieth|thirty[- ]first";
+const DATE = new RegExp(
+  `\\b(the (?:\\d{1,2}(?:st|nd|rd|th)|(?:${ORDINALS}))|(?:${MONTHS})\\s+(?:the )?(?:\\d{1,2}(?:st|nd|rd|th)?|(?:${ORDINALS})))\\b`,
+  "i",
+);
 export const NEGATION =
   /\b(?:not|no|never|isn'?t|aren'?t|wasn'?t|don'?t|doesn'?t|didn'?t|can'?t|cannot|couldn'?t|won'?t|wouldn'?t|shouldn'?t|unable)\b/i;
 const MEETING_REFUSED =
@@ -104,7 +111,7 @@ export function slotText(slot: Slot): string {
   const day = /^to(?:day|morrow)$/i.test(slot.day ?? "")
     ? (slot.day ?? "").toLowerCase()
     : (slot.day ?? "").replace(/^[a-z]/, (letter) => letter.toUpperCase());
-  const time = (slot.time ?? "").trim();
+  const time = (slot.time ?? "").trim().replace(/(?<!the) (morning|afternoon)$/i, " in the $1");
   if (day && time) return `${day} at ${time}`;
   return day || time;
 }
@@ -190,15 +197,22 @@ function normalTime(time: string): { clock: string; half: string } {
 
 function sameDay(known: string, offered: string): boolean {
   if (known === "") return false;
-  const read = (pattern: RegExp, day: string) =>
-    pattern
-      .exec(day)?.[1]
-      ?.toLowerCase()
-      .replace(/(\d)(?:st|nd|rd|th)$/, "$1");
-  return [WEEKDAY, DATE].every((pattern) => {
-    const [a, b] = [read(pattern, known), read(pattern, offered)];
-    return !a || !b || a === b || a.startsWith(`${b} `) || b.startsWith(`${a} `);
-  });
+  const read = (day: string) => {
+    const date = DATE.exec(day)?.[1]?.toLowerCase() ?? "";
+    const ordinal = ORDINALS.split("|").findIndex((word) =>
+      new RegExp(`(?:^| )${word}$`).test(date),
+    );
+    return {
+      weekday: WEEKDAY.exec(day)?.[1]?.toLowerCase().split(" ")[0],
+      part: /\b(?:morning|afternoon)\b/i.exec(day)?.[0].toLowerCase(),
+      month: MONTHS.split("|").find((month) => date.startsWith(month)),
+      number: ordinal >= 0 ? ordinal + 1 : Number(/\d+/.exec(date)?.[0] ?? 0) || undefined,
+    };
+  };
+  const [a, b] = [read(known), read(offered)];
+  return (["weekday", "part", "month", "number"] as const).every(
+    (field) => !a[field] || !b[field] || a[field] === b[field],
+  );
 }
 
 export function sameSlot(known: Slot, offered: Slot): boolean {
@@ -242,7 +256,7 @@ const INVITE = /\b(?:invites?|invitation|calendar|meeting link)\b/i;
 const SENDS =
   /\b(?:send|sent|sending|shoot|shot|shooting|going out|on its way|put|putting|get|got|check|landed|see|accept|receiv\w*|should have|confirm)\b/i;
 const RECEIPT =
-  /\b(?:let me know|check|did you (?:get|receive|see)|do you (?:see|have)|have you (?:got|received)|(?:can|could|would) you (?:please )?(?:see|confirm|accept|look)|landed|c[ao]me through|see it|got it|accept|tell me (?:when|once|if)|pops? up|shows? up|on your calendar)\b/i;
+  /\b(?:let me know|check|(?:did|do|have|can|could|would|will|are) (?:you|u|ya)(?: \w+){0,3}? (?:get|got|getting|receive|received|see|seeing|confirm|accept|accepted|look|open|click|hit|press) (?:the |that |my |your |our |a )?(?:it|that|this|one|invite|invitation|calendar|email|inbox|spam|accept|yes)|do you have (?:it|the invite)|you (?:get|got|see|received|accepted) (?:it|that|the (?:calendar )?invite|my invite)|(?:is|was) (?:it|the invite) (?:there|in)|is it (?:showing|coming)|landed|c[ao]me through|see it|accept|tell me (?:when|once|if)|pop(?:s|ped)? up|show(?:s|ed|ing)? up|on your calendar)\b/i;
 
 export const mentionsInvite = (text: string): boolean =>
   INVITE.test(text) &&
@@ -255,6 +269,39 @@ export const sendsIt = (text: string): boolean => {
   return at >= 0 && !offersMaterial(text) && !NEGATION.test(text.slice(0, at));
 };
 export const asksReceipt = (text: string): boolean => RECEIPT.test(text);
+const ASKS_ADDRESS =
+  /\b(?:what|which|where|give me|have|got|get|need|confirm|spell|use)\b[^.?!]{0,60}\b(?:e-?mail|address|send)\b/i;
+export const asksAddress = (sentence: string): boolean =>
+  /\b(?:e-?mail|address|where)\b/i.test(sentence) &&
+  ASKS_ADDRESS.test(sentence) &&
+  !/\b(?:check|open|look (?:in|at)|see|in your e-?mail|spam)\b/i.test(sentence);
+
+const SPOKEN_ADDRESS =
+  /\b[\w. -]{1,60}(?:@| at )[\w. -]{1,80}(?:\.| dot )(?:com|org|net|gov|us|co)\b/i;
+export const addressIn = (text: string): string | null => {
+  const said = SPOKEN_ADDRESS.exec(
+    text.replace(/\b([A-Za-z])(?:[-, ]+(?=[A-Za-z]\b))/g, "$1"),
+  )?.[0];
+  if (!said) return null;
+  const plainly = said
+    .toLowerCase()
+    .replace(/ at /g, "@")
+    .replace(/ dot /g, ".")
+    .replace(/[^a-z0-9@.]/g, "");
+  return plainly;
+};
+
+const ASKS_ZONE = /\b(?:eastern|central|mountain|pacific|time ?zone|your time|my time)\b/i;
+export const asksZone = (sentence: string): boolean =>
+  isQuestion(sentence) && ASKS_ZONE.test(sentence);
+
+const ASKS_TO_AGREE =
+  /\b(?:right|correct|yes|okay|ok|good)\s*\?\s*$|\bdid i (?:get|say|hear) (?:that|it)\b|\b(?:are|is) (?:we|that|it|you)\b[^.?!]{0,20}\b(?:still |all )?(?:good|set|right|correct|on|okay|fine)\b[^.?!]{0,40}\?|\bsound(?:s)? (?:good|right)\b/i;
+export const asksToAgree = (text: string): boolean => ASKS_TO_AGREE.test(text.trim());
+
+const MOVES =
+  /\b(?:instead|resched\w*|change|move (?:it|that|this|us|our)|push (?:it|that)|switch|rather|another (?:day|time)|different (?:day|time)|how about|what about|could we do|can we do|actually|make it|does .{0,30} work)\b/i;
+export const movesMeeting = (text: string): boolean => MOVES.test(text);
 export const offersMaterial = (text: string): boolean =>
   splitClean(text).some(
     (sentence) =>
@@ -286,7 +333,7 @@ export function inventedFigure(text: string, approved: readonly string[]): boole
 }
 
 const SMALL_TALK =
-  /\bhow(?:'s| are| is| have) (?:you(?! (?:handling|managing|doing (?:that|this|it)))|it going|your (?:day|morning|afternoon|week)|things|everything)\b/i;
+  /\bhow(?:'s| are| is| have) (?:you(?! (?:(?:folks|guys|all|currently|usually|now) )*(?:(?!doing\b|feeling\b|going\b|holding\b)[a-z]+ing\b|doing (?:that|this|it)))|it going|your (?:day|morning|afternoon|week)|things|everything)\b/i;
 const PERMISSION =
   /\b(?:(?:20|30|twenty|thirty|few) seconds?|(?:good|bad) time|(?:got|have|spare) (?:a |one |just a )?(?:quick )?(?:minute|second|moment|sec)|catch you|sound (?:good|fair|okay|ok)|make sense|is that (?:okay|ok|alright|fair)|fair enough)\b|\b(?:okay|ok|right|alright)\s*\?$/i;
 
@@ -300,7 +347,7 @@ export const introduces = (text: string): boolean => INTRODUCES.test(text);
 const FORMAL =
   /\b(?:is this|am i (?:speaking|talking) (?:to|with)|(?:may|can|could) i (?:please )?speak (?:to|with)|looking for|trying to reach)\s+(?!(?:a|an|the(?! (?:mayor|owner|city|town|clerk|recorder|manager|president|person|council))|about|okay|ok|something|your|you)\b)/i;
 const JUST_A_NAME =
-  /^(?:(?:hi|hello|hey|uh|um)[\s,.!]+)*(?:(?!(?:hi|hello|hey|yes|yeah|yep|no|nope|ok|okay|sure|right|thanks|thank|great|perfect|alright|sorry|what|bye)\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2})?[\s.,?!…]*$/;
+  /^(?:(?:hi|hello|hey|uh|um)[\s,.!]+)*(?:(?!(?:hi|hello|hey|yes|yeah|yep|no|nope|ok|okay|sure|right|thanks|thank|great|perfect|alright|sorry|what|bye)\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+){0,2}[\s.,?!…]*){0,2}$/;
 
 const plainName = (text: string): string => wordsOf(text).join(" ");
 

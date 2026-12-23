@@ -1,5 +1,5 @@
 import { mockTurn, type Phrase, unheardStep, unreadStep } from "../harness/conversation.ts";
-import { isEchoOf } from "../harness/utterance.ts";
+import { isEchoOf, spokenSlot } from "../harness/utterance.ts";
 import type { CallTurn, SessionState, TurnBase, TurnInput } from "../types/index.ts";
 import type { InterviewDefinition } from "./definition.ts";
 
@@ -27,6 +27,7 @@ export interface InterviewerInput {
 export interface InterviewerReply {
   text: string;
   action: InterviewAction;
+  pick?: string;
 }
 
 export interface Interviewer {
@@ -184,7 +185,9 @@ export async function interviewTurnStep(
 
   if (def.mode === "mock-call" && harness) {
     const spoken = state.turns.flatMap((turn) => turn.prospect.text || []).slice(-3);
-    if (spoken.some((line) => isEchoOf(input.text, line))) {
+    const slot = progress.agreed ? spokenSlot(input.text) : {};
+    const confirms = Boolean(slot.day && slot.time);
+    if (!confirms && spoken.some((line) => isEchoOf(input.text, line))) {
       return unheardStep(state, progress, turnBase, { practice, echo: true });
     }
     const phrase: Phrase | null =

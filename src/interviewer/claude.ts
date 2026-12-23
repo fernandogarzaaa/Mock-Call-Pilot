@@ -35,6 +35,18 @@ export const interviewerReplySchema: Record<string, unknown> = {
   additionalProperties: false,
 };
 
+export const prospectReplySchema: Record<string, unknown> = {
+  ...interviewerReplySchema,
+  properties: {
+    ...(interviewerReplySchema.properties as Record<string, unknown>),
+    pick: {
+      type: "string",
+      description: "The id of the prepared answer that fits, or none.",
+    },
+  },
+  required: ["text", "action", "pick"],
+};
+
 export function scoreCardSchema(competencyIds: string[]): Record<string, unknown> {
   return {
     type: "object",
@@ -262,10 +274,10 @@ export class ClaudeInterviewer implements Interviewer {
       this.#effort,
       systemPrompt,
       interviewerUserMessage(input),
-      interviewerReplySchema,
+      input.def.mode === "mock-call" ? prospectReplySchema : interviewerReplySchema,
       INTERVIEW_TIMEOUT_MS,
       512,
-    )) as { text?: unknown; action?: unknown } | null;
+    )) as { text?: unknown; action?: unknown; pick?: unknown } | null;
     const text = parsed?.text;
     const action = parsed?.action;
     if (typeof text !== "string" || text.trim() === "") {
@@ -274,7 +286,8 @@ export class ClaudeInterviewer implements Interviewer {
     if (action !== "follow_up" && action !== "next_question" && action !== "close") {
       throw new InterviewerError("interviewer_error");
     }
-    return { text: text.trim(), action };
+    const pick = typeof parsed?.pick === "string" ? { pick: parsed.pick.trim() } : {};
+    return { text: text.trim(), action, ...pick };
   }
 }
 
