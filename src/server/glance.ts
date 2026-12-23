@@ -86,6 +86,27 @@ function meeting(state: SessionState): Pick<CallGlance, "headline" | "tone" | "f
   return { headline: `Agreed ${time}, invite not confirmed`, tone: "part", facts };
 }
 
+const LEFT_MARGIN_MS = 15 * 60_000;
+export type CallStatus = "finished" | "live" | "left" | "no_recording";
+
+export function callStatus(
+  state: Pick<SessionState, "audio" | "startedAt" | "endReason">,
+  maxCallMinutes: number,
+  nowMs: number,
+): CallStatus {
+  if (state.audio) return "finished";
+  const due = Date.parse(state.startedAt) + maxCallMinutes * 60_000 + LEFT_MARGIN_MS;
+  if (nowMs <= due) return "live";
+  return state.endReason === undefined ? "left" : "no_recording";
+}
+
+export function unfinishedText(status: CallStatus, answers: number): string {
+  const count = `${answers} ${answers === 1 ? "answer" : "answers"}`;
+  return status === "left"
+    ? `Left before finishing, ${count}`
+    : `Call ended but its recording never arrived, ${count}`;
+}
+
 export function callGlance(state: SessionState): CallGlance {
   const taken = state.turns.filter(
     (turn) => turn.candidateText !== "" || isSilent(turn) || wasLost(turn),

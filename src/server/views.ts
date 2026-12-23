@@ -2,7 +2,14 @@ import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
 import type { HumanOverride, ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, SessionState, VoiceOutcome } from "../types/index.ts";
-import { type CallGlance, callGlance, type GlanceTone, isSilent } from "./glance.ts";
+import {
+  type CallGlance,
+  type CallStatus,
+  callGlance,
+  type GlanceTone,
+  isSilent,
+  unfinishedText,
+} from "./glance.ts";
 
 export const DEMO_BANNER = "DEMO: placeholder content, not client-approved";
 
@@ -240,7 +247,7 @@ function decisionHistory(history: HumanOverride[]) {
   return html`<ol>${history.map((entry) => html`<li><strong>${recommendationText(entry.recommendation)}</strong> by ${entry.by}${entry.at ? `, ${humanDate(entry.at)}` : ""}: ${entry.note}</li>`)}</ol>`;
 }
 
-function reviewerTools(state: SessionState, card: ScoreCard | null) {
+function reviewerTools(state: SessionState, card: ScoreCard | null, finished: boolean) {
   const nameAndNote = (
     prefix: string,
     note: string,
@@ -257,11 +264,20 @@ function reviewerTools(state: SessionState, card: ScoreCard | null) {
 ${nameAndNote("ov", "Reason")}
 <button type="submit">Save decision</button>
 </form>
-${
-  state.interview && card?.status !== "scored"
-    ? html`<form method="post" action="/admin/sessions/${state.id}/score"><button type="submit">Score this call</button></form>`
-    : ""
+${finished ? finishedTools(state, card, nameAndNote) : ""}
+</section>`;
 }
+
+function finishedTools(
+  state: SessionState,
+  card: ScoreCard | null,
+  nameAndNote: (prefix: string, note: string) => unknown,
+) {
+  return html`${
+    state.interview && card?.status !== "scored"
+      ? html`<form method="post" action="/admin/sessions/${state.id}/score"><button type="submit">Score this call</button></form>`
+      : ""
+  }
 <form method="post" action="/admin/sessions/${state.id}/retake">
 <h3>Allow a retake</h3>
 ${nameAndNote("rt", "Reason")}
@@ -274,8 +290,12 @@ ${nameAndNote("rt", "Reason")}
 <label for="gr-days">Days it works</label>
 <input id="gr-days" name="days" type="number" min="1" max="30" value="7">
 <button type="submit">Make link</button>
-</form>
-</section>`;
+</form>`;
+}
+
+export interface PageContext {
+  status?: CallStatus;
+  sameNameId?: string | null;
 }
 
 export async function recordingPage(
@@ -283,13 +303,15 @@ export async function recordingPage(
   demo: boolean,
   scoreCard: ScoreCard | null = null,
   admin = false,
+  { status = "finished", sameNameId = null }: PageContext = {},
 ): Promise<string> {
+  const finished = status === "finished";
   const glance = callGlance(state);
   const voiceByTurn = new Map((state.voice ?? []).map((outcome) => [outcome.turnIndex, outcome]));
   const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index)));
   const body = html`<main class="recording">
-<h1>${state.interview ? "Interview recording" : "Mock call recording"}</h1>
-<p>${outcomeChip(glance)}</p>
+<h1>${finished ? (state.interview ? "Interview recording" : "Mock call recording") : "Unfinished call"}</h1>
+<p>${finished ? outcomeChip(glance) : `${unfinishedText(status, glance.answers)}. There is no recording and no score, only the text below.`}</p>
 <dl>
 <dt>Candidate</dt><dd>${state.name}</dd>
 <dt>Started</dt><dd>${humanDate(state.startedAt)}</dd>
@@ -300,16 +322,16 @@ ${glance.unheard === 0 ? "" : html`<dt>Not heard</dt><dd>${unheardText(glance)}.
 ${glance.silent === 0 ? "" : html`<dt>Silent</dt><dd>${String(glance.silent)} ${glance.silent === 1 ? "turn" : "turns"} where the candidate said nothing</dd>`}
 ${state.attempt && state.attempt > 1 ? html`<dt>Attempt</dt><dd>${String(state.attempt)}, counting finals started and left</dd>` : ""}
 </dl>
-<div role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>
+${finished ? html`<div role="group" aria-label="Full call"><audio controls src="/r/${state.id}/audio"></audio></div>` : ""}
 ${state.prospectAudio ? html`<p>Prospect track only</p><audio class="prospect-track" controls preload="none" src="/r/${state.id}/prospect-audio" aria-label="Prospect track only"></audio>` : ""}
 ${trackCheckView(state)}
 ${incompleteView(state)}
-${state.duplicateFinal ? html`<p class="voice voice-failed">This candidate already had a completed final. This one was kept but not scored.</p>` : ""}
+${state.duplicateFinal ? html`<p class="voice voice-failed">A finished call already had this name, so this one was kept but not scored. Check whether it is the same person.${sameNameId ? html` <a href="/r/${sameNameId}">Open the other call</a>` : ""}</p>` : ""}
 ${overrideView(scoreCard, admin)}
 ${scoreCardView(scoreCard)}
-${admin ? reviewerTools(state, scoreCard) : ""}
+${admin ? reviewerTools(state, scoreCard, finished) : ""}
 <ol class="turns">${turns}</ol>
-<script>${raw(RECORDING_SCRIPT)}</script>
+${finished ? html`<script>${raw(RECORDING_SCRIPT)}</script>` : ""}
 </main>`;
   return String(await page("Mock call recording", demo, body));
 }
@@ -335,7 +357,9 @@ export interface SessionSummary {
   overallScore: number | null;
   recommendation: string | null;
   decision?: HumanOverride;
-  hasAudio: boolean;
+  status: CallStatus;
+  attempt: number;
+  sameName: number;
   glance: CallGlance;
 }
 
@@ -423,12 +447,19 @@ function result({ decision, overallScore, recommendation }: SessionSummary) {
 ${overallScore === null ? "" : html`<span class="cell-sub">machine: ${machineText(overallScore, recommendation)}</span>`}`;
 }
 
-function happened({ hasAudio, glance }: SessionSummary) {
-  if (!hasAudio) return "";
+function happened({ status, glance }: SessionSummary) {
+  if (status === "live") return html`<span class="cell-muted">in progress</span>`;
+  if (status !== "finished") return unfinishedText(status, glance.answers);
   return html`${outcomeChip(glance)}
 ${glance.ended === null ? "" : html`<span class="cell-sub">${glance.ended}</span>`}
 ${glance.unheard === 0 ? "" : html`<span class="cell-sub cell-warn">${unheardText(glance)}</span>`}
 ${glance.silent === 0 ? "" : html`<span class="cell-sub">Candidate silent: ${String(glance.silent)}</span>`}`;
+}
+
+function reviewLink({ id, status }: SessionSummary) {
+  if (status === "live") return "";
+  const text = status === "finished" ? "Recording and scorecard" : "Text of the call";
+  return html`<a href="/r/${id}">${text}</a>`;
 }
 
 function sessionRows({ sessions, total }: SessionList) {
@@ -438,12 +469,14 @@ function sessionRows({ sessions, total }: SessionList) {
 <tbody>
 ${sessions.map(
   (s) => html`<tr>
-<td class="cell-main">${s.name}</td>
+<td><span class="cell-main">${s.name}</span>
+${s.attempt > 1 ? html`<span class="cell-sub">attempt ${String(s.attempt)}</span>` : ""}
+${s.sameName > 1 ? html`<span class="cell-sub cell-warn">${String(s.sameName)} finished calls under this name</span>` : ""}</td>
 <td class="cell-muted">${humanDate(s.startedAt)}${s.glance.lengthMs === null ? "" : html`<span class="cell-sub">${clock(s.glance.lengthMs)} long</span>`}</td>
 <td class="cell-muted">${s.definitionId ?? "mock-call pilot"}<span class="cell-sub">${modeLabel(s.mode)}</span></td>
 <td>${happened(s)}</td>
-<td>${result(s)}</td>
-<td>${s.hasAudio ? html`<a href="/r/${s.id}">Recording and scorecard</a>` : html`<span class="cell-muted">in progress</span>`}</td>
+<td>${s.status === "finished" || s.decision ? result(s) : ""}</td>
+<td>${reviewLink(s)}</td>
 </tr>`,
 )}
 </tbody>

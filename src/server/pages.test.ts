@@ -333,3 +333,60 @@ describe("the list of calls", () => {
     expect(most).toBeLessThanOrEqual(24);
   });
 });
+
+describe("finals that were left, or share a name", () => {
+  it("stops saying in progress once the time is up, and opens the text for an admin", async () => {
+    const h = await harness();
+    const [first = "", second = ""] = linesOf("cafe-full");
+    const call = await talk(h, "Leaver", [first, second]);
+    expect(await h.row("Leaver")).toContain("in progress");
+    expect(await h.page(`/r/${call.id}`)).toContain("Call in progress");
+
+    h.clock.now += (cafe.maxCallMinutes + 10) * MINUTE;
+    expect(await h.row("Leaver")).toContain("in progress");
+    h.clock.now += 10 * MINUTE;
+    const row = await h.row("Leaver");
+    expect(row).not.toContain("in progress");
+    expect(row).toContain("Left before finishing, 2 answers");
+    expect(row).toContain("Text of the call");
+    const html = await h.page(`/r/${call.id}`);
+    expect(html).toContain("Priya with Fernwood Linen");
+    expect(html).not.toContain("<audio");
+    const link = await h.app.request(`/r/${call.id}`);
+    expect(link.status).toBe(202);
+    expect(await link.text()).not.toContain("Priya with Fernwood Linen");
+
+    await talk(h, "leaver", [first]);
+    expect(await h.row("leaver")).toContain("attempt 2");
+  });
+
+  it("does not open an unfinished call's text to a review link", async () => {
+    const h = await harness({ requireRecordingAuth: false });
+    const call = await talk(h, "Leaver", linesOf("cafe-full").slice(0, 2));
+    h.clock.now += 40 * MINUTE;
+    const html = await h.page(`/r/${call.id}`, {});
+    expect(html).toContain("Call not finished");
+    expect(html).not.toContain("Priya with Fernwood Linen");
+  });
+
+  it("says when a call ended but its recording never came", async () => {
+    const h = await harness();
+    await talk(h, "No Upload", linesOf("cafe-full"));
+    h.clock.now += 40 * MINUTE;
+    expect(await h.row("No Upload")).toContain("its recording never arrived, 11 answers");
+  });
+
+  it("flags two people under one name, and links the unscored call to the first", async () => {
+    const h = await harness();
+    const one = await talk(h, "Maria", linesOf("cafe-full"));
+    const two = await talk(h, " maria ", linesOf("cafe-full"));
+    const other = await talk(h, "Mario", linesOf("cafe-full"));
+    for (const call of [one, two, other]) await finish(h, call);
+    expect(await h.row("Maria")).toContain("2 finished calls under this name");
+    expect(await h.row("maria")).toContain("2 finished calls under this name");
+    expect(await h.row("Mario")).not.toContain("under this name");
+    const html = await h.page(`/r/${two.id}`);
+    expect(html).toContain("not scored. Check whether it is the same person");
+    expect(html).toContain(`href="/r/${one.id}"`);
+  });
+});

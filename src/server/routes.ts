@@ -13,6 +13,7 @@ import {
   loadUpload,
   putChunkDurable,
   releaseFinal,
+  sameNameKey,
   uploadMissing,
   verifyRecordingMedia,
 } from "../harness/durable.ts";
@@ -83,7 +84,7 @@ import {
   sameOrigin,
   startAdminSession,
 } from "./access.ts";
-import { callGlance } from "./glance.ts";
+import { type CallStatus, callGlance, callStatus } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
 import {
   asSession,
@@ -1308,6 +1309,15 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       nowMs(),
     );
 
+  const firstFinal = async (state: SessionState): Promise<string | null> => {
+    const claim = await finalClaim(storage, scopeOf(state), state.name);
+    return claim && claim.sessionId !== state.id ? claim.sessionId : null;
+  };
+  const statusOf = async (state: SessionState): Promise<CallStatus> => {
+    const def = state.audio ? null : await definitions.for(state);
+    return callStatus(state, def?.maxCallMinutes ?? config.maxCallMinutes, nowMs());
+  };
+
   app.get("/r/:id", async (c) => {
     const id = c.req.param("id");
     const presented = c.req.query("reviewer");
@@ -1335,14 +1345,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         return c.redirect(`/r/${id}`, 303);
       }
     }
-    if (!loaded.value.audio) {
+    const status = await statusOf(loaded.value);
+    const admin = access.reviewer === "admin";
+    if (status === "live") {
       const waiting = await messagePage("Call in progress", "Check back after the call.", demo);
       return c.html(waiting);
+    }
+    if (status !== "finished" && !admin) {
+      const text = "The call stopped before it was finished, so there is no recording.";
+      return c.html(await messagePage("Call not finished", text, demo));
     }
     if (access.reviewer) await auditRead(id, access.reviewer, "page");
     const card = await storage.getJson<ScoreCard>(scoreCardKey(id));
     return c.html(
-      await recordingPage(loaded.value, demo, card?.value ?? null, access.reviewer === "admin"),
+      await recordingPage(loaded.value, demo, card?.value ?? null, admin, {
+        status,
+        sameNameId: admin && loaded.value.duplicateFinal ? await firstFinal(loaded.value) : null,
+      }),
     );
   });
 
@@ -1454,6 +1473,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       .flat()
       .sort((a, b) => b.state.startedAt.localeCompare(a.state.startedAt))
       .slice(0, SESSION_LIST_CAP);
+    const finishedUnder = new Map<string, number>();
+    for (const { state } of states.flat()) {
+      if (!state.audio || state.harnessComplete === false) continue;
+      const key = sameNameKey(scopeOf(state), state.name);
+      finishedUnder.set(key, (finishedUnder.get(key) ?? 0) + 1);
+    }
     const sessions = await inParallel(newest, async ({ state, glance }) => {
       const card = (await storage.getJson<ScoreCard>(scoreCardKey(state.id)))?.value;
       return {
@@ -1466,7 +1491,11 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         overallScore: card?.overallScore ?? null,
         recommendation: card?.recommendation ?? null,
         decision: card?.humanOverride,
-        hasAudio: state.audio !== undefined,
+        status: await statusOf(state),
+        attempt: state.attempt ?? 1,
+        sameName: state.audio
+          ? (finishedUnder.get(sameNameKey(scopeOf(state), state.name)) ?? 0)
+          : 0,
         glance,
       };
     });
