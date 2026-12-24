@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { KILN, kilnAnswer, reply, scripted } from "./script.fixture.ts";
-import { selfCheck } from "./selfcheck.ts";
+import { practiceCall, selfCheck } from "./selfcheck.ts";
+import { definitionFromScript } from "./setup.ts";
 
 const review = (over: Record<string, unknown> = {}) => ({
   problems: [] as unknown[],
@@ -28,6 +29,38 @@ describe("the AI testing its own setup", () => {
     expect(definition.script?.notes).toEqual([]);
     const callers = jobs.filter((job) => job.name === "candidate").map((job) => job.system);
     expect(callers.filter((text) => text.includes(KILN.material))).toHaveLength(1);
+  });
+
+  it("lets the caller's goodbye be the end, with no answer after it", async () => {
+    let said = 0;
+    const { ai, jobs } = scripted({
+      candidate: () =>
+        said++ === 0
+          ? { say: "Hi Ines, it's Ada.", hang_up: "no" }
+          : { say: "Okay, bye then.", hang_up: "yes" },
+      prospect: () => reply(),
+    });
+    const call = await practiceCall(ai, definitionFromScript(KILN, kilnAnswer()), "struggling");
+    expect(call.lines.at(-1)).toEqual({ who: "caller", text: "Okay, bye then." });
+    expect(call.outcome).toBe("ended_without");
+    expect(jobs.filter((job) => job.name === "prospect")).toHaveLength(1);
+  });
+
+  it("counts hanging up without a word as hanging up", async () => {
+    const { ai } = scripted({ candidate: () => ({ say: " ", hang_up: "yes" }) });
+    const call = await practiceCall(ai, definitionFromScript(KILN, kilnAnswer()), "struggling");
+    expect(call.outcome).toBe("ended_without");
+    expect(call.lines).toHaveLength(1);
+  });
+
+  it("still calls it booked when the day and time were settled before the goodbye", async () => {
+    let said = 0;
+    const { ai } = scripted({
+      candidate: () => ({ say: "Tuesday at 2 it is.", hang_up: said++ === 0 ? "no" : "yes" }),
+      prospect: () => reply({ agreed: true, day: "Tue Mar 9", time: "2pm" }),
+    });
+    const def = definitionFromScript(KILN, { ...kilnAnswer(), concerns: [] });
+    expect((await practiceCall(ai, def, "capable")).outcome).toBe("booked");
   });
 
   it("corrects itself from the script, then plays the callers again", async () => {

@@ -92,7 +92,7 @@ import {
 } from "./access.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
-import { LineWatch } from "./line.ts";
+import { LINE_GAP_MS, LineWatch } from "./line.ts";
 import {
   asSession,
   freshPractice,
@@ -415,8 +415,13 @@ function lineOf(
   claimed: unknown,
   server: { seen: boolean; quietMs: number },
 ): Pick<SessionState, "line" | "lineQuietMs"> {
-  if (claimed !== "held" && claimed !== "dropped") return {};
+  if (claimed !== "held" && claimed !== "dropped" && claimed !== "gap") return {};
   if (claimed === "held" || state.endReason !== undefined) return { line: "held" };
+  if (claimed === "gap") {
+    return server.quietMs >= LINE_GAP_MS
+      ? { line: "unconfirmed", lineQuietMs: server.quietMs }
+      : { line: "held" };
+  }
   return server.seen
     ? { line: "dropped", lineQuietMs: server.quietMs }
     : { line: "unconfirmed", lineQuietMs: server.quietMs };

@@ -305,6 +305,21 @@ async function openCall({
       makeNoise();
       await new Promise((resolve) => setTimeout(resolve, 800));
     }
+    if (room.dropsUpload && url.startsWith("/api/uploads/")) {
+      room.dropsUpload = false;
+      room.offline = true;
+    }
+    if (url.endsWith("/here") && room.answersLate) {
+      const late = room.answersLate;
+      room.answersLate = 0;
+      const response = await app.request(url, init);
+      await new Promise((done) => setTimeout(done, late));
+      return response;
+    }
+    if (url.endsWith("/here")) {
+      if (room.sleeping) await room.sleeping;
+      if (room.slowCheckIns) await new Promise((done) => setTimeout(done, room.slowCheckIns));
+    }
     if (room.offline) throw new TypeError("network");
     if (room.refusesEnd && url.endsWith("/end")) return new Response("", { status: 403 });
     if (room.refuses && url.endsWith("/turn")) {
@@ -388,6 +403,21 @@ async function openCall({
     );
   };
   const quiet = () => until(() => room.playing === 0, "the line to finish");
+  const sleep = async (ms) => {
+    let wake;
+    room.sleeping = new Promise((_, reject) => {
+      wake = () => reject(new TypeError("network"));
+    });
+    room.sleeping.catch(() => null);
+    await wait(2000);
+    const awake = performance.now.bind(performance);
+    performance.now = () => awake() + ms;
+    vi.setSystemTime(Date.now() + ms);
+    await wait(2500);
+    room.sleeping = null;
+    wake();
+    await wait(100);
+  };
 
   const name = root.all((el) => el.id === "name")[0];
   name.value = "Ada";
@@ -415,7 +445,22 @@ async function openCall({
     const key = (await storage.list("sessions/")).find((entry) => entry.endsWith("state.json"));
     return (await storage.getJson(key)).value;
   };
-  return { app, root, room, wait, until, press, talk, speak, quiet, saved, spoken, storage, track };
+  return {
+    app,
+    root,
+    room,
+    wait,
+    until,
+    press,
+    talk,
+    speak,
+    quiet,
+    sleep,
+    saved,
+    spoken,
+    storage,
+    track,
+  };
 }
 
 const PITCH = "Hi, this is Ada from Acme Roofing, we help owners get storm damage paid for.";
@@ -1121,6 +1166,125 @@ describe("a final call in the browser client", () => {
     await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
     expect(await call.saved()).toMatchObject({ line: "held" });
   }, 60_000);
+
+  const waitThroughDrop = async (call, ms) => {
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.offline = true;
+    await call.wait(ms);
+    call.room.offline = false;
+    await call.wait(3000);
+  };
+  const hangUp = async (call) => {
+    await call.press("End Call");
+    await call.until(
+      () => /Your call was saved|Call complete/.test(call.root.textContent),
+      "the last screen",
+    );
+    return call.saved();
+  };
+
+  it("leaves it to a person when the line dropped while the candidate only waited", async () => {
+    const call = await openCall();
+    await waitThroughDrop(call, 14_000);
+    const state = await hangUp(call);
+    expect(state).toMatchObject({ line: "unconfirmed", endReason: "candidate_ended" });
+    expect(state.lineQuietMs).toBeGreaterThanOrEqual(5000);
+    expect(call.root.textContent).toContain("The hiring team will listen");
+    expect(call.root.textContent).not.toContain("Take the call again");
+  }, 60_000);
+
+  it("is not misled by an older check-in whose answer comes in during the drop", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.answersLate = 5000;
+    await call.until(() => call.room.answersLate === 0, "a check-in to go out");
+    call.room.offline = true;
+    await call.wait(8500);
+    call.room.offline = false;
+    await call.wait(500);
+    expect(await hangUp(call)).toMatchObject({ line: "unconfirmed" });
+  }, 60_000);
+
+  it("does the same when they hang up before the line is back", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.offline = true;
+    await call.wait(9000);
+    await call.press("End Call");
+    await call.wait(5000);
+    call.room.offline = false;
+    await call.until(() => call.root.textContent.includes("Your call was saved"), "the save");
+    expect(await call.saved()).toMatchObject({ line: "unconfirmed" });
+  }, 60_000);
+
+  it("counts a call whose line dropped while the page let the prospect finish after End Call", async () => {
+    const call = await openCall();
+    call.room.lineMs = 12_000;
+    await call.speak(PITCH, 2500);
+    await call.until(() => call.room.playing === 1, "the reply to start");
+    await call.press("End Call");
+    call.room.offline = true;
+    await call.wait(9000);
+    call.room.offline = false;
+    await call.until(
+      () => /Your call was saved|Call complete/.test(call.root.textContent),
+      "the last screen",
+    );
+    expect(await call.saved()).toMatchObject({ line: "held" });
+  }, 60_000);
+
+  it("counts a call whose line only dropped after the candidate hung up", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    call.room.dropsUpload = true;
+    await call.press("End Call");
+    await call.wait(15_000);
+    call.room.offline = false;
+    await call.until(() => call.root.textContent.includes("Call complete"), "the save");
+    expect(await call.saved()).toMatchObject({ line: "held" });
+  }, 60_000);
+
+  it.each([
+    ["a short blip", (call) => waitThroughDrop(call, 2500)],
+    [
+      "a drop the candidate talked past",
+      async (call) => {
+        await waitThroughDrop(call, 14_000);
+        await call.speak(ANSWER, 2500);
+        await call.quiet();
+      },
+    ],
+    [
+      "a server that is slow to answer check-ins",
+      async (call) => {
+        await call.speak(PITCH, 2500);
+        await call.quiet();
+        call.room.slowCheckIns = 15_000;
+        await call.wait(20_000);
+      },
+    ],
+    [
+      "a page that was asleep, with the check-in it had open failing as it wakes",
+      async (call) => {
+        await call.speak(PITCH, 2500);
+        await call.quiet();
+        await call.sleep(60_000);
+        await call.wait(3000);
+      },
+    ],
+  ])(
+    "scores as usual after %s",
+    async (_what, happens) => {
+      const call = await openCall();
+      await happens(call);
+      expect(await hangUp(call)).toMatchObject({ line: "held" });
+    },
+    60_000,
+  );
 
   it("picks up again after the microphone is unplugged", async () => {
     const call = await openCall();

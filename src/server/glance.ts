@@ -2,6 +2,7 @@ import { callOutcome } from "../interviewer/callFacts.ts";
 import { mustRedo, needsPerson } from "../interviewer/rules.ts";
 import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, EndReason, SessionState } from "../types/index.ts";
+import { LINE_GAP_MS } from "./line.ts";
 
 export type GlanceTone = "good" | "part" | "none";
 
@@ -39,6 +40,10 @@ function howItEnded(state: SessionState): string | null {
     return `The line dropped before the call was finished${seconds >= 5 ? `. We heard nothing from their browser for ${seconds} seconds` : ""}`;
   }
   if (state.line === "unconfirmed") {
+    const quietMs = state.lineQuietMs ?? 0;
+    if (quietMs >= LINE_GAP_MS) {
+      return `The line was gone for ${Math.round(quietMs / 1000)} seconds while the candidate was waiting, and then they hung up`;
+    }
     return "The candidate's browser says the line dropped, but we saw no sign of it";
   }
   if (state.line === "held" && state.endReason === "candidate_ended") {
