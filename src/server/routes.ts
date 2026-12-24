@@ -1575,7 +1575,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       .slice(0, SESSION_LIST_CAP);
     const finishedUnder = new Map<string, number>();
     for (const { state } of states.flat()) {
-      if (!state.audio || state.harnessComplete === false || mustRedo(state)) continue;
+      if (!state.audio || !usesUpFinal(state)) continue;
       const key = sameNameKey(scopeOf(state), state.name);
       finishedUnder.set(key, (finishedUnder.get(key) ?? 0) + 1);
     }

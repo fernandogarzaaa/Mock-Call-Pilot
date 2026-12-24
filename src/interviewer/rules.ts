@@ -59,4 +59,7 @@ export const needsPerson = (state: Pick<SessionState, "line">, rules: CallRules 
 export const usesUpFinal = (
   state: Pick<SessionState, "line" | "harnessComplete">,
   rules: CallRules = CALL_RULES,
-): boolean => rules.oneFinal && state.harnessComplete !== false && !mustRedo(state, rules);
+): boolean =>
+  rules.oneFinal &&
+  !mustRedo(state, rules) &&
+  (state.harnessComplete !== false || needsPerson(state, rules));
