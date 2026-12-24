@@ -320,6 +320,9 @@ async function openCall({
       if (room.sleeping) await room.sleeping;
       if (room.slowCheckIns) await new Promise((done) => setTimeout(done, room.slowCheckIns));
     }
+    if (room.slowLines && url === "/api/speech" && init.body.get("chunk") !== "0") {
+      await new Promise((done) => setTimeout(done, room.slowLines));
+    }
     if (room.offline) throw new TypeError("network");
     if (room.refusesEnd && url.endsWith("/end")) return new Response("", { status: 403 });
     if (room.refuses && url.endsWith("/turn")) {
@@ -445,7 +448,13 @@ async function openCall({
     const key = (await storage.list("sessions/")).find((entry) => entry.endsWith("state.json"));
     return (await storage.getJson(key)).value;
   };
+  const startAgain = async () => {
+    const body = JSON.stringify({ code: CODE, name: "Ada", definitionId: client.id });
+    const headers = { "content-type": "application/json" };
+    return (await app.request("/api/sessions", { method: "POST", headers, body })).status;
+  };
   return {
+    startAgain,
     app,
     root,
     room,
@@ -1205,6 +1214,22 @@ describe("a final call in the browser client", () => {
     call.room.offline = false;
     await call.wait(500);
     expect(await hangUp(call)).toMatchObject({ line: "unconfirmed" });
+  }, 60_000);
+
+  it("keeps the name when the drop also cost the candidate part of a line", async () => {
+    const call = await openCall({ client: TWO_PARTS });
+    call.room.slowLines = 800;
+    await call.speak(PITCH, 2500);
+    await call.until(() => call.room.playing === 1, "the first part");
+    call.room.offline = true;
+    await call.wait(15_000);
+    call.room.offline = false;
+    await call.wait(3000);
+    const state = await hangUp(call);
+    expect(state.line).toBe("unconfirmed");
+    expect(state.harnessIncompleteReasons).toEqual(["line_not_heard"]);
+    expect(call.root.textContent).toContain("The hiring team will listen");
+    expect(await call.startAgain()).toBe(409);
   }, 60_000);
 
   it("does the same when they hang up before the line is back", async () => {

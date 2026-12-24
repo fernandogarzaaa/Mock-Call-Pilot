@@ -363,6 +363,50 @@ describe("one completed final", () => {
     expect(score).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["line_not_heard", { status: "failed" }],
+    ["prospect_cut_off", { status: "interrupted", playMs: 200 }],
+  ])(
+    "holds the name for a person after a gap, even when the call also had %s, and frees it without one",
+    async (reason, patch) => {
+      const score = vi.fn<Scorer["score"]>(async () => card());
+      const { app, worker, clock } = await harness({ scorer: { score } });
+      const voice = JSON.stringify(
+        [0, 1].map((turnIndex) => ({ turnIndex, chunks: 1, playMs: 2000, ...patch })),
+      );
+      const call = async (name: string, line: string, quietMs: number) => {
+        const { id } = (await (await start(app, name)).json()) as { id: string };
+        await checkIn(app, id);
+        await say(app, id, 1, BOOKING[0] as string);
+        clock.now += quietMs;
+        await checkIn(app, id);
+        const form = endForm(2, { reason: "candidate_ended", line, voice });
+        const { body } = await end(app, id, form);
+        expect(body).toMatchObject({ receipt: "incomplete", incompleteReasons: [reason] });
+        return { id, body };
+      };
+
+      const spoiled = await call("Bea", "held", 2000);
+      expect(spoiled.body.checking).toBeUndefined();
+      expect((await start(app, "Bea")).status).toBe(201);
+      const redo = await call("Cy", "dropped", 34_000);
+      expect(redo.body.redo).toBe(true);
+      expect((await start(app, "Cy")).status).toBe(201);
+
+      const waiting = await call("Ada", "gap", 34_000);
+      expect(waiting.body.checking).toBe(true);
+      expect((await start(app)).status).toBe(409);
+      expect(score).not.toHaveBeenCalled();
+      expect((await adminPost(app, `/admin/sessions/${waiting.id}/score`)).status).toBe(200);
+      await worker.process(waiting.id);
+      expect(score).toHaveBeenCalledTimes(1);
+      const retake = { by: "Reviewer", note: "Line was gone" };
+      const path = `/admin/sessions/${waiting.id}/retake`;
+      expect((await adminPost(app, path, retake)).status).toBe(200);
+      expect((await start(app)).status).toBe(201);
+    },
+  );
+
   it("lets a whole room of calls on one connection check in and still be saved", async () => {
     const { app, clock } = await harness();
     const sameRoom = { "x-forwarded-for": "203.0.113.9" };
