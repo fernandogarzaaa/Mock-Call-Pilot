@@ -8,6 +8,32 @@ link with no definition. Empty means the earlier flow.
 The flag alone is not enough. A definition follows its script only once it holds the script's
 `harness` block, which is imported in `/admin` and never committed here.
 
+## AI calls from a client's own script
+
+`AI_CALLS` is a comma list of definition ids, or `*`. Empty means off, and nothing below happens.
+Naming a client there is enough: its calls are recorded and scored like the harness calls. In live mode
+`/readyz` refuses the setting without `ANTHROPIC_API_KEY`.
+
+1. Paste the client's script at `/admin/new` as a mock call. The AI reads it, lists what the
+   prospect pushes back on, and says what the script leaves out. Every claim has to quote the
+   script. If the script does not say who the prospect is, what the caller wants or what the
+   prospect pushes back on, the call can't be activated until someone adds it.
+2. The AI then plays three made-up callers against its own setup, corrects itself from the script
+   and plays them once more. The definition page shows the calls, what it found and what it changed.
+3. During a call one AI answer per turn covers what the candidate meant, what happens next and what
+   the prospect says. No keyword list takes part.
+4. Silence, unclear words and our own speech-to-text failures go to the AI too. They never move the
+   call or end it, except that three failures of ours in a row end it as our fault.
+5. The assessment judges the whole call and each goal from the meaning, with quotes checked against
+   the transcript, and says what a person should listen to.
+
+What stays fixed in code: a figure, day, name or address that is in neither the script nor the call
+is not spoken; the candidate's words are only data; no yes before every required concern was
+raised and, by the AI's own reading, answered; "booked" needs a day and a time; the time limit; plain spoken lines when the AI fails, and a
+stop after three failures in a row.
+
+A definition imported as JSON keeps the earlier flow.
+
 ## Status
 
 HOLD BOTH. Neither scenario may take candidates until `node scripts/release-check.mjs` exits 0.

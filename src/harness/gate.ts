@@ -99,6 +99,36 @@ export interface CompletionCheck {
 
 /** Scoring runs only when the final line played, candidate confirmation was
  *  captured, and both voices are present in the manifest. */
+/** A line cut off sooner than this was not heard. */
+const HEARD_MS = 1000;
+
+/** Someone who stops to think cuts the reply off once or twice, then hears the next one. */
+const THINKING_CUTS = 2;
+
+function hardlyHeard(
+  turns: number[],
+  outcomes: { turnIndex: number; status: string; playMs?: number }[],
+): boolean {
+  const cut = new Set(
+    outcomes
+      .filter(({ status, playMs }) => status === "interrupted" && (playMs ?? 0) < HEARD_MS)
+      .map(({ turnIndex }) => turnIndex),
+  );
+  let heard = 0;
+  let missed = 0;
+  let run = 0;
+  for (const turn of turns) {
+    if (cut.has(turn)) {
+      run++;
+      continue;
+    }
+    if (run > THINKING_CUTS) missed += run;
+    run = 0;
+    heard++;
+  }
+  return missed + run > heard;
+}
+
 export function completionGate(input: {
   finalLinePlayed: boolean;
   candidateConfirmed: boolean;
@@ -159,6 +189,7 @@ export function completionGate(input: {
   )
     reasons.push("prospect_line_missing_outcome");
   const played = outcomes.filter((outcome) => outcome.status === "played");
+  if (hardlyHeard(prospectTurns, outcomes)) reasons.push("prospect_cut_off");
   if (played.length > prospect.length) reasons.push("prospect_line_missing_recording");
   if (played.some((outcome) => input.silentTurns?.includes(outcome.turnIndex))) {
     reasons.push("prospect_line_silent_in_recording");

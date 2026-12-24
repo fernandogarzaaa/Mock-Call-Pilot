@@ -71,6 +71,70 @@ describe("what the scorer is told about a call", () => {
   });
 });
 
+describe("what the scorer needs to be fair", () => {
+  it("does not say a concern went unanswered when the candidate only asked about it", async () => {
+    const { facts } = await play("cafe-raises-optional");
+    const line = facts.lines.find((entry) => entry.includes("kept losing our towels"));
+    expect(line).toContain("only because the candidate asked about it");
+    expect(line).not.toContain("never answered");
+    expect(facts.lines.find((entry) => entry.includes("We wash everything here"))).toContain(
+      "raised",
+    );
+  });
+
+  it("still says so when the prospect raised it", async () => {
+    const { facts } = await play("cafe-weak-answers");
+    expect(facts.lines.join("\n")).toMatch(/bigger place in March\.": raised.*never answered/);
+    expect(facts.stages.objections).toBe("missed");
+  });
+
+  it("gives the scorer the answers, times and facts its rubric names", async () => {
+    const { def } = await play("cafe-full");
+    const prompt = scorerSystemPrompt(def);
+    expect(prompt).toContain("WHAT THE RUBRIC REFERS TO");
+    for (const { goodAnswer } of def.harness?.objections ?? []) {
+      expect(prompt).toContain(goodAnswer);
+    }
+    for (const { day, time } of def.harness?.close?.times ?? []) {
+      expect(prompt).toContain(`${day} at ${time}`);
+    }
+    for (const fact of def.harness?.persona ?? []) expect(prompt).toContain(fact);
+    expect(prompt).toContain("never lower a level for its mistakes, for an accent or for grammar");
+  });
+
+  it("tells the scorer when our system lost an answer", async () => {
+    const { def, state, facts } = await play("cafe-full");
+    const turns = state.turns.map((turn) =>
+      turn.index === 4 ? { ...turn, candidateText: "", fallbackCause: "stt_error" as const } : turn,
+    );
+    expect(scorerUserMessage(def, turns, facts)).toContain("[answer lost: our system");
+    expect(scorerUserMessage(def, state.turns, facts)).not.toContain("answer lost");
+  });
+
+  it("counts discovery that happened on a call that never got to the ask", async () => {
+    const { judge } = await play("cafe-noise");
+    const quote = { opening: ["aprons"], needs: ["aprons"], concerns: ["greasy loads"] };
+    const card = judge("good", quote);
+    const { facts } = await play("cafe-noise");
+    expect(facts.stages.discovery).toBe("not_reached");
+    expect(card?.competencies.find((entry) => entry.competencyId === "needs")).toMatchObject({
+      notObserved: false,
+      level: "good",
+    });
+    expect(
+      judge("good", { opening: ["aprons"], concerns: ["greasy loads"] })?.competencies[1],
+    ).toMatchObject({
+      notObserved: true,
+    });
+  });
+
+  it("scores a call where the candidate did nothing worth quoting", async () => {
+    const { judge } = await play("cafe-weak-answers");
+    expect(judge("poor")).toMatchObject({ status: "scored", overallScore: 2 });
+    expect(judge("good")).toMatchObject({ status: "unavailable", overallScore: null });
+  });
+});
+
 describe("not observed is not poor", () => {
   it("leaves out what the call never reached, even when the model calls it poor", async () => {
     const { judge } = await play("boats-settles-for-video");

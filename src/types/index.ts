@@ -96,6 +96,8 @@ export interface CallTurn {
   echo?: boolean;
   cutIn?: boolean;
   silent?: boolean;
+  meaning?: string;
+  aiFailed?: boolean;
   prospect: { lineId: string | null; text: string; callerReply?: string };
 }
 /** Where an interview session sits in its definition. Absent for mock-call sessions. */
@@ -115,6 +117,7 @@ export interface InterviewProgress {
   confirmPending?: boolean;
   openBankIds?: string[];
   reaskedBankIds?: string[];
+  askedBankIds?: string[];
   currentBankId?: string;
   slot?: { day?: string; time?: string };
   awaitingSlot?: boolean;
@@ -137,6 +140,7 @@ export interface InterviewProgress {
   pushyTurns?: number;
   confirmedTurnIndex?: number;
   harnessEnabled?: boolean;
+  scriptCall?: boolean;
 }
 
 /** What happened when the page tried to speak one prospect line. Recorded per turn so a
@@ -222,6 +226,8 @@ export interface SessionState {
   confirmedTurnIndex?: number;
   recordingCheck?: RecordingCheck;
   duplicateFinal?: boolean;
+  line?: "held" | "dropped" | "unconfirmed";
+  lineQuietMs?: number;
   attempt?: number;
   build?: BuildStamp;
 }
@@ -252,6 +258,7 @@ export interface Transcript {
   prospectAudio?: { key: string; mime: string };
   confirmedTurnIndex?: number;
   recordingCheck?: RecordingCheck;
+  line?: SessionState["line"];
 }
 export type TurnBase = Pick<CallTurn, "index" | "clientMs" | "candidateText">;
 

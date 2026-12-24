@@ -306,6 +306,7 @@ export class Turn {
       handledBankIds: [...(progress.handledBankIds ?? [])],
       openBankIds: [...(progress.openBankIds ?? [])],
       reaskedBankIds: [...(progress.reaskedBankIds ?? [])],
+      askedBankIds: [...(progress.askedBankIds ?? [])],
       onceIds: [...(progress.onceIds ?? [])],
       emptyTurns: progress.emptyTurns ?? 0,
       confirmPending: progress.confirmPending ?? false,
@@ -345,7 +346,10 @@ export class Turn {
     return this.objection(this.progress.openBankIds?.[0]);
   }
 
-  mark(list: "raisedBankIds" | "handledBankIds" | "reaskedBankIds" | "onceIds", id: string): void {
+  mark(
+    list: "raisedBankIds" | "handledBankIds" | "reaskedBankIds" | "askedBankIds" | "onceIds",
+    id: string,
+  ): void {
     const ids = this.progress[list] ?? [];
     if (!ids.includes(id)) this.progress[list] = [...ids, id];
   }
@@ -648,6 +652,7 @@ function topicLine(turn: Turn, topic: Objection): string {
   if (turn.open === topic) return turn.restate(topic);
   if (topic.required) return turn.voice(topic);
   turn.mark("raisedBankIds", topic.topic);
+  turn.mark("askedBankIds", topic.topic);
   return turn.bankLine(topic);
 }
 

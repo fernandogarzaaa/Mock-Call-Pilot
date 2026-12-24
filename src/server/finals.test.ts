@@ -149,6 +149,8 @@ const BOOKING = [
   "Yes, that works.",
 ];
 
+const checkIn = (app: App, id: string) => app.request(`/api/s/${id}/here`, { method: "POST" });
+
 function webm(size = 4096, seed = 7): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(size).fill(seed);
   bytes.set([0x1a, 0x45, 0xdf, 0xa3]);
@@ -267,6 +269,200 @@ describe("one completed final", () => {
     expect((await start(app, "Ada", null)).status).toBe(409);
   });
 
+  it("does not score a dropped line, and lets the candidate take the call again", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app, storage, worker, clock } = await harness({ scorer: { score } });
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await checkIn(app, id);
+    await say(app, id, 1, BOOKING[0] as string);
+    clock.now += 34_000;
+    const form = () => endForm(2, { reason: "candidate_ended", line: "dropped" });
+    expect((await end(app, id, form())).body).toMatchObject({ redo: true });
+    expect((await end(app, id, form())).body).toMatchObject({ redo: true });
+    expect(await worker.adopt()).toEqual([]);
+    expect(score).not.toHaveBeenCalled();
+    expect(await finalClaim(storage, roofing.id, "Ada")).toBeNull();
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    const shown = await page.text();
+    expect(shown).toContain("Line dropped, can redo");
+    expect(shown).toContain("The line dropped before the call was finished");
+    expect(shown).toContain("We heard nothing from their browser for 34 seconds");
+    expect(shown).toContain("the candidate can take the call again");
+
+    const again = await booked(app);
+    expect((await end(app, again.id, endForm(again.turns))).body.redo).toBeUndefined();
+    expect(score).toHaveBeenCalledTimes(1);
+    expect((await start(app)).status).toBe(409);
+  });
+
+  it("leaves a drop the server never saw to a person, with no redo", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app, worker, clock } = await harness({ scorer: { score } });
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await checkIn(app, id);
+    await say(app, id, 1, BOOKING[0] as string);
+    clock.now += 2000;
+    await checkIn(app, id);
+    clock.now += 1000;
+    const form = endForm(2, { reason: "candidate_ended", line: "dropped" });
+    const saved = await end(app, id, form);
+    expect(saved.body.redo).toBeUndefined();
+    expect(saved.body.checking).toBe(true);
+    expect((await start(app)).status).toBe(409);
+    expect(await worker.adopt()).toEqual([]);
+    expect(score).not.toHaveBeenCalled();
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    const shown = await page.text();
+    expect(shown).toContain("says the line dropped, but we saw no sign of it");
+    expect(shown).toContain("press Score this call or Allow retake");
+
+    expect((await adminPost(app, `/admin/sessions/${id}/score`)).status).toBe(200);
+    await worker.sweep(true);
+    expect(score).toHaveBeenCalledTimes(1);
+    const retake = { by: "Harold", note: "It did drop" };
+    expect((await adminPost(app, `/admin/sessions/${id}/retake`, retake)).status).toBe(200);
+    expect((await start(app)).status).toBe(201);
+  });
+
+  it("leaves a gap while the candidate only waited to a person, and never on the page's word alone", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app, storage, worker, clock } = await harness({ scorer: { score } });
+    const call = async (name: string, quietMs: number) => {
+      const { id } = (await (await start(app, name)).json()) as { id: string };
+      await checkIn(app, id);
+      await say(app, id, 1, BOOKING[0] as string);
+      clock.now += quietMs;
+      await checkIn(app, id);
+      clock.now += 1000;
+      const saved = await end(app, id, endForm(2, { reason: "candidate_ended", line: "gap" }));
+      return { id, body: saved.body };
+    };
+
+    const invented = await call("Bea", 2000);
+    expect(invented.body.checking).toBeUndefined();
+    const held = await storage.getJson<SessionState>(`sessions/${invented.id}/state.json`);
+    expect(held?.value.line).toBe("held");
+    expect(score).toHaveBeenCalledTimes(1);
+
+    const { id, body } = await call("Ada", 34_000);
+    expect(body).toMatchObject({ checking: true });
+    expect(body.redo).toBeUndefined();
+    expect(await worker.adopt()).toEqual([]);
+    expect(score).toHaveBeenCalledTimes(1);
+    expect((await start(app)).status).toBe(409);
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    const shown = await page.text();
+    expect(shown).toContain("The line was gone for 34 seconds while the candidate was waiting");
+    expect(shown).toContain("press Score this call or Allow retake");
+
+    const retake = { by: "Reviewer", note: "Line was gone" };
+    expect((await adminPost(app, `/admin/sessions/${id}/retake`, retake)).status).toBe(200);
+    expect((await start(app)).status).toBe(201);
+    expect((await adminPost(app, `/admin/sessions/${id}/score`)).status).toBe(200);
+    await worker.process(id);
+    expect(score).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ["line_not_heard", { status: "failed" }],
+    ["prospect_cut_off", { status: "interrupted", playMs: 200 }],
+  ])(
+    "holds the name for a person after a gap, even when the call also had %s, and frees it without one",
+    async (reason, patch) => {
+      const score = vi.fn<Scorer["score"]>(async () => card());
+      const { app, worker, clock } = await harness({ scorer: { score } });
+      const voice = JSON.stringify(
+        [0, 1].map((turnIndex) => ({ turnIndex, chunks: 1, playMs: 2000, ...patch })),
+      );
+      const call = async (name: string, line: string, quietMs: number) => {
+        const { id } = (await (await start(app, name)).json()) as { id: string };
+        await checkIn(app, id);
+        await say(app, id, 1, BOOKING[0] as string);
+        clock.now += quietMs;
+        await checkIn(app, id);
+        const form = endForm(2, { reason: "candidate_ended", line, voice });
+        const { body } = await end(app, id, form);
+        expect(body).toMatchObject({ receipt: "incomplete", incompleteReasons: [reason] });
+        return { id, body };
+      };
+
+      const spoiled = await call("Bea", "held", 2000);
+      expect(spoiled.body.checking).toBeUndefined();
+      expect((await start(app, "Bea")).status).toBe(201);
+      const redo = await call("Cy", "dropped", 34_000);
+      expect(redo.body.redo).toBe(true);
+      expect((await start(app, "Cy")).status).toBe(201);
+
+      const waiting = await call("Ada", "gap", 34_000);
+      expect(waiting.body.checking).toBe(true);
+      expect((await start(app)).status).toBe(409);
+      expect(score).not.toHaveBeenCalled();
+      expect((await adminPost(app, `/admin/sessions/${waiting.id}/score`)).status).toBe(200);
+      await worker.process(waiting.id);
+      expect(score).toHaveBeenCalledTimes(1);
+      const retake = { by: "Reviewer", note: "Line was gone" };
+      const path = `/admin/sessions/${waiting.id}/retake`;
+      expect((await adminPost(app, path, retake)).status).toBe(200);
+      expect((await start(app)).status).toBe(201);
+    },
+  );
+
+  it("lets a whole room of calls on one connection check in and still be saved", async () => {
+    const { app, clock } = await harness();
+    const sameRoom = { "x-forwarded-for": "203.0.113.9" };
+    const ids = await Promise.all(
+      Array.from({ length: 10 }, async (_, i) => {
+        const started = await start(app, `Candidate ${i}`);
+        return ((await started.json()) as { id: string }).id;
+      }),
+    );
+    await say(app, ids[0] as string, 1, BOOKING[0] as string);
+    const refused: number[] = [];
+    for (let beat = 0; beat < 30; beat++) {
+      for (const id of ids) {
+        const { status } = await app.request(`/api/s/${id}/here`, {
+          method: "POST",
+          headers: sameRoom,
+        });
+        if (status !== 204) refused.push(status);
+      }
+      clock.now += 2000;
+    }
+    const saved = await app.request(`/api/s/${ids[0]}/end`, {
+      method: "POST",
+      headers: sameRoom,
+      body: endForm(2, { reason: "candidate_ended", line: "dropped" }),
+    });
+    expect(refused).toEqual([]);
+    expect(saved.status).toBe(200);
+    expect(await saved.json()).toMatchObject({ checking: true });
+  });
+
+  it("only takes a check-in for a call that exists", async () => {
+    const { app } = await harness();
+    expect((await checkIn(app, "x".repeat(22))).status).toBe(404);
+    expect((await checkIn(app, "nope")).status).toBe(404);
+  });
+
+  it("uses up the final when the candidate hangs up", async () => {
+    const { app } = await harness();
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await say(app, id, 1, BOOKING[0] as string);
+    const saved = await end(app, id, endForm(2, { reason: "candidate_ended", line: "held" }));
+    expect(saved.body.redo).toBeUndefined();
+    expect((await start(app)).status).toBe(409);
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    expect(await page.text()).toContain("The candidate ended the call");
+  });
+
+  it("does not believe a drop on a call the prospect had already ended", async () => {
+    const { app } = await harness();
+    const call = await booked(app);
+    const saved = await end(app, call.id, endForm(call.turns, { line: "dropped" }));
+    expect(saved.body.redo).toBeUndefined();
+    expect((await start(app)).status).toBe(409);
+  });
+
   it("does not use up the final on a recording that failed its checks", async () => {
     const { app } = await harness();
     const call = await booked(app);
@@ -281,6 +477,30 @@ describe("one completed final", () => {
 });
 
 describe("the recording receipt", () => {
+  it("does not score or count a call where the prospect kept being cut off", async () => {
+    const score = vi.fn<Scorer["score"]>(async () => card());
+    const { app } = await harness({ scorer: { score } });
+    const { id } = (await (await start(app)).json()) as { id: string };
+    await say(app, id, 1, BOOKING[0] as string);
+    const voice = [0, 1].map((turnIndex) => ({
+      turnIndex,
+      status: "interrupted",
+      chunks: 1,
+      playMs: turnIndex * 202,
+    }));
+    const form = endForm(2, { reason: "candidate_ended", voice: JSON.stringify(voice) });
+    expect((await end(app, id, form)).body).toMatchObject({
+      receipt: "incomplete",
+      incompleteReasons: ["prospect_cut_off"],
+    });
+    expect(score).not.toHaveBeenCalled();
+    expect((await start(app)).status).toBe(201);
+    const page = await app.request(`/r/${id}`, { headers: await signIn(app) });
+    expect(await page.text()).toContain(
+      "cut off, by other sound or by the candidate talking over them",
+    );
+  });
+
   it("takes the spoken yes from the server transcript, never from the browser's claim", async () => {
     const { app } = await harness();
     const { id } = (await (await start(app)).json()) as { id: string };

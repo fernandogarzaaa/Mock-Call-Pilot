@@ -118,6 +118,7 @@ describe("Anthropic structured-output schemas", () => {
 
   it("closes every object node in the scorecard schema", () => {
     expect(expectApiSafeSchema(scoreCardSchema(["communication", "reliability"]))).toBe(2);
+    expect(expectApiSafeSchema(scoreCardSchema(["communication"], true))).toBe(3);
   });
 
   it("closes every object node in the generated definition schema", () => {

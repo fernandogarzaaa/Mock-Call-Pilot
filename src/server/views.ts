@@ -1,8 +1,11 @@
 import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
 import type { RehearsedCall } from "../harness/rehearse.ts";
+import type { InterviewDefinition } from "../interviewer/definition.ts";
 import type { CompetencyScore, HumanOverride, ScoreCard } from "../interviewer/score.ts";
 import type { DraftReview } from "../interviewer/store.ts";
+import type { ScriptCall, ScriptGap } from "../scriptcall/script.ts";
+import type { SelfCheck } from "../scriptcall/selfcheck.ts";
 import type { CallTurn, SessionState, TurnManifestEntry, VoiceOutcome } from "../types/index.ts";
 import {
   type CallGlance,
@@ -217,6 +220,17 @@ function quotes({ evidence, evidenceTimestampsMs: times = [] }: CompetencyScore)
 ${paired ? "" : html`<p class="cell-muted">${times.map((ms) => seekMark(ms, "Heard at "))}</p>`}`;
 }
 
+function meetingView(meeting: ScoreCard["meeting"]) {
+  if (meeting === undefined) return "";
+  if (meeting === null) return html`<p>We could not tell whether a meeting was booked.</p>`;
+  const { booked, when, prospectWords, reason, from, recordDiffers } = meeting;
+  return html`<h3>${booked ? `Meeting booked${when ? `: ${when}` : ""}` : "No meeting booked"}</h3>
+${reason ? html`<p>${reason}</p>` : ""}
+${prospectWords.map((words) => html`<blockquote>Prospect: ${words}</blockquote>`)}
+${from === "record" ? html`<p class="field-hint">This comes from the app's own notes of the call, not from a reading of what was said.</p>` : ""}
+${recordDiffers ? html`<p class="field-hint">The app's own notes of the call say the opposite, so listen before deciding.</p>` : ""}`;
+}
+
 export function scoreCardView(card: ScoreCard | null) {
   if (card === null) return "";
   if (card.status === "unavailable") {
@@ -229,6 +243,7 @@ export function scoreCardView(card: ScoreCard | null) {
 <strong>${c.label}: ${c.notObserved ? "not observed, not counted" : `${c.level} (${String(c.score)}/10)`}</strong>
 ${c.missed ? html`<p>The call reached this point and the candidate did not do it.</p>` : ""}
 <p>${c.rationale}</p>
+${c.unsure ? html`<p><strong>The AI isn't sure about this one.</strong></p>` : ""}
 ${quotes(c)}
 </li>`,
   );
@@ -238,7 +253,13 @@ ${quotes(c)}
 <h2>Scorecard (machine)</h2>
 <p class="scorecard-head">${scoreChip(card.overallScore, card.recommendation)}
 <span class="cell-muted">Coverage ${String(Math.round(card.coverage * 100))}% of questions answered.</span></p>
+${card.heldFor === "no_meeting" ? html`<p><strong>Held because no meeting was booked.</strong> The score alone would say advance.</p>` : ""}
+${card.heldFor === "made_up_claim" ? html`<p><strong>Held because of a claim the script does not back up.</strong> The score alone would say advance.</p>` : ""}
 <p>${card.summary}</p>
+${meetingView(card.meeting)}
+${card.wholeCall?.outcome === "cut_short" ? html`<p><strong>The call was cut off before it was over.</strong> ${card.wholeCall.why}</p>` : ""}
+${card.invented && card.invented.length > 0 ? html`<div class="problems"><strong>Said something the script does not back up:</strong><ul>${card.invented.map((item) => html`<li>${item}</li>`)}</ul></div>` : ""}
+${card.unsure && card.unsure.length > 0 ? html`<div class="problems"><strong>Listen to these yourself:</strong><ul>${card.unsure.map((item) => html`<li>${item}</li>`)}</ul></div>` : ""}
 <ol>${rows}</ol>
 <h3>Strengths</h3>
 ${list(card.strengths)}
@@ -254,6 +275,8 @@ const INCOMPLETE_REASONS: Record<string, string> = {
   candidate_voice_missing: "The candidate was not heard on the recording.",
   prospect_voice_missing: "The prospect was not heard on the recording.",
   prospect_dual_track_missing: "The separate prospect track was not saved.",
+  prospect_cut_off:
+    "Most of the prospect's lines were cut off within a second. The microphone was picking up other sound, or the candidate talked over them.",
   prospect_line_missing_outcome: "The playback report is missing for at least one line.",
   prospect_line_missing_recording: "At least one prospect line is missing from the recording.",
   prospect_line_silent_in_recording: "At least one prospect line is silent on the recording.",
@@ -264,6 +287,8 @@ const INCOMPLETE_REASONS: Record<string, string> = {
   media_corrupt_or_unsupported: "The recording file is damaged or in a format we don't take.",
   media_truncated: "The recording file is cut off.",
   transcription_failed: "Speech-to-text stopped working, so the call could not go on.",
+  prospect_unavailable:
+    "The AI playing the prospect stopped answering, so the call could not go on.",
   duplicate_event: "The call log lists the same line twice.",
   nonpositive_interval: "The call log has a line with no length.",
 };
@@ -699,6 +724,98 @@ ${rehearsalView(rehearsal)}
 </section>`;
 }
 
+export interface ScriptCallView {
+  script: ScriptCall;
+  on: boolean;
+  check: SelfCheck | null;
+}
+
+function readingView({ concerns, missing, notes }: ScriptCall) {
+  const needed = missing.filter((gap) => gap.needed);
+  const helpful = missing.filter((gap) => !gap.needed);
+  const gaps = (list: ScriptGap[]) =>
+    html`<ul>${list.map((gap) => html`<li>${gap.what} <span class="cell-muted">${gap.why}</span></li>`)}</ul>`;
+  return html`${
+    needed.length > 0
+      ? html`<div class="problems"><strong>The script has to say this before anyone can call:</strong>${gaps(needed)}</div>`
+      : ""
+  }
+<h3>What the prospect pushes back on</h3>
+<ul>${concerns.map(
+    (concern) =>
+      html`<li>${concern.line} <span class="cell-muted">${concern.need === "required" ? "Every call." : "Only sometimes."} ${concern.goodAnswer ? `Settled by: ${concern.goodAnswer}` : ""}</span></li>`,
+  )}</ul>
+${helpful.length > 0 ? html`<h3>What the script doesn't say</h3><p class="field-hint">The prospect stays vague about these. Add the answer to the script to change that.</p>${gaps(helpful)}` : ""}
+${notes.length > 0 ? html`<h3>What it learned from its practice calls</h3><ul>${notes.map((note) => html`<li>${note}</li>`)}</ul>` : ""}`;
+}
+
+const CALLER_NAMES: Record<string, string> = {
+  capable: "Capable caller",
+  struggling: "Struggling caller",
+  wandering: "Wandering caller",
+  setup: "Setup",
+};
+const OUTCOMES = {
+  booked: "got there",
+  ended_without: "ended without it",
+  still_going: "never finished",
+};
+
+function selfCheckView(check: SelfCheck | null) {
+  if (!check) return html`<p>The AI has not tested this setup yet.</p>`;
+  if (check.status === "running") {
+    return html`<p><strong>The AI is testing its setup now</strong> with three made-up callers. Reload this page in a few minutes.</p>`;
+  }
+  const last = check.rounds[check.rounds.length - 1];
+  return html`<p><strong>${check.ready ? "Passed." : check.status === "failed" ? "Not finished." : "Look at this before you activate it."}</strong> ${check.error ?? ""}</p>
+${check.rounds.map(
+  (round, at) => html`<details${at === check.rounds.length - 1 ? raw(" open") : ""}>
+<summary>Round ${String(at + 1)}: ${round.calls.map((call) => `${CALLER_NAMES[call.caller]} ${OUTCOMES[call.outcome]}`).join(", ")}</summary>
+${round.problems.length > 0 ? html`<p>It found:</p><ul>${round.problems.map((problem) => html`<li>${CALLER_NAMES[problem.caller] ?? problem.caller}: ${problem.what}</li>`)}</ul>` : html`<p>It found nothing to correct.</p>`}
+${round.changed.length > 0 ? html`<p>It corrected:</p><ul>${round.changed.map((change) => html`<li>${change}</li>`)}</ul>` : ""}
+</details>`,
+)}
+${(last?.calls ?? []).map(
+  (call) => html`<details><summary>${CALLER_NAMES[call.caller]}: the whole call</summary>
+<ol>${call.lines.map((line) => html`<li><strong>${line.who}:</strong> ${line.text}</li>`)}</ol></details>`,
+)}`;
+}
+
+function scriptCallView(id: string, { script, on, check }: ScriptCallView) {
+  return html`<section>
+<h2>How the AI reads this script</h2>
+${on ? "" : html`<div class="problems"><strong>AI calls are off for this client on this server.</strong> To turn them on, someone with access to the server settings adds <code>${id}</code> to <code>AI_CALLS</code> and restarts it.</div>`}
+${readingView(script)}
+<h2>Its own test calls</h2>
+${selfCheckView(check)}
+<h2>The script</h2>
+<form method="post" action="/admin/definitions/${id}/script">
+<label for="script-text">Change anything here in plain words, then save.</label>
+<textarea id="script-text" name="material" rows="16" required>${script.text}</textarea>
+<button type="submit">Save and let the AI set it up again</button>
+</form>
+</section>`;
+}
+
+export async function adminScriptReadyPage(
+  demo: boolean,
+  definition: InterviewDefinition,
+  candidateCode: string,
+): Promise<string> {
+  const { id, script } = definition;
+  const blocked = script?.missing.some((gap) => gap.needed);
+  const body = html`<h1>${blocked ? "The script leaves something out" : "The call is set up"}</h1>
+<p class="admin-sub">${id}</p>
+<p>${blocked ? "Add what is missing to the script on the next page. The AI does not make it up." : "The AI is now testing it with three made-up callers and corrects its own setup. That takes a few minutes. Then you can activate it."}</p>
+<div class="code-card">
+<span>Candidate access code, shown once</span>
+<strong>${candidateCode}</strong>
+</div>
+${script ? readingView(script) : ""}
+<p><a class="button-link" href="/admin/definitions/${id}">Open this call</a></p>`;
+  return String(await adminPage("Call set up", demo, body));
+}
+
 export async function adminDefinitionPage(
   demo: boolean,
   summary: DefinitionSummary,
@@ -710,6 +827,7 @@ export async function adminDefinitionPage(
   review: DraftReview | null,
   revision: string,
   notice?: string,
+  scriptCall: ScriptCallView | null = null,
 ): Promise<string> {
   const off = summary.status !== "active";
   const blocked = off && (checks?.errors.length ?? 0) > 0;
@@ -736,7 +854,7 @@ ${notice ? html`<p class="note" role="status">${notice}</p>` : ""}
 <dt>Candidate link</dt><dd>${candidateLink ?? "Activate the definition, then send the link with its candidate code."}</dd>
 <dt>Voice harness on this server</dt><dd>${voiceHarness ? "On" : "Off"}</dd>
 </dl>
-${checks ? checksView(summary.id, voiceHarness, checks) : ""}
+${scriptCall ? scriptCallView(summary.id, scriptCall) : checks ? checksView(summary.id, voiceHarness, checks) : ""}
 ${review ? reviewView(review) : ""}
 ${toggle}
 <h2>Sessions</h2>

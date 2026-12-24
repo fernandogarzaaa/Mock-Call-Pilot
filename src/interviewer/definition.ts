@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { type ScriptCall, scriptCallSchema } from "../scriptcall/script.ts";
 import { ConfigError } from "../types/index.ts";
 
 /**
@@ -156,6 +157,7 @@ export interface InterviewDefinition {
   questions: InterviewQuestion[];
   competencies: Competency[];
   harness?: HarnessConfig;
+  script?: ScriptCall;
 }
 
 const slug = z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/, "lowercase slug");
@@ -285,6 +287,7 @@ const definitionSchema: z.ZodType<Omit<InterviewDefinition, "id">> = z.strictObj
         .optional(),
     })
     .optional(),
+  script: scriptCallSchema.optional(),
 });
 
 /** Cross-field rules the schema cannot state. Returns every problem, never just the first. */

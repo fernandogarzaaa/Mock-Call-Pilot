@@ -10,6 +10,7 @@ import {
 import { callFacts } from "../interviewer/callFacts.ts";
 import { definitionRevision, type InterviewDefinition } from "../interviewer/definition.ts";
 import { repliesOnly } from "../interviewer/interject.ts";
+import { mustRedo, needsPerson, usesUpFinal } from "../interviewer/rules.ts";
 import type { ScoreCard, Scorer } from "../interviewer/score.ts";
 import { attachEvidenceTimestamps } from "../interviewer/score.ts";
 import type { DefinitionRegistry } from "../interviewer/store.ts";
@@ -64,7 +65,9 @@ export function shouldScore(state: SessionState): boolean {
     state.interview !== undefined &&
     state.endedAt !== undefined &&
     state.harnessComplete !== false &&
-    !state.duplicateFinal
+    !state.duplicateFinal &&
+    !mustRedo(state) &&
+    !needsPerson(state)
   );
 }
 
@@ -255,7 +258,7 @@ export class Maintenance {
     for (const key of await this.#storage.list("sessions/")) {
       if (!key.endsWith("/state.json")) continue;
       const state = (await this.#storage.getJson<SessionState>(key))?.value;
-      if (!state?.endedAt || !state.interview || state.harnessComplete === false) continue;
+      if (!state?.endedAt || !state.interview || !usesUpFinal(state)) continue;
       const at = Date.parse(state.endedAt);
       if (await claimFinal(this.#storage, scopeOf(state), state.name, state.id, at)) claimed++;
     }

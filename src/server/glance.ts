@@ -1,6 +1,8 @@
 import { callOutcome } from "../interviewer/callFacts.ts";
+import { mustRedo, needsPerson } from "../interviewer/rules.ts";
 import type { ScoreCard } from "../interviewer/score.ts";
 import type { CallTurn, EndReason, SessionState } from "../types/index.ts";
+import { LINE_GAP_MS } from "./line.ts";
 
 export type GlanceTone = "good" | "part" | "none";
 
@@ -33,6 +35,20 @@ const wasEmpty = (turn: CallTurn): boolean =>
 
 function howItEnded(state: SessionState): string | null {
   if (state.endReason === undefined) return null;
+  if (state.line === "dropped") {
+    const seconds = Math.round((state.lineQuietMs ?? 0) / 1000);
+    return `The line dropped before the call was finished${seconds >= 5 ? `. We heard nothing from their browser for ${seconds} seconds` : ""}`;
+  }
+  if (state.line === "unconfirmed") {
+    const quietMs = state.lineQuietMs ?? 0;
+    if (quietMs >= LINE_GAP_MS) {
+      return `The line was gone for ${Math.round(quietMs / 1000)} seconds while the candidate was waiting, and then they hung up`;
+    }
+    return "The candidate's browser says the line dropped, but we saw no sign of it";
+  }
+  if (state.line === "held" && state.endReason === "candidate_ended") {
+    return "The candidate ended the call";
+  }
   const last = state.turns[state.turns.length - 1];
   if (state.endReason === "prospect_ended" && last && wasLost(last)) {
     return "Ended because our side could not hear the candidate";
@@ -117,6 +133,7 @@ export function callGlance(state: SessionState): CallGlance {
   const silent = taken.filter(isSilent).length;
   return {
     ...meeting(state),
+    ...(mustRedo(state) ? { headline: "Line dropped, can redo", tone: "part" as const } : {}),
     ended: howItEnded(state),
     lengthMs: callLength(state),
     answers: taken.length - silent,
@@ -130,6 +147,7 @@ const VOICE_FAULTS = new Set([
   "line_not_heard",
   "prospect_voice_missing",
   "prospect_dual_track_missing",
+  "prospect_cut_off",
   "prospect_line_silent_in_recording",
 ]);
 const SCORING_PATIENCE_MS = 10 * 60_000;
@@ -140,6 +158,11 @@ export function unscoredReason(
   nowMs: number,
 ): string | null {
   if (card?.status === "scored") return null;
+  if (mustRedo(state))
+    return "Not scored: the line dropped, so the candidate can take the call again";
+  if (needsPerson(state)) {
+    return "Not scored: we can't confirm that the line dropped. Listen, then press Score this call or Allow retake";
+  }
   const problem = card?.unavailableReason;
   if (problem !== undefined) {
     if (/ended too early/.test(problem)) return "Not scored: the call ended too early to grade";
@@ -151,6 +174,9 @@ export function unscoredReason(
   if (!state.interview) return "Not scored: pilot calls have no scorecard";
   if (state.duplicateFinal) return "Not scored: a finished call already has this name";
   if (state.harnessComplete === false) {
+    if (state.harnessIncompleteReasons?.includes("prospect_cut_off")) {
+      return "Not scored: the prospect kept being cut off, by other sound or by the candidate talking over them";
+    }
     return state.harnessIncompleteReasons?.some((reason) => VOICE_FAULTS.has(reason))
       ? "Not scored: the prospect's voice failed, which is not the candidate's fault"
       : "Not scored: the recording is not complete";

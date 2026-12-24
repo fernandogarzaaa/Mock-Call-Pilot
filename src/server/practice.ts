@@ -73,7 +73,7 @@ function parseTurn(value: unknown, index: number, knownIds: Set<string>): CallTu
     if (!CAUSES.includes(fallbackCause as FallbackCause)) return null;
     turn.fallbackCause = fallbackCause as FallbackCause;
   }
-  for (const flag of ["cutIn", "silent"] as const) {
+  for (const flag of ["cutIn", "silent", "aiFailed"] as const) {
     if (value[flag] === undefined) continue;
     if (value[flag] !== true) return null;
     turn[flag] = true;
@@ -148,6 +148,7 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("handledBankIds", ids),
       ...keep("openBankIds", ids),
       ...keep("reaskedBankIds", ids),
+      ...keep("askedBankIds", ids),
       ...keep("onceIds", ids),
       ...keep("currentBankId", short),
       ...keep("emptyTurns", count),
@@ -174,6 +175,8 @@ export function parsePracticeState(raw: unknown, script: ScriptConfig): Practice
       ...keep("inviteSent", flag),
       ...keep("sendOver", flag),
       ...keep("harnessEnabled", flag),
+      ...keep("scriptCall", flag),
+      ...keep("scriptCall", flag),
       ...(slot
         ? {
             slot: {
@@ -209,7 +212,8 @@ export function toPractice(session: SessionState): PracticeState {
     usedObjections: session.usedObjections,
     turns: session.turns.map((turn) => {
       const { callerReply: _hidden, ...prospect } = turn.prospect;
-      return { ...turn, prospect };
+      const { meaning: _meaning, ...rest } = turn;
+      return { ...rest, prospect };
     }),
     startedAt: session.startedAt,
   };
