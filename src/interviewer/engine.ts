@@ -31,8 +31,10 @@ export interface InterviewerReply {
   pick?: string;
 }
 
+export type OnSpoken = (soFar: string, done: boolean) => void;
+
 export interface Interviewer {
-  next(input: InterviewerInput): Promise<InterviewerReply>;
+  next(input: InterviewerInput, onSpoken?: OnSpoken): Promise<InterviewerReply>;
 }
 
 export class InterviewerError extends Error {
@@ -195,7 +197,7 @@ export async function interviewTurnStep(
     const phrase: Phrase | null =
       interviewer instanceof FakeInterviewer
         ? null
-        : (grounding) =>
+        : (grounding, withinMs = PHRASE_DEADLINE_MS) =>
             withDeadline(
               interviewer.next({
                 def,
@@ -205,7 +207,7 @@ export async function interviewTurnStep(
                 candidateText: input.text,
                 grounding,
               }),
-              PHRASE_DEADLINE_MS,
+              withinMs,
             );
     const step = await mockTurn(def, before, progress, turnBase, input.text, phrase, practice);
     const turns = [...state.turns, ...step.state.turns.slice(state.turns.length)];

@@ -124,6 +124,9 @@ async function openCall({
   hears = null,
   practice = false,
   noise = null,
+  partWay = false,
+  sttMs = 0,
+  interviewer = new FakeInterviewer(),
 } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "mock-call-client-"));
   cleanups.push(() => rm(dir, { recursive: true, force: true }));
@@ -148,7 +151,14 @@ async function openCall({
     },
     storage,
     transcriber: hears
-      ? { transcribe: async (audio) => hears(new TextDecoder().decode(audio)) }
+      ? {
+          transcribe: async (audio) => {
+            const said = new TextDecoder().decode(audio);
+            room.transcribed.push(said);
+            if (sttMs > 0) await new Promise((resolve) => setTimeout(resolve, sttMs));
+            return hears(said);
+          },
+        }
       : new FakeTranscriber(),
     synthesizer: {
       synthesize: async (text, voice) => {
@@ -160,7 +170,7 @@ async function openCall({
     picker: new FakePicker(fixtureScript),
     speechSecret: "test-speech-secret",
     definitions: new Map([[client.id, client]]),
-    interviewer: new FakeInterviewer(),
+    interviewer,
     voiceHarnessDefinitions: CLIENT.id,
   });
 
@@ -176,6 +186,8 @@ async function openCall({
     voiceFailures: 0,
     silences: 0,
     sent: [],
+    transcribed: [],
+    partWaySeconds: 60,
     confirms: true,
   };
   const page = await (await app.request(`/call?code=${CODE}&definition=${CLIENT.id}`)).text();
@@ -200,12 +212,23 @@ async function openCall({
     }
     start() {
       this.state = "recording";
+      this.given = "";
+    }
+    rest() {
+      const rest = room.says.slice(this.given.length);
+      this.given = room.says;
+      return rest;
+    }
+    requestData() {
+      if (!partWay) throw new Error("not supported");
+      const data = new Blob([this.rest()], { type: this.mimeType });
+      queueMicrotask(() => this.dispatchEvent(Object.assign(new Event("dataavailable"), { data })));
     }
     stop() {
       this.state = "inactive";
       const bytes = new Uint8Array(this.stream.kind === "mix" ? 600_000 : 20_000).fill(7);
       bytes.set([0x1a, 0x45, 0xdf, 0xa3]);
-      const data = new Blob([this.stream.kind === "turn" ? room.says : bytes], {
+      const data = new Blob([this.stream.kind === "turn" ? this.rest() : bytes], {
         type: this.mimeType,
       });
       const nothing = this.stream.kind === "prospect" && !room.wired.flat().includes("prospect");
@@ -229,6 +252,7 @@ async function openCall({
       room.wired.push(wired);
       return node({ connect: (to) => wired.push(to.stream?.kind ?? "speakers") });
     };
+    decodeAudioData = async () => ({ duration: room.partWaySeconds });
     createDelay = () => node({ delayTime: { value: 0 } });
     createMediaStreamDestination = () => node({ stream: { kind: kinds.shift() } });
   }
@@ -1356,4 +1380,82 @@ describe("when speech-to-text stops working", () => {
     await call.until(() => call.root.textContent.includes("Practice had to stop"), "the note");
     expect(call.root.textContent).toContain("come back later");
   }, 60_000);
+});
+
+describe("a head start on the reply", () => {
+  const early = (call) => call.room.requests.filter((url) => url.endsWith("/early"));
+  const thinking = {
+    async next() {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return { text: "The gutters, huh.", action: "follow_up" };
+    },
+  };
+  const waitAfter = async (options) => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+    const call = await openCall({ hears: (said) => said, sttMs: 500, ...options });
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.speak(ANSWER, 2500);
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const { manifest, turns } = await call.saved();
+    const line = manifest.find((entry) => entry.speaker === "prospect" && entry.turnIndex === 2);
+    return { call, turns, ...line.latency };
+  };
+
+  it("works on the reply during the pause that ends the turn, and says the same thing", async () => {
+    const before = await waitAfter({ interviewer: thinking });
+    const after = await waitAfter({ interviewer: thinking, partWay: true });
+    expect(early(before.call)).toEqual([]);
+    expect(early(after.call)).toHaveLength(2);
+    expect(after.speechEndToFirstAudioMs).toBeLessThan(before.speechEndToFirstAudioMs - 300);
+    expect(after.headStartMs).toBeGreaterThan(300);
+    expect(after.turns.map((turn) => [turn.candidateText, turn.prospect.text])).toEqual(
+      before.turns.map((turn) => [turn.candidateText, turn.prospect.text]),
+    );
+    expect(after.call.room.transcribed).toEqual([PITCH, ANSWER]);
+  }, 30_000);
+
+  it("throws the early reply away when the candidate was only pausing", async () => {
+    const call = await openCall({ hears: (said) => said, sttMs: 300, partWay: true });
+    await call.talk(PITCH, 2500);
+    await call.wait(900);
+    expect(early(call)).toHaveLength(1);
+    await call.speak(`${PITCH} ${ANSWER}`, 1500);
+    const { turns } = await call.saved();
+    expect(turns[1].candidateText).toBe(`${PITCH} ${ANSWER}`);
+    expect(turns).toHaveLength(2);
+  }, 30_000);
+
+  it("listens to the whole recording again when something soft was said in the pause", async () => {
+    const call = await openCall({ hears: (said) => said, sttMs: 300, partWay: true });
+    await call.talk(PITCH, 2500);
+    await call.wait(900);
+    expect(early(call)).toHaveLength(1);
+    call.room.says = `${PITCH} Right?`;
+    call.room.level = 0.0028;
+    await call.wait(100);
+    call.room.level = 0.0005;
+    await call.until(() => call.root.textContent.includes("hail"), "the answer");
+    const { turns } = await call.saved();
+    expect(turns[1].candidateText).toBe(`${PITCH} Right?`);
+  }, 30_000);
+
+  it("sends nothing early when the recording so far stops short of the last word", async () => {
+    const call = await openCall({ hears: (said) => said, partWay: true });
+    call.room.partWaySeconds = 2;
+    await call.speak(PITCH, 2500);
+    expect(early(call)).toEqual([]);
+    expect((await call.saved()).turns[1].candidateText).toBe(PITCH);
+  }, 30_000);
+
+  it("does the same in practice, where nothing is saved", async () => {
+    const call = await openCall({ hears: (said) => said, partWay: true, practice: true });
+    await call.speak(PITCH, 2500);
+    expect(early(call)).toEqual(["/api/practice/early"]);
+    expect(call.room.transcribed).toEqual([PITCH]);
+    expect(await call.storage.list("sessions/")).toEqual([]);
+  }, 30_000);
 });

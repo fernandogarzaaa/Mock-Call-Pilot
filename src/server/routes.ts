@@ -58,7 +58,7 @@ import { DefinitionRegistry, DefinitionStore } from "../interviewer/store.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
 import type { AskAi } from "../scriptcall/ai.ts";
 import { prospectOutage, scriptTurn, startScriptCall } from "../scriptcall/turn.ts";
-import { speechChunks, splitSpeechText } from "../tts/chunk.ts";
+import { LEAD_MIN_CHARS, speechChunks, splitSpeechText } from "../tts/chunk.ts";
 import { callLines, warmVoice } from "../tts/warm.ts";
 import type {
   BuildStamp,
@@ -91,6 +91,7 @@ import {
   startAdminSession,
 } from "./access.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
+import { HeadStarts } from "./headStarts.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
 import { LINE_GAP_MS, LineWatch } from "./line.ts";
 import {
@@ -166,6 +167,12 @@ const SAVED_NOTICES: Record<string, string> = {
   active: "Activated. Candidates with the code can open the link now.",
 };
 
+interface HeardTurn {
+  input: TurnInput;
+  step: { state: SessionState; displayText: string; ended: boolean };
+  timing: { sttMs: number; replyMs: number; headStartMs?: number };
+}
+
 interface TurnResult {
   text: string;
   ended: boolean;
@@ -176,7 +183,7 @@ interface TurnResult {
   /** Authorizes /api/speech to speak this text when it is generated, not a script line. */
   speechToken?: string;
   /** Voice harness: prospect sentences for pipelined TTS queue. */
-  timing?: { sttMs: number; replyMs: number };
+  timing?: { sttMs: number; replyMs: number; headStartMs?: number };
   cutIn?: { text: string; token: string } | null;
 }
 
@@ -188,6 +195,9 @@ const SPEECH_BODY_LIMIT = 4 * 1024;
 const ADMIN_BODY_LIMIT = 256 * 1024;
 const MAX_MATERIAL_LENGTH = 100_000;
 const SESSION_LIST_CAP = 200;
+const HEAD_START_ID = /^[\w-]{8,64}$/;
+const headStartId = (given: unknown): string | null =>
+  typeof given === "string" && HEAD_START_ID.test(given) ? given : null;
 const LIST_READS_AT_ONCE = 24;
 const MAX_UPLOAD_CHUNKS = 100;
 const CHUNK_BODY_LIMIT = 512 * 1024;
@@ -521,10 +531,59 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     input: TurnInput,
     clientMs: number,
     practice: boolean,
+    talker = interviewer,
   ) =>
     deps.ai && def.script && state.interview?.scriptCall
       ? scriptTurn(deps.ai, def, def.script, state, input, clientMs)
-      : interviewTurnStep(def, state, input, clientMs, interviewer, harnessFor(state), practice);
+      : interviewTurnStep(def, state, input, clientMs, talker, harnessFor(state), practice);
+  const speakingEarly = (def: InterviewDefinition, voice: unknown): Interviewer => {
+    if (interviewer instanceof FakeInterviewer) return interviewer;
+    return {
+      next: (input) => {
+        let started = false;
+        return interviewer.next(input, (soFar, done) => {
+          if (started) return;
+          const [first = "", ...later] = harnessChunks(soFar, def);
+          if (first.length < LEAD_MIN_CHARS || !(done || later.length > 0)) return;
+          started = true;
+          startSpeaking(soFar, def, voice);
+        });
+      },
+    };
+  };
+  const headStarts = new HeadStarts<HeardTurn>();
+  const hearTurn = async (
+    def: InterviewDefinition,
+    state: SessionState,
+    turn: { audio: Uint8Array; mime: string; clientMs: number; voice: unknown; practice: boolean },
+  ): Promise<HeardTurn> => {
+    const timing = turnTimer();
+    const input = await transcribe(transcriber, turn.audio, turn.mime);
+    const heardAt = Date.now();
+    const talker = speakingEarly(def, turn.voice);
+    const step = await definitionTurn(def, state, input, turn.clientMs, turn.practice, talker);
+    startSpeaking(step.displayText, def, turn.voice);
+    return { input, step, timing: timing(heardAt) };
+  };
+  const headStartFor = async (
+    turn: string,
+    id: unknown,
+    index: number,
+    clientMs: number,
+  ): Promise<HeardTurn | null> => {
+    const early = await headStarts.take(turn, id);
+    if (!early) return null;
+    const { input, step, timing } = early.made;
+    if ("text" in input && input.text.trim() === "") return null;
+    const turns = step.state.turns.map((entry) =>
+      entry.index === index ? { ...entry, clientMs } : entry,
+    );
+    return {
+      input,
+      step: { ...step, state: { ...step.state, turns } },
+      timing: { ...timing, headStartMs: early.aheadMs },
+    };
+  };
   const silentTurn = async (def: InterviewDefinition, state: SessionState, clientMs: number) => {
     if (!(deps.ai && def.script && state.interview?.scriptCall)) {
       return silentStep(def, state, clientMs);
@@ -855,7 +914,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     );
   });
 
-  app.post("/api/practice/turn", turnLimit, async (c) => {
+  const practiceTurn = (ahead: boolean) => async (c: Context) => {
     const form = await readForm(c);
     const audio = await audioBytes(form);
     const clientMs = nonNegativeNumber(form.clientMs);
@@ -883,6 +942,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       : codeMatches(config.accessCode, form.code);
     if (!codeOk) return refuseCode(c);
     const maxMinutes = resolved ? resolved.definition.maxCallMinutes : config.maxCallMinutes;
+    if (ahead && (audio === null || silent)) return c.body(null, 204);
     if (audio === null || silent) {
       const def = resolved?.definition;
       const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
@@ -894,30 +954,55 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         state: signPractice(toPractice(quiet.state)),
       });
     }
-    const timing = turnTimer();
-    const input: TurnInput = limitPassed(state, maxMinutes, at)
-      ? { text: "" }
-      : await transcribe(transcriber, audio, mime);
-    const heardAt = Date.now();
-    const step = resolved
-      ? limitPassed(state, maxMinutes, at)
-        ? {
-            state: { ...state, endReason: "limit_reached" as EndReason },
-            displayText: "",
-            ended: true,
-          }
-        : await definitionTurn(resolved.definition, state, input, clientMs, true)
-      : await turnStep(
-          config.script,
-          config.maxCallMinutes,
-          state,
-          input,
+    const live =
+      resolved && harnessFor(state) && !limitPassed(state, maxMinutes, at) ? resolved : null;
+    const turnKey = createHash("sha256").update(String(form.state)).digest("hex");
+    if (ahead) {
+      const headStart = headStartId(form.early);
+      if (!live || !headStart) return c.body(null, 204);
+      const turn = { audio, mime, clientMs, voice: form.voice, practice: true };
+      headStarts.begin(turnKey, headStart, () => hearTurn(live.definition, state, turn));
+      return c.body(null, 202);
+    }
+    const heard =
+      live &&
+      ((await headStartFor(turnKey, form.early, state.turns.length, clientMs)) ??
+        (await hearTurn(live.definition, state, {
+          audio,
+          mime,
           clientMs,
-          picker,
-          at,
-          harnessFor(state),
-        );
-    if (harnessFor(state)) startSpeaking(step.displayText, resolved?.definition, form.voice);
+          voice: form.voice,
+          practice: true,
+        })));
+    const timing = turnTimer();
+    const input: TurnInput = heard
+      ? heard.input
+      : limitPassed(state, maxMinutes, at)
+        ? { text: "" }
+        : await transcribe(transcriber, audio, mime);
+    const heardAt = Date.now();
+    const step = heard
+      ? heard.step
+      : resolved
+        ? limitPassed(state, maxMinutes, at)
+          ? {
+              state: { ...state, endReason: "limit_reached" as EndReason },
+              displayText: "",
+              ended: true,
+            }
+          : await definitionTurn(resolved.definition, state, input, clientMs, true)
+        : await turnStep(
+            config.script,
+            config.maxCallMinutes,
+            state,
+            input,
+            clientMs,
+            picker,
+            at,
+            harnessFor(state),
+          );
+    if (!heard && harnessFor(state))
+      startSpeaking(step.displayText, resolved?.definition, form.voice);
     const cutIn = usedCutIn(resolved?.definition, state, form.cutIn);
     const next = cutIn ? recordCutIn(step.state, state.turns.length, cutIn) : step.state;
     const result: TurnResult & { state: ReturnType<typeof toPractice> } = {
@@ -933,7 +1018,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
-    if (harnessFor(state)) result.timing = timing(heardAt);
+    if (harnessFor(state)) result.timing = heard?.timing ?? timing(heardAt);
     console.info(
       JSON.stringify({
         event: "practice_turn",
@@ -948,7 +1033,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       }),
     );
     return c.json(result);
-  });
+  };
+  app.post("/api/practice/turn", turnLimit, practiceTurn(false));
+  app.post("/api/practice/early", turnLimit, practiceTurn(true));
 
   // Speech: the prospect's line as audio. The page asks for it after a turn, so the text
   // shows at once and the voice follows. A failure here never breaks the call: the page
@@ -1009,8 +1096,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     out(c.res.status, nowMs());
   });
 
-  app.post("/api/s/:id/turn", turnLimit, async (c) => {
-    const id = c.req.param("id");
+  const finalTurn = (ahead: boolean) => async (c: Context) => {
+    const id = c.req.param("id") ?? "";
     if (!ID_PATTERN.test(id)) return c.notFound();
 
     const form = await readForm(c);
@@ -1037,7 +1124,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     };
     const stored = state.turns[turnIndex];
     const spokenOver = !silent && stored?.silent && turnIndex === state.turns.length - 1;
-    if (stored && !spokenOver) return replay(stored, state);
+    if (stored && !spokenOver) return ahead ? c.body(null, 204) : replay(stored, state);
     if (spokenOver) state = { ...state, turns: state.turns.slice(0, -1) };
     if (state.endReason !== undefined) return c.json({ error: "ended" }, 409);
     if (turnIndex > state.turns.length) return c.json({ error: "gap" }, 409);
@@ -1046,6 +1133,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const def = (await definitions.for(state)) ?? undefined;
     if (state.interview && !def) return c.json({ error: "bad_definition" }, 422);
     const maxMinutes = def ? def.maxCallMinutes : config.maxCallMinutes;
+    if (ahead && (audio === null || silent)) return c.body(null, 204);
     if (audio === null || silent) {
       const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
       const quiet = open ? await silentTurn(def, state, clientMs) : null;
@@ -1060,34 +1148,58 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.json(await quietResult(quiet, def));
     }
     // Past the limit the step ends the call before using the input, so skip the vendor call.
+    const live =
+      def && harnessFor(state) && !lastWords && !limitPassed(state, maxMinutes, at) ? def : null;
+    const turnKey = `${id} ${turnIndex} ${generation}`;
+    if (ahead) {
+      const headStart = headStartId(form.early);
+      if (!live || !headStart) return c.body(null, 204);
+      const turn = { audio, mime, clientMs, voice: form.voice, practice: false };
+      const before = state;
+      headStarts.begin(turnKey, headStart, () => hearTurn(live, before, turn));
+      return c.body(null, 202);
+    }
+    const heard =
+      live &&
+      ((await headStartFor(turnKey, form.early, turnIndex, clientMs)) ??
+        (await hearTurn(live, state, {
+          audio,
+          mime,
+          clientMs,
+          voice: form.voice,
+          practice: false,
+        })));
     const timing = turnTimer();
-    const input: TurnInput =
-      limitPassed(state, maxMinutes, at) && !lastWords
+    const input: TurnInput = heard
+      ? heard.input
+      : limitPassed(state, maxMinutes, at) && !lastWords
         ? { text: "" }
         : await transcribe(transcriber, audio, mime);
     const heardAt = Date.now();
-    const step = lastWords
-      ? recordLastWords(state, turnIndex, clientMs, input)
-      : def
-        ? limitPassed(state, maxMinutes, at)
-          ? {
-              state: { ...state, endReason: "limit_reached" as EndReason },
-              displayText: "",
-              ended: true,
-            }
-          : await definitionTurn(def, state, input, clientMs, false)
-        : await turnStep(
-            config.script,
-            config.maxCallMinutes,
-            state,
-            input,
-            clientMs,
-            picker,
-            at,
-            harnessFor(state),
-          );
+    const step = heard
+      ? heard.step
+      : lastWords
+        ? recordLastWords(state, turnIndex, clientMs, input)
+        : def
+          ? limitPassed(state, maxMinutes, at)
+            ? {
+                state: { ...state, endReason: "limit_reached" as EndReason },
+                displayText: "",
+                ended: true,
+              }
+            : await definitionTurn(def, state, input, clientMs, false)
+          : await turnStep(
+              config.script,
+              config.maxCallMinutes,
+              state,
+              input,
+              clientMs,
+              picker,
+              at,
+              harnessFor(state),
+            );
 
-    if (harnessFor(state)) startSpeaking(step.displayText, def, form.voice);
+    if (!heard && harnessFor(state)) startSpeaking(step.displayText, def, form.voice);
     const cutIn = usedCutIn(def, state, form.cutIn);
     const next = cutIn ? recordCutIn(step.state, turnIndex, cutIn) : step.state;
     try {
@@ -1118,9 +1230,11 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
-    if (harnessFor(state)) result.timing = timing(heardAt);
+    if (harnessFor(state)) result.timing = heard?.timing ?? timing(heardAt);
     return c.json(result);
-  });
+  };
+  app.post("/api/s/:id/turn", turnLimit, finalTurn(false));
+  app.post("/api/s/:id/early", turnLimit, finalTurn(true));
 
   const recordedBytes = async (
     form: Record<string, unknown>,

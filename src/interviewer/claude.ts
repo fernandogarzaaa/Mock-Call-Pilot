@@ -3,7 +3,7 @@ import type { AskAi } from "../scriptcall/ai.ts";
 import type { CallTurn } from "../types/index.ts";
 import type { CallFacts } from "./callFacts.ts";
 import { CALL_STAGES, definitionRevision, type InterviewDefinition } from "./definition.ts";
-import type { Interviewer, InterviewerInput, InterviewerReply } from "./engine.ts";
+import type { Interviewer, InterviewerInput, InterviewerReply, OnSpoken } from "./engine.ts";
 import { InterviewerError } from "./engine.ts";
 import type { DefinitionGenerator, GenerationRetry, IngestInput } from "./generate.ts";
 import { GenerationUnavailable, generatorSystemPrompt, generatorUserMessage } from "./generate.ts";
@@ -17,6 +17,7 @@ import {
   scorerUserMessage,
   unavailableScoreCard,
 } from "./score.ts";
+import { spokenSoFar } from "./spoken.ts";
 
 const INTERVIEW_TIMEOUT_MS = 12000;
 const SCORE_TIMEOUT_MS = 60000;
@@ -286,6 +287,26 @@ function isTimeout(err: unknown): boolean {
   return false;
 }
 
+type SendParams = Parameters<GeneratorClient["beta"]["messages"]["create"]>;
+
+async function send(
+  client: GeneratorClient,
+  params: SendParams[0],
+  options: SendParams[1],
+  onText?: (soFar: string) => void,
+) {
+  const { messages } = client.beta;
+  if (!onText || !messages.stream) return messages.create(params, options);
+  try {
+    const stream = messages.stream(params, options);
+    stream.on("text", (_delta, soFar) => onText(soFar));
+    return await stream.finalMessage();
+  } catch (err) {
+    if ((err as { status?: number }).status !== 400) throw err;
+    return messages.create(params, options);
+  }
+}
+
 async function askJson(
   client: GeneratorClient,
   model: string,
@@ -296,6 +317,7 @@ async function askJson(
   timeoutMs: number,
   maxTokens: number,
   onUsage?: (usage: unknown) => void,
+  onText?: (soFar: string) => void,
 ): Promise<unknown> {
   let response: {
     stop_reason: string | null;
@@ -303,7 +325,8 @@ async function askJson(
     usage?: unknown;
   };
   try {
-    response = await client.beta.messages.create(
+    response = await send(
+      client,
       {
         model,
         max_tokens: maxTokens,
@@ -317,6 +340,7 @@ async function askJson(
         fallbacks: "default",
       },
       { timeout: timeoutMs, maxRetries: 0 },
+      onText,
     );
   } catch (err) {
     const e = err as { name?: string; status?: number; message?: string };
@@ -327,7 +351,8 @@ async function askJson(
   }
   onUsage?.(response.usage);
   if (response.stop_reason === "refusal") throw new InterviewerError("interviewer_refusal");
-  const block = response.content.find((b) => b.type === "text");
+  const switched = response.content.findLastIndex((b) => b.type === "fallback");
+  const block = response.content.find((b, at) => at > switched && b.type === "text");
   if (block === undefined || typeof block.text !== "string") {
     throw new InterviewerError("interviewer_error");
   }
@@ -352,7 +377,7 @@ export class ClaudeInterviewer implements Interviewer {
     this.#effort = effort;
   }
 
-  async next(input: InterviewerInput): Promise<InterviewerReply> {
+  async next(input: InterviewerInput, onSpoken?: OnSpoken): Promise<InterviewerReply> {
     const revision = definitionRevision(input.def);
     let systemPrompt = this.#prompts.get(revision);
     if (systemPrompt === undefined) {
@@ -368,7 +393,13 @@ export class ClaudeInterviewer implements Interviewer {
       interviewerUserMessage(input),
       input.def.mode === "mock-call" ? prospectReplySchema : interviewerReplySchema,
       INTERVIEW_TIMEOUT_MS,
-      512,
+      1024,
+      undefined,
+      onSpoken &&
+        ((soFar) => {
+          const spoken = spokenSoFar(soFar);
+          if (spoken) onSpoken(spoken.text, spoken.done);
+        }),
     )) as { text?: unknown; action?: unknown; pick?: unknown } | null;
     const text = parsed?.text;
     const action = parsed?.action;
