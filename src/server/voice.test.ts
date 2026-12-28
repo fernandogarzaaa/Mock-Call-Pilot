@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { parseDefinition } from "../interviewer/definition.ts";
-import { FakeInterviewer } from "../interviewer/engine.ts";
+import { FakeInterviewer, type Interviewer } from "../interviewer/engine.ts";
 import { coverage } from "../interviewer/score.ts";
 import { DefinitionStore } from "../interviewer/store.ts";
 import { FakePicker } from "../picker/fake.ts";
@@ -24,6 +24,7 @@ const cafe = parseDefinition(
 );
 const HELLO = "Morning, I'm Priya with Fernwood Linen. Have you got a quick minute?";
 const PITCH = "We pick up dirty aprons and towels from bakeries and launder them overnight.";
+const PITCH_LONG = `${PITCH} They hang on your hooks again before the ovens are on.`;
 const WASH = "We wash everything here, in the back.";
 const dirs: string[] = [];
 afterEach(async () => {
@@ -45,6 +46,7 @@ async function open({
   harness = cafe.id,
   fails = false,
   transcriber = new FakeTranscriber() as Transcriber,
+  interviewer = new FakeInterviewer() as Interviewer,
 } = {}) {
   const root = await mkdtemp(join(tmpdir(), "mock-call-voice-"));
   dirs.push(root);
@@ -72,7 +74,7 @@ async function open({
     picker: new FakePicker(fixtureScript),
     speechSecret: "test-speech-secret",
     now: () => new Date(),
-    interviewer: new FakeInterviewer(),
+    interviewer,
     voiceHarnessDefinitions: harness,
   });
   const post = async (path: string, body: Record<string, string> | string) => {
@@ -421,5 +423,132 @@ describe("the prospect notices silence", () => {
     expect((await send(SILENT)).error).toBe("quiet");
     expect(state?.interview).toMatchObject({ emptyTurns: 2 });
     expect((await send({ audio: PITCH })).text).toBe(WASH);
+  });
+});
+
+describe("a head start on the reply", () => {
+  const counting = () => {
+    const heard: string[] = [];
+    const transcriber: Transcriber = {
+      async transcribe(audio) {
+        const said = new TextDecoder().decode(audio);
+        heard.push(said);
+        if (said === "broken") throw new Error("provider down");
+        return said === "nothing" ? "" : said;
+      },
+    };
+    return { heard, transcriber };
+  };
+  const turn = { clientMs: "10", voice: "male" };
+
+  it("uses the reply it began for this very turn, and saves it once with the turn's own time", async () => {
+    const { heard, transcriber } = counting();
+    const call = await open({ transcriber });
+    const { id } = await call.start("/api/sessions");
+    const body = { ...turn, turnIndex: "1", early: "head-start-1" };
+    const ahead = await call.post(`/api/s/${id}/early`, { ...body, audio: HELLO });
+    expect(ahead.status).toBe(202);
+    await settled();
+    expect((await call.saved(id)).turns).toHaveLength(1);
+
+    const res = await call.post(`/api/s/${id}/turn`, { ...body, audio: HELLO, clientMs: "900" });
+    expect(res.status).toBe(200);
+    const { turns } = await call.saved(id);
+    expect(turns).toHaveLength(2);
+    expect(turns[1]).toMatchObject({ candidateText: HELLO, clientMs: 900 });
+    expect(heard).toEqual([HELLO]);
+  });
+
+  it("listens to the recording itself when the head start is unknown, was for another turn, or heard nothing", async () => {
+    const { heard, transcriber } = counting();
+    const call = await open({ transcriber });
+    const { id } = await call.start("/api/sessions");
+    const first = { ...turn, turnIndex: "1", early: "head-start-1" };
+    await call.post(`/api/s/${id}/early`, { ...first, audio: "nothing" });
+    await call.post(`/api/s/${id}/turn`, { ...first, audio: HELLO });
+    await call.post(`/api/s/${id}/turn`, { ...first, turnIndex: "2", audio: PITCH });
+    await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "3", early: "other", audio: WASH });
+    expect(heard).toEqual(["nothing", HELLO, PITCH, WASH]);
+    const { turns } = await call.saved(id);
+    expect(turns.map((entry) => entry.candidateText)).toEqual(["", HELLO, PITCH, WASH]);
+  });
+
+  it("answers a failed provider once, not twice", async () => {
+    const { heard, transcriber } = counting();
+    const call = await open({ transcriber });
+    const { id } = await call.start("/api/sessions");
+    const body = { ...turn, turnIndex: "1", early: "head-start-1", audio: "broken" };
+    await call.post(`/api/s/${id}/early`, body);
+    await call.post(`/api/s/${id}/turn`, body);
+    expect(heard).toEqual(["broken"]);
+    expect((await call.saved(id)).turns[1]?.fallbackCause).toBe("stt_error");
+  });
+
+  it("begins only a few per turn, and none without sound, a name or a live call", async () => {
+    const { heard, transcriber } = counting();
+    const call = await open({ transcriber });
+    const { id } = await call.start("/api/sessions");
+    const at = { ...turn, turnIndex: "1" };
+    for (let i = 0; i < 9; i++) {
+      await call.post(`/api/s/${id}/early`, { ...at, early: `head-start-${i}`, audio: HELLO });
+    }
+    expect(heard).toHaveLength(5);
+    for (const body of [
+      { ...at, audio: HELLO },
+      { ...at, early: "x", audio: HELLO },
+    ]) {
+      expect((await call.post(`/api/s/${id}/early`, body)).status).toBe(204);
+    }
+    const silent = { ...at, early: "head-start-s", silent: "1" };
+    expect((await call.post(`/api/s/${id}/early`, silent)).status).toBe(204);
+    expect(heard).toHaveLength(5);
+    expect((await call.saved(id)).turns).toHaveLength(1);
+  });
+
+  it("asks a practice call for its code and its own signed state", async () => {
+    const { heard, transcriber } = counting();
+    const call = await open({ transcriber });
+    const { state } = await call.start("/api/practice");
+    const body = { ...turn, code: CODE, early: "head-start-1", audio: HELLO };
+    const signed = { ...body, state: JSON.stringify(state) };
+    const forged = { ...body, state: JSON.stringify({ ...state, startedAt: "2020-01-01" }) };
+    expect((await call.post("/api/practice/early", forged)).status).toBe(422);
+    expect((await call.post("/api/practice/early", { ...signed, code: "no" })).status).toBe(403);
+    expect(heard).toEqual([]);
+    expect((await call.post("/api/practice/early", signed)).status).toBe(202);
+    const res = await call.post("/api/practice/turn", signed);
+    expect(((await res.json()) as Reply).text).toBe(
+      "The rush just ended, so you caught a lull. Go ahead.",
+    );
+    expect(heard).toEqual([HELLO]);
+  });
+
+  it("voices the first sentence while the rest is still being written", async () => {
+    const { transcriber } = counting();
+    let write = (_soFar: string, _done: boolean) => {};
+    let finish = () => {};
+    const text = "The late folding does wear on them. Fair enough.";
+    const interviewer: Interviewer = {
+      next: (_input, onSpoken) =>
+        new Promise((resolve) => {
+          write = (soFar, done) => onSpoken?.(soFar, done);
+          finish = () => resolve({ text, action: "follow_up" });
+        }),
+    };
+    const call = await open({ transcriber, interviewer });
+    const { id } = await call.start("/api/sessions");
+    await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "1", audio: HELLO });
+    const answer = call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "2", audio: PITCH_LONG });
+    await settled();
+    write("The late folding does wear", false);
+    expect(call.synthesize).toHaveBeenCalledTimes(1);
+    write("The late folding does wear on them. Fair", false);
+    write(text, true);
+    expect(call.synthesize.mock.calls.slice(1)).toEqual([
+      ["The late folding does wear on them.", "male"],
+    ]);
+    finish();
+    expect(((await (await answer).json()) as Reply).text).toBe(`${text} ${WASH}`);
+    expect(call.synthesize).toHaveBeenCalledTimes(2);
   });
 });

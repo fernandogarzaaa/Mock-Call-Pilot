@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import {
   FakeInterviewer,
@@ -324,6 +324,82 @@ describe("judging an answer", () => {
     };
     const step = await hears(boats, asked, text);
     expect(step.state.interview?.raisedBankIds).not.toContain("watch-video");
+  });
+});
+
+describe("a reply to the whole turn", () => {
+  const LONG =
+    "We make a booking page for small tour shops, and it stops two families landing on one boat. My brother runs a kayak shop, so I know the morning rush.";
+
+  it("reacts before a prepared line that would ignore most of what was said", async () => {
+    const text = "A kayak shop, huh, then you know what our mornings look like.";
+    const { interviewer, prompts } = model({ text });
+    const shown = { introduced: true };
+    const plain = await says(boats, shown, LONG);
+    expect(await says(boats, shown, LONG, interviewer)).toBe(`${text} ${plain}`);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(plain);
+    expect(prompts[0]).toContain("not only the last sentence");
+  });
+
+  it("says the prepared line alone after a quick remark, or when there is nothing to add", async () => {
+    const quick = model({ text: "Kayaks, huh." });
+    const short = "We make a booking page for tour shops.";
+    expect(await says(boats, { introduced: true }, short, quick.interviewer)).toBe(
+      await says(boats, { introduced: true }, short),
+    );
+    expect(quick.prompts).toHaveLength(0);
+    const none = model({ text: "None." });
+    expect(await says(boats, { introduced: true }, LONG, none.interviewer)).toBe(
+      await says(boats, { introduced: true }, LONG),
+    );
+  });
+
+  it("keeps the good start of a reply when a later sentence breaks the rules", async () => {
+    const start = "Mornings are the worst of it, and the phone never stops.";
+    const { interviewer } = model({ text: `${start} We lose 400 dollars a week on it.` });
+    const said = await says(boats, { introduced: true }, LONG, interviewer);
+    expect(said).toContain(start);
+    expect(said).not.toContain("400");
+  });
+
+  it("does not wait long for words it can do without", async () => {
+    vi.useFakeTimers();
+    const slow: Interviewer = { next: () => new Promise(() => {}) };
+    const reply = says(boats, { introduced: true }, LONG, slow);
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    expect(await reply).toBe(await says(boats, { introduced: true }, LONG));
+  });
+});
+
+describe("a prepared answer to part of a longer turn", () => {
+  const heard = {
+    ...pitched,
+    raisedBankIds: ["launching", "own-spreadsheet"],
+    handledBankIds: ["launching", "own-spreadsheet"],
+  };
+  const asks =
+    "I was reading about your shop this morning. And your little navy, is it big or small, and who paints the hulls when they get scratched?";
+
+  it("is followed by what it leaves out", async () => {
+    const { interviewer } = model({
+      pick: "boat-count",
+      text: "My nephew does the painting, badly.",
+    });
+    expect(await says(boats, heard, asks, interviewer)).toBe(
+      "Thirty kayaks and a canoe nobody likes. My nephew does the painting, badly.",
+    );
+  });
+
+  it("stands alone when the rest only says it again", async () => {
+    const { interviewer } = model({
+      pick: "boat-count",
+      text: "We have thirty kayaks and a canoe that nobody likes.",
+    });
+    expect(await says(boats, heard, asks, interviewer)).toBe(
+      "Thirty kayaks and a canoe nobody likes.",
+    );
   });
 });
 

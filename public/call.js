@@ -4,9 +4,12 @@ import {
   callCopy,
   callPhase,
   confirmationHeard,
+  coversSpeech,
   createEndpointer,
   createNoiseFloor,
   createRecordingTimer,
+  earlyDue,
+  earlyHolds,
   fetchWithin,
   formatRemaining,
   HEARD_DB,
@@ -23,6 +26,7 @@ import {
   PRESENCE_WORDS,
   peakDb,
   pickMimeType,
+  pickPartWayMimeType,
   playInterruptibly,
   postWithRetry,
   presenceState,
@@ -47,6 +51,8 @@ const SPEECH_TAIL_MS = 350;
 // vendor must not trap the candidate; the outcome is recorded as failed/timeout.
 const TURN_TIMEOUT_MS = 40_000;
 const CHECK_IN_MS = 2000;
+const PART_WAY_SLICE_MS = 200;
+const EARLY_TIMEOUT_MS = 10_000;
 const LINE_GAP_MS = 5000;
 const RETRY_CAP_MS = 30_000;
 const SAVE_TIMEOUT_MS = 120_000;
@@ -71,6 +77,7 @@ const state = {
   status: "",
   stream: null,
   mimeType: null,
+  partWayMimeType: null,
   id: null,
   limitMs: 0,
   startedAt: 0,
@@ -921,6 +928,8 @@ function hearCandidate(db) {
   const now = performance.now();
   if (!state.busy && !state.speech && !state.cuttingIn) state.endpointer.stopWaiting();
   const event = state.endpointer.feed(db, now, state.speech !== null || state.cuttingIn !== null);
+  const early = state.turn?.early;
+  if (early) early.loudestDb = Math.max(early.loudestDb, db);
   if (state.finishing || state.cuttingIn) return;
   if (event === "barge_in" && state.speech) {
     state.harnessInterrupted = true;
@@ -941,6 +950,7 @@ function hearCandidate(db) {
     return;
   }
   const asked = state.silences > 0 ? "Hello?" : state.lines[state.lines.length - 1];
+  if (earlyDue(state.turn, state.endpointer)) startEarly(state.turn);
   const next = turnAfterSpeech(event, asked);
   if (next === "send") onDone();
   else if (next === "discard") {
@@ -1010,6 +1020,7 @@ async function requestMic(deviceId) {
   stopMic();
   state.stream = stream;
   state.mimeType = pickMimeType((type) => MediaRecorder.isTypeSupported(type));
+  state.partWayMimeType = pickPartWayMimeType((type) => MediaRecorder.isTypeSupported(type));
   const track = stream.getAudioTracks()[0];
   watchMic(stream);
   state.micLabel = track?.label || "Microphone";
@@ -1050,17 +1061,17 @@ async function requestMic(deviceId) {
 // The stream defaults to the microphone. The final call passes the mixed stream
 // (mic plus prospect voice) so the recording has both voices; a turn passes nothing
 // and stays mic-only, so the prospect's voice never reaches the transcriber.
-function record(stream, timesliceMs) {
+function record(stream, timesliceMs, mimeType = state.mimeType) {
   const options = { audioBitsPerSecond: AUDIO_BITS_PER_SECOND };
-  if (state.mimeType) options.mimeType = state.mimeType;
+  if (mimeType) options.mimeType = mimeType;
   const recorder = new MediaRecorder(stream ?? state.stream, options);
   const chunks = [];
   recorder.addEventListener("dataavailable", (event) => {
     if (event.data.size > 0) chunks.push(event.data);
   });
+  const recorded = () => new Blob(chunks, { type: recorder.mimeType || mimeType || "" });
   const stopped = new Promise((resolve) => {
-    const finish = () =>
-      resolve(new Blob(chunks, { type: recorder.mimeType || state.mimeType || "" }));
+    const finish = () => resolve(recorded());
     recorder.addEventListener("stop", finish, { once: true });
     recorder.addEventListener("error", finish, { once: true });
   });
@@ -1070,6 +1081,12 @@ function record(stream, timesliceMs) {
     startedAt: timer.startedAt,
     get durationMs() {
       return timer.durationMs;
+    },
+    soFar() {
+      return new Promise((resolve) => {
+        recorder.addEventListener("dataavailable", () => resolve(recorded()), { once: true });
+        recorder.requestData();
+      });
     },
     stop() {
       timer.stop();
@@ -1581,7 +1598,11 @@ function onSpeak(heardDb = Number.NEGATIVE_INFINITY) {
   if (state.finishing || state.busy || state.speech || state.turn || state.pending) return;
   state.quietAsk = null;
   state.turnPeak = heardDb;
-  state.turn = record(state.turnStream);
+  const partWay = cfg.voiceHarness && state.turnStream ? state.partWayMimeType : null;
+  state.turn = partWay
+    ? record(state.turnStream, PART_WAY_SLICE_MS, partWay)
+    : record(state.turnStream);
+  state.turn.partWay = partWay !== null;
   setStatus(
     cfg.voiceHarness
       ? "Listening. Pause when you finish, or press Done."
@@ -1651,7 +1672,8 @@ async function takeTurn() {
     cost: {},
   });
   const { cutIn } = recording;
-  const turn = { index: state.turnIndex, clientMs, blob, resent: false, quiet };
+  const early = !cutIn && earlyHolds(recording.early, state.endpointer) ? recording.early.id : null;
+  const turn = { index: state.turnIndex, clientMs, blob, resent: false, quiet, early };
   return cutIn ? { ...turn, cutIn } : { ...turn, spokeUntil };
 }
 
@@ -1664,7 +1686,41 @@ function turnForm(turn) {
   form.append("clientMs", String(turn.clientMs));
   form.append("voice", state.voiceChoice);
   if (turn.cutIn) form.append("cutIn", turn.cutIn);
+  if (turn.early) form.append("early", turn.early);
   return form;
+}
+
+function practiceForm(turn) {
+  const form = turnForm(turn);
+  form.append("code", code);
+  form.append("state", JSON.stringify(state.practiceState));
+  return form;
+}
+
+async function audioLengthMs(blob) {
+  const audio = await state.audioCtx.decodeAudioData(await blob.arrayBuffer());
+  return audio.duration * 1000;
+}
+
+async function startEarly(recording) {
+  const voicedAt = state.endpointer.lastVoicedAt;
+  const early = { id: crypto.randomUUID(), voicedAt, loudestDb: Number.NEGATIVE_INFINITY };
+  recording.early = early;
+  recording.earlyTries = (recording.earlyTries ?? 0) + 1;
+  try {
+    const blob = await recording.soFar();
+    if (!coversSpeech(await audioLengthMs(blob), recording.startedAt, voicedAt)) return;
+    if (state.turn !== recording || state.endpointer.lastVoicedAt !== voicedAt) return;
+    const clientMs = Math.round(performance.now() - state.startedAt);
+    const turn = { index: state.turnIndex, clientMs, blob, early: early.id };
+    const practice = state.screen === "practice";
+    const url = practice ? "/api/practice/early" : `/api/s/${state.id}/early`;
+    const body = practice ? practiceForm(turn) : turnForm(turn);
+    early.sent = true;
+    await fetchWithin(EARLY_TIMEOUT_MS)(url, { method: "POST", body });
+  } catch {
+    if (!early.sent) recording.partWay = false;
+  }
 }
 
 async function doDone() {
@@ -1697,15 +1753,7 @@ async function submitPractice() {
   const turn = state.pending;
   const gen = state.callGen;
   setStatus("Sending.");
-  const form = new FormData();
-  const type = turn.blob.type;
-  form.append("audio", turn.blob, `turn-${turn.index}.${recordingExtension(type)}`);
-  form.append("mime", type);
-  form.append("clientMs", String(turn.clientMs));
-  form.append("code", code);
-  form.append("voice", state.voiceChoice);
-  if (turn.cutIn) form.append("cutIn", turn.cutIn);
-  form.append("state", JSON.stringify(state.practiceState));
+  const form = practiceForm(turn);
 
   const sentAt = performance.now();
   let body = null;

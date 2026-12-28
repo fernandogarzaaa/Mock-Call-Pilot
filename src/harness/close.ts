@@ -85,11 +85,11 @@ function checkAddress(turn: Turn): { line: string; right: boolean } | null {
   return { line: `No, ${turn.bankLine(own.fact).replace(/^It's /, "it's ")}`, right: false };
 }
 
-export function arrangeMeeting(
+export async function arrangeMeeting(
   turn: Turn,
   justAgreed: boolean,
   given: { text: string; unsure?: true; own?: true } | null,
-): MockStep {
+): Promise<MockStep> {
   const { scenario, progress, heard, spoken } = turn;
   const close = scenario.close;
   if (!close) throw new Error("arrangeMeeting needs a close block");
@@ -224,6 +224,8 @@ export function arrangeMeeting(
         : { reason: "interview_complete", confirmedBy: confirmed },
     );
   }
-  if (parts.length === 0) add(say(spoken, THANKS.test(text) ? WELCOME : NOTED));
+  if (parts.length === 0) {
+    add((await turn.remark()) ?? say(spoken, THANKS.test(text) ? WELCOME : NOTED));
+  }
   return reply();
 }
