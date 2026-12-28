@@ -4,6 +4,7 @@ import type { InterviewDefinition } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
 import type { DefinitionGenerator } from "../interviewer/generate.ts";
 import type { Scorer } from "../interviewer/score.ts";
+import type { AskAi } from "../scriptcall/ai.ts";
 import type {
   LinePicker,
   ResolvedConfig,
@@ -28,6 +29,8 @@ export interface BuildAppOptions {
   adminCode?: string;
   generator?: DefinitionGenerator;
   voiceHarnessDefinitions?: string;
+  ai?: AskAi;
+  aiCalls?: string;
   reviewerSecret?: string;
   requireRecordingAuth?: boolean;
   practiceTurnsPerDay?: number;

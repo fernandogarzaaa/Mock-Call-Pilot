@@ -2,7 +2,8 @@
 
 export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 export const NAME_MAX = 80;
-export const LOST_MESSAGE = "Connection lost. Check your connection and press Done again";
+export const LOST_MESSAGE =
+  "Connection lost. We'll send your answer as soon as it's back. You can also end the call.";
 export const BUSY_MESSAGE = "Too many turns at once. Wait a moment, then press Done again.";
 export const NOT_SAVED_MESSAGE = "That turn could not be saved. Press Done to try again.";
 

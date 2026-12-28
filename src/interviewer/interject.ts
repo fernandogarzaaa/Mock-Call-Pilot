@@ -7,11 +7,11 @@ const CUT_IN_LINES = [
   "Hang on, hang on. That's a lot at once.",
 ];
 const MAX_CUT_INS = 2;
-const MAX_SILENCES = 2;
+export const MAX_SILENCES = 2;
 
 export function cutInLines(def: InterviewDefinition): readonly string[] {
-  if (def.mode !== "mock-call" || !def.harness) return [];
-  return def.harness.interrupt?.lines ?? CUT_IN_LINES;
+  if (def.mode !== "mock-call" || !(def.harness || def.script)) return [];
+  return def.harness?.interrupt?.lines ?? CUT_IN_LINES;
 }
 
 export function silenceLines(def: InterviewDefinition): readonly string[] {

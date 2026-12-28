@@ -9,6 +9,8 @@ import { type Scorer, UnavailableScorer } from "../interviewer/score.ts";
 import { ClaudePicker } from "../picker/claude.ts";
 import { FakePicker } from "../picker/fake.ts";
 import { systemPrompt } from "../picker/prompt.ts";
+import type { AskAi } from "../scriptcall/ai.ts";
+import { ScriptScorer } from "../scriptcall/assess.ts";
 import { buildStorage, type Env, requireEnv } from "../storage/build.ts";
 import { DeepgramTranscriber, FallbackTranscriber } from "../stt/deepgram.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
@@ -107,6 +109,7 @@ async function buildInterviewer(env: Env): Promise<{
   interviewer: Interviewer;
   scorer: Scorer;
   generator: DefinitionGenerator;
+  ai?: AskAi;
 }> {
   if (!env.ANTHROPIC_API_KEY) {
     return {
@@ -116,16 +119,18 @@ async function buildInterviewer(env: Env): Promise<{
     };
   }
   const { default: Anthropic } = await import("@anthropic-ai/sdk");
-  const { ClaudeDefinitionGenerator, ClaudeInterviewer, ClaudeScorer } = await import(
+  const { claudeAi, ClaudeDefinitionGenerator, ClaudeInterviewer, ClaudeScorer } = await import(
     "../interviewer/claude.ts"
   );
   const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
   const model = env.PICKER_MODEL || "claude-opus-5-5";
   const effort = env.PICKER_EFFORT || "low";
+  const ai = claudeAi(client, model, env.ANTHROPIC_LIVE_MODEL || model);
   return {
+    ai,
     // Live turns can run a faster model. Scoring and generation keep the strong model.
     interviewer: new ClaudeInterviewer(client, env.ANTHROPIC_LIVE_MODEL || model, effort),
-    scorer: new ClaudeScorer(client, model, effort),
+    scorer: new ScriptScorer(ai, new ClaudeScorer(client, model, effort)),
     generator: new ClaudeDefinitionGenerator(client, model, effort),
   };
 }
@@ -134,7 +139,7 @@ async function main(): Promise<void> {
   const env: Env = process.env;
   const config = loadConfig("./config", env);
   const definitions = loadDefinitions(env.DEFINITIONS_DIR || "./config/definitions");
-  const { interviewer, scorer, generator } = await buildInterviewer(env);
+  const { interviewer, scorer, generator, ai } = await buildInterviewer(env);
   const speechSecret = env.SPEECH_SECRET || randomBytes(32).toString("hex");
   const synthesizer = buildSynthesizer(env);
   // Warm the cache with finite lines every candidate hears (opening, fallback, final
@@ -160,6 +165,8 @@ async function main(): Promise<void> {
     adminCode: env.ADMIN_CODE,
     generator,
     voiceHarnessDefinitions: env.VOICE_HARNESS_DEFINITIONS,
+    ai,
+    aiCalls: env.AI_CALLS,
     reviewerSecret: env.REVIEWER_GRANT_SECRET,
     requireRecordingAuth:
       env.REQUIRE_RECORDING_AUTH === undefined

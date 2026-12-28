@@ -320,7 +320,9 @@ describe("onTurnError", () => {
     expect(NOT_SAVED_MESSAGE).toBe("That turn could not be saved. Press Done to try again.");
   });
   it("words the message as the design says", () => {
-    expect(LOST_MESSAGE).toBe("Connection lost. Check your connection and press Done again");
+    expect(LOST_MESSAGE).toBe(
+      "Connection lost. We'll send your answer as soon as it's back. You can also end the call.",
+    );
   });
 });
 

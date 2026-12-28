@@ -36,10 +36,12 @@ import type { DefinitionGenerator, GeneratedDraft } from "../interviewer/generat
 import {
   GenerationUnavailable,
   generateDefinition,
+  type IngestInput,
   slugify,
   UnavailableGenerator,
 } from "../interviewer/generate.ts";
 import {
+  MAX_SILENCES,
   nextCutIn,
   recordCutIn,
   replyText,
@@ -48,11 +50,14 @@ import {
   silentStep,
   withoutUnplayedSilence,
 } from "../interviewer/interject.ts";
+import { CALL_RULES, mustRedo, needsPerson, usesUpFinal } from "../interviewer/rules.ts";
 import type { HumanOverride, ScoreCard, Scorer } from "../interviewer/score.ts";
 import { UnavailableScorer } from "../interviewer/score.ts";
 import type { ResolvedDefinition } from "../interviewer/store.ts";
 import { DefinitionRegistry, DefinitionStore } from "../interviewer/store.ts";
 import { limitPassed, turnStep } from "../script/machine.ts";
+import type { AskAi } from "../scriptcall/ai.ts";
+import { prospectOutage, scriptTurn, startScriptCall } from "../scriptcall/turn.ts";
 import { speechChunks, splitSpeechText } from "../tts/chunk.ts";
 import { callLines, warmVoice } from "../tts/warm.ts";
 import type {
@@ -87,6 +92,7 @@ import {
 } from "./access.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
+import { LINE_GAP_MS, LineWatch } from "./line.ts";
 import {
   asSession,
   freshPractice,
@@ -94,6 +100,7 @@ import {
   parsePracticeState,
   toPractice,
 } from "./practice.ts";
+import { type PreparedScript, ScriptSetup } from "./scriptSetup.ts";
 import {
   Maintenance,
   PILOT_SCOPE,
@@ -111,6 +118,7 @@ import {
   adminIngestedPage,
   adminLoginPage,
   adminNewPage,
+  adminScriptReadyPage,
   callShell,
   INLINE_SCRIPT_HASHES,
   messagePage,
@@ -128,6 +136,8 @@ export interface AppDeps {
   /** Client interview definitions by id. Empty runs the mock call only. */
   definitions?: Map<string, InterviewDefinition>;
   voiceHarnessDefinitions?: string;
+  ai?: AskAi;
+  aiCalls?: string;
   interviewer?: Interviewer;
   scorer?: Scorer;
   /** Gates ingestion, activation and the dashboard. Unset disables admin routes. */
@@ -151,13 +161,15 @@ const SAVED_NOTICES: Record<string, string> = {
   "new-code":
     "Saved with a new candidate code. The old code no longer opens this call, so send candidates the new one. Final calls already under way carry on. Practice calls have to start again with the new code.",
   "same-code": "Saved. The candidate code is the same as before.",
+  script:
+    "The new script is saved and switched off while the AI tests it with practice callers. Activate it again when that is done.",
   active: "Activated. Candidates with the code can open the link now.",
 };
 
 interface TurnResult {
   text: string;
   ended: boolean;
-  stopped?: "transcription_failed";
+  stopped?: "transcription_failed" | "prospect_unavailable";
   /** Interview question position after this turn, for the progress bar. Interviewer only. */
   progress?: { question: number; total: number };
   endReason?: EndReason;
@@ -398,6 +410,23 @@ function decideEndReason(
     : null;
 }
 
+function lineOf(
+  state: SessionState,
+  claimed: unknown,
+  server: { seen: boolean; quietMs: number },
+): Pick<SessionState, "line" | "lineQuietMs"> {
+  if (claimed !== "held" && claimed !== "dropped" && claimed !== "gap") return {};
+  if (claimed === "held" || state.endReason !== undefined) return { line: "held" };
+  if (claimed === "gap") {
+    return server.quietMs >= LINE_GAP_MS
+      ? { line: "unconfirmed", lineQuietMs: server.quietMs }
+      : { line: "held" };
+  }
+  return server.seen
+    ? { line: "dropped", lineQuietMs: server.quietMs }
+    : { line: "unconfirmed", lineQuietMs: server.quietMs };
+}
+
 function parseRange(header: string, size: number): { start: number; end: number } | null {
   const match = /^bytes=(\d*)-(\d*)$/.exec(header);
   if (!match || (match[1] === "" && match[2] === "")) return null;
@@ -451,6 +480,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const repoDefinitions = deps.definitions ?? new Map<string, InterviewDefinition>();
   const store = new DefinitionStore(storage, now);
   const registry = new DefinitionRegistry(repoDefinitions, store);
+  const scripts =
+    deps.ai && deps.aiCalls?.trim()
+      ? new ScriptSetup(deps.ai, storage, store, (record) => registry.edited(record), now)
+      : null;
   const interviewer = deps.interviewer ?? new FakeInterviewer();
   const scorer = deps.scorer ?? new UnavailableScorer();
   const generator = deps.generator ?? new UnavailableGenerator();
@@ -468,6 +501,38 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       ? (state.interview.harnessEnabled ??
         harnessEnabled(deps.voiceHarnessDefinitions, state.interview.definitionId))
       : (state.harness ?? harnessEnabled(deps.voiceHarnessDefinitions, undefined));
+  const aiCall = (def: InterviewDefinition): boolean =>
+    Boolean(deps.ai && def.script && harnessEnabled(deps.aiCalls, def.id));
+  const voiceHarnessOn = (def: InterviewDefinition): boolean =>
+    aiCall(def) || harnessEnabled(deps.voiceHarnessDefinitions, def.id);
+  const freshCall = (def: InterviewDefinition, id: string, name: string): SessionState =>
+    aiCall(def)
+      ? startScriptCall(freshInterviewState(def, id, name, now()))
+      : freshInterviewState(
+          def,
+          id,
+          name,
+          now(),
+          harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+        );
+  const definitionTurn = (
+    def: InterviewDefinition,
+    state: SessionState,
+    input: TurnInput,
+    clientMs: number,
+    practice: boolean,
+  ) =>
+    deps.ai && def.script && state.interview?.scriptCall
+      ? scriptTurn(deps.ai, def, def.script, state, input, clientMs)
+      : interviewTurnStep(def, state, input, clientMs, interviewer, harnessFor(state), practice);
+  const silentTurn = async (def: InterviewDefinition, state: SessionState, clientMs: number) => {
+    if (!(deps.ai && def.script && state.interview?.scriptCall)) {
+      return silentStep(def, state, clientMs);
+    }
+    const quiet = state.turns.slice(-MAX_SILENCES).filter((turn) => turn.silent).length;
+    if (state.endReason !== undefined || quiet === MAX_SILENCES) return null;
+    return scriptTurn(deps.ai, def, def.script, state, { silence: true }, clientMs);
+  };
   const harnessChunks = (text: string, def: InterviewDefinition | null | undefined): string[] =>
     speechChunks(text, def ? scriptedLines(def) : []);
   const startSpeaking = (
@@ -480,13 +545,30 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (voice && first) synthesizer.synthesize(first, voice).catch(() => undefined);
   };
   const cutInOffer = (def: InterviewDefinition | null | undefined, state: SessionState) => {
-    if (!def?.harness || !harnessFor(state)) return {};
+    if (!(def?.harness || (def?.script && state.interview?.scriptCall)) || !harnessFor(state)) {
+      return {};
+    }
     const text = nextCutIn(def, state);
     return { cutIn: text === null ? null : { text, token: speechToken(speechSecret, text) } };
   };
   const startOffers = (def: InterviewDefinition, state: SessionState) => ({
     ...cutInOffer(def, state),
-    ...(harnessFor(state) && silenceLines(def).length > 0 ? { silence: true } : {}),
+    ...(harnessFor(state) && (state.interview?.scriptCall || silenceLines(def).length > 0)
+      ? { silence: true }
+      : {}),
+  });
+  const quietResult = async (
+    { state, displayText }: { state: SessionState; displayText: string },
+    def: InterviewDefinition | undefined,
+  ) => ({
+    text: displayText,
+    ended: state.endReason !== undefined,
+    ...(state.endReason ? { endReason: state.endReason } : {}),
+    ...(prospectOutage(state) ? { stopped: "prospect_unavailable" as const } : {}),
+    ...(isScriptText(config, displayText, await activeDefs())
+      ? {}
+      : { speechToken: speechToken(speechSecret, displayText) }),
+    ...cutInOffer(def, state),
   });
   const usedCutIn = (
     def: InterviewDefinition | null | undefined,
@@ -496,7 +578,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     given && given === cutInOffer(def, state).cutIn?.text ? String(given) : null;
   const warmCall = (def: InterviewDefinition, given: unknown): void => {
     const voice = voiceOf(given);
-    if (voice && harnessEnabled(deps.voiceHarnessDefinitions, def.id)) {
+    if (voice && voiceHarnessOn(def)) {
       void warmVoice(synthesizer, callLines(def), [voice]);
     }
   };
@@ -639,7 +721,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           noticeText: def.candidate.recordingNotice,
           maxCallMinutes: def.maxCallMinutes,
           maxCallMinutesIsDemo: false,
-          voiceHarness: harnessEnabled(deps.voiceHarnessDefinitions, def.id),
+          voiceHarness: voiceHarnessOn(def),
         }),
       );
     }
@@ -686,16 +768,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!codeOpens(resolved, fields.code)) return refuseCode(c);
       if (badName) return c.json({ error: "bad_name" }, 422);
       const def = resolved.definition;
-      if (await finalClaim(storage, def.id, name)) {
+      if (CALL_RULES.oneFinal && (await finalClaim(storage, def.id, name))) {
         return c.json({ error: "final_already_completed" }, 409);
       }
-      const state = freshInterviewState(
-        def,
-        id,
-        name,
-        now(),
-        harnessEnabled(deps.voiceHarnessDefinitions, def.id),
-      );
+      const state = freshCall(def, id, name);
       if (resolved.accessCodeHash) state.accessCodeHash = resolved.accessCodeHash;
       if (harnessFor(state)) Object.assign(state, await stampStart(def.id, name, id));
       await storage.putJson(stateKey(id), state, "0");
@@ -716,7 +792,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (badName) return c.json({ error: "bad_name" }, 422);
     const opening = openingTurn(config.script);
     const harness = harnessEnabled(deps.voiceHarnessDefinitions, undefined);
-    if (harness && (await finalClaim(storage, PILOT_SCOPE, name))) {
+    if (harness && CALL_RULES.oneFinal && (await finalClaim(storage, PILOT_SCOPE, name))) {
       return c.json({ error: "final_already_completed" }, 409);
     }
     const state: SessionState = {
@@ -754,15 +830,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       if (!resolved) return c.json({ error: "bad_definition" }, 422);
       if (!codeOpens(resolved, given.code)) return refuseCode(c);
       const def = resolved.definition;
-      const state = toPractice(
-        freshInterviewState(
-          def,
-          "practice",
-          "practice",
-          now(),
-          harnessEnabled(deps.voiceHarnessDefinitions, def.id),
-        ),
-      );
+      const state = toPractice(freshCall(def, "practice", "practice"));
       warmCall(def, given.voice);
       return c.json(
         {
@@ -818,14 +886,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (audio === null || silent) {
       const def = resolved?.definition;
       const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
-      const quiet = open ? silentStep(def, state, clientMs) : null;
+      const quiet = open ? await silentTurn(def, state, clientMs) : null;
       if (!quiet) return c.json({ error: "quiet" }, 409);
       startSpeaking(quiet.displayText, def, form.voice);
       return c.json({
-        text: quiet.displayText,
-        ended: false,
+        ...(await quietResult(quiet, def)),
         state: signPractice(toPractice(quiet.state)),
-        ...cutInOffer(def, quiet.state),
       });
     }
     const timing = turnTimer();
@@ -840,15 +906,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             displayText: "",
             ended: true,
           }
-        : await interviewTurnStep(
-            resolved.definition,
-            state,
-            input,
-            clientMs,
-            interviewer,
-            harnessFor(state),
-            true,
-          )
+        : await definitionTurn(resolved.definition, state, input, clientMs, true)
       : await turnStep(
           config.script,
           config.maxCallMinutes,
@@ -870,7 +928,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       progress: interviewProgress(resolved?.definition, step.state),
     };
     if (step.ended) result.endReason = step.state.endReason;
-    if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
+    if (step.ended && prospectOutage(step.state)) result.stopped = "prospect_unavailable";
+    else if (step.ended && transcriptionOutage(step.state)) result.stopped = "transcription_failed";
     if (step.displayText !== "" && !isScriptText(config, step.displayText, await activeDefs())) {
       result.speechToken = speechToken(speechSecret, step.displayText);
     }
@@ -933,6 +992,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
   });
 
+  const line = new LineWatch();
+  app.post("/api/s/:id/here", async (c) => {
+    const id = c.req.param("id");
+    if (!ID_PATTERN.test(id)) return c.notFound();
+    if (!line.knows(id) && !(await storage.getJson(stateKey(id)))) return c.notFound();
+    line.heard(id, nowMs());
+    return c.body(null, 204);
+  });
+
+  app.use("/api/s/:id/turn", async (c, next) => {
+    const id = c.req.param("id");
+    if (!line.knows(id)) return next();
+    const out = line.incoming(id, nowMs());
+    await next();
+    out(c.res.status, nowMs());
+  });
+
   app.post("/api/s/:id/turn", turnLimit, async (c) => {
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
@@ -952,7 +1028,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const { generation } = loaded;
     let state = loaded.value;
 
+    const lastWords = form.last === "1" && harnessFor(state);
     const replay = async (turn: CallTurn, call: SessionState) => {
+      if (!lastWords && !silent) line.answered(id);
       const def = await definitions.for(call);
       const result = storedResult(config, turn, call, speechSecret, await activeDefs(), def);
       return c.json({ ...result, ...cutInOffer(def, call) });
@@ -970,7 +1048,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const maxMinutes = def ? def.maxCallMinutes : config.maxCallMinutes;
     if (audio === null || silent) {
       const open = def && harnessFor(state) && !limitPassed(state, maxMinutes, at);
-      const quiet = open ? silentStep(def, state, clientMs) : null;
+      const quiet = open ? await silentTurn(def, state, clientMs) : null;
       if (!quiet) return c.json({ error: "quiet" }, 409);
       startSpeaking(quiet.displayText, def, form.voice);
       try {
@@ -979,11 +1057,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         if (!(error instanceof PreconditionFailed)) throw error;
         return c.json({ error: "conflict" }, 409);
       }
-      return c.json({ text: quiet.displayText, ended: false, ...cutInOffer(def, quiet.state) });
+      return c.json(await quietResult(quiet, def));
     }
     // Past the limit the step ends the call before using the input, so skip the vendor call.
     const timing = turnTimer();
-    const lastWords = form.last === "1" && harnessFor(state);
     const input: TurnInput =
       limitPassed(state, maxMinutes, at) && !lastWords
         ? { text: "" }
@@ -998,7 +1075,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
               displayText: "",
               ended: true,
             }
-          : await interviewTurnStep(def, state, input, clientMs, interviewer, harnessFor(state))
+          : await definitionTurn(def, state, input, clientMs, false)
         : await turnStep(
             config.script,
             config.maxCallMinutes,
@@ -1023,6 +1100,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       console.warn(JSON.stringify({ event: "conflict", session: id, detail: error.message }));
       return c.json({ error: "conflict" }, 409);
     }
+
+    if (!lastWords) line.answered(id);
 
     const last = step.state.turns[step.state.turns.length - 1];
     if (last?.fallbackCause !== undefined && last.index === turnIndex) {
@@ -1059,6 +1138,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.post("/api/s/:id/end", endLimit, async (c) => {
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
+    const seenOfLine = line.dropped(id, nowMs());
 
     let loaded = await storage.getJson<SessionState>(stateKey(id));
     if (!loaded) return c.notFound();
@@ -1074,6 +1154,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             }
           : {}),
         ...(scoring ? { scoring: "queued" } : {}),
+        ...(mustRedo(state) ? { redo: true } : {}),
+        ...(needsPerson(state) ? { checking: true } : {}),
       });
     if (loaded.value.audio) {
       if (shouldScore(loaded.value)) await worker.submit(id);
@@ -1137,11 +1219,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             dualTrackPresent: Boolean(prospectAudio && prospectAudio.length > 0),
           })
         : null;
-      const outage = transcriptionOutage(state);
+      const aiOutage = prospectOutage(state);
+      const outage = transcriptionOutage(state) || aiOutage;
       const reasons = [
         ...new Set([
           ...(gate ? [...gate.reasons, ...manifestCheck.reasons, ...mediaCheck.reasons] : []),
-          ...(outage ? ["transcription_failed"] : []),
+          ...(aiOutage ? ["prospect_unavailable"] : outage ? ["transcription_failed"] : []),
         ]),
       ];
       const complete = gate || outage ? reasons.length === 0 : undefined;
@@ -1159,6 +1242,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           ? {}
           : { harnessComplete: complete, harnessIncompleteReasons: reasons, recordingCheck }),
         ...(confirmedTurnIndex === null ? {} : { confirmedTurnIndex }),
+        ...lineOf(state, form.line, seenOfLine),
       };
       const transcript: Transcript = {
         id,
@@ -1177,7 +1261,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const existing = await storage.getJson<Transcript>(transcriptKey(id));
       try {
         await storage.putJson(transcriptKey(id), transcript, existing?.generation ?? "0");
-        const counts = complete !== false && (state.interview !== undefined || harnessOn);
+        const counts =
+          usesUpFinal({ ...state, ...evidence }) && (state.interview !== undefined || harnessOn);
         const first =
           !counts || (await claimFinal(storage, scopeOf(state), state.name, id, at.getTime()));
         const ended: SessionState = {
@@ -1251,6 +1336,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   app.post("/api/uploads/:uploadId/chunks/:index", chunkLimit, async (c) => {
     if (!c.req.header("x-access-code")) return c.json({ error: "bad_code" }, 403);
     const uploadId = c.req.param("uploadId") ?? "";
+    const calling = uploadOwner(uploadId);
+    if (calling && line.knows(calling)) line.heard(calling, nowMs());
     const index = Number(c.req.param("index"));
     const total = Number(c.req.header("x-total-chunks") ?? "0");
     const digest = c.req.header("x-chunk-sha256") ?? "";
@@ -1488,7 +1575,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       .slice(0, SESSION_LIST_CAP);
     const finishedUnder = new Map<string, number>();
     for (const { state } of states.flat()) {
-      if (!state.audio || state.harnessComplete === false) continue;
+      if (!state.audio || !usesUpFinal(state)) continue;
       const key = sameNameKey(scopeOf(state), state.name);
       finishedUnder.set(key, (finishedUnder.get(key) ?? 0) + 1);
     }
@@ -1725,16 +1812,23 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (problems.length > 0) return c.html(await adminNewPage(demo, problems), 422);
 
     const id = `${clientSlug}-${slugify(role)}`;
+    const input: IngestInput = {
+      id,
+      clientSlug,
+      clientName,
+      role,
+      mode: mode as "interviewer" | "mock-call",
+      material,
+    };
     let draft: GeneratedDraft;
+    let prepared: PreparedScript | null = null;
     try {
-      draft = await generateDefinition(generator, {
-        id,
-        clientSlug,
-        clientName,
-        role,
-        mode: mode as "interviewer" | "mock-call",
-        material,
-      });
+      if (scripts && mode === "mock-call") {
+        prepared = await scripts.prepare(input);
+        draft = { definition: prepared.definition, problems: [], openQuestions: [] };
+      } else {
+        draft = await generateDefinition(generator, input);
+      }
     } catch (error) {
       if (error instanceof GenerationUnavailable) {
         return c.html(await adminNewPage(demo, [error.message]), 503);
@@ -1753,6 +1847,10 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       }
       throw error;
     }
+    if (scripts && prepared) {
+      await scripts.startCheck(input, prepared);
+      return c.html(await adminScriptReadyPage(demo, prepared.definition, candidateCode), 201);
+    }
     const { problems: left, openQuestions, refusedScript } = draft;
     if (left.length > 0 || openQuestions.length > 0) {
       const problems = refusedScript ? left : [];
@@ -1762,6 +1860,42 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       await adminIngestedPage(demo, id, candidateCode, { problems: left, openQuestions }),
       201,
     );
+  });
+
+  app.post("/admin/definitions/:id/script", adminLimit, async (c) => {
+    const form = await readForm(c);
+    const gate = await adminGate(c, form.adminCode);
+    if (gate) return gate;
+    const id = c.req.param("id");
+    const stored = await store.get(id);
+    if (!scripts || !stored?.definition.script) return c.notFound();
+    const material = typeof form.material === "string" ? form.material : "";
+    if (material.trim() === "" || material.length > MAX_MATERIAL_LENGTH) {
+      return definitionPage(c, id, "Not saved. The script is empty or too long.", 422);
+    }
+    const { client, role } = stored.definition;
+    const input: IngestInput = {
+      id,
+      clientSlug: client.slug,
+      clientName: client.name,
+      role,
+      mode: "mock-call",
+      material,
+    };
+    let prepared: PreparedScript;
+    try {
+      prepared = await scripts.prepare(input);
+    } catch (error) {
+      if (error instanceof GenerationUnavailable) {
+        return definitionPage(c, id, `Not saved. ${error.message}`, 422);
+      }
+      throw error;
+    }
+    const replaced = await store.replace(prepared.definition);
+    const off = replaced && (await store.setStatus(id, "draft"));
+    if (off) registry.edited(off);
+    await scripts.startCheck(input, prepared);
+    return c.redirect(`/admin/definitions/${id}?saved=script`, 303);
   });
 
   app.post("/admin/definitions/import", adminLimit, async (c) => {
@@ -1857,7 +1991,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const checksFor = async (def: InterviewDefinition): Promise<MockCallChecks | null> =>
     def.mode === "mock-call"
       ? {
-          hasScript: def.harness !== undefined,
+          hasScript: def.harness !== undefined || def.script !== undefined,
           ...lintDefinition(def),
           rehearsal: await rehearse(def),
         }
@@ -1886,11 +2020,18 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
         JSON.stringify(definition, null, 2),
         candidateLink,
         await sessionSummaries(id),
-        harnessEnabled(deps.voiceHarnessDefinitions, id),
+        voiceHarnessOn(definition),
         await checksFor(definition),
         stored ? await store.review(id) : null,
         definitionRevision(definition),
         notice,
+        definition.script
+          ? {
+              script: definition.script,
+              on: aiCall(definition),
+              check: (await scripts?.status(id)) ?? null,
+            }
+          : null,
       ),
       status,
     );
@@ -1918,6 +2059,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
             ? definitionPage(c, id, "Not activated. The problems are listed below.", 422)
             : c.json({ error: "definition_lint", errors: lint.errors }, 422);
         }
+      }
+      if (stored?.definition.script && (await scripts?.status(id))?.status === "running") {
+        return definitionPage(c, id, "Not activated yet. The AI is still testing its setup.", 422);
       }
       if (form.withoutScript !== "1" && (await store.review(id))?.refusedScript !== undefined) {
         return definitionPage(c, id, "Not activated. Its generated script was refused.", 422);

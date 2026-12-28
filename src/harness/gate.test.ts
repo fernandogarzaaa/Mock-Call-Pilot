@@ -130,3 +130,87 @@ describe("verification fixes Dec 23", () => {
     expect(covered.complete).toBe(true);
   });
 });
+
+describe("a prospect nobody could hear", () => {
+  const reasons = (lines: [status: string, playMs?: number][]) =>
+    completionGate({
+      finalLinePlayed: true,
+      candidateConfirmed: false,
+      booked: false,
+      prospectClosed: false,
+      dualTrackPresent: true,
+      manifest: parseManifest(
+        JSON.stringify(
+          lines.flatMap((_, turnIndex) => [
+            {
+              turnIndex,
+              speaker: "prospect",
+              text: "A line.",
+              startMs: turnIndex * 5000,
+              endMs: turnIndex * 5000 + 900,
+            },
+            {
+              turnIndex,
+              speaker: "candidate",
+              text: "An answer.",
+              startMs: turnIndex * 5000 + 1000,
+              endMs: turnIndex * 5000 + 3000,
+            },
+          ]),
+        ),
+      ),
+      voiceOutcomes: lines.map(([status, playMs], turnIndex) => ({
+        turnIndex,
+        status,
+        ...(playMs === undefined ? {} : { playMs }),
+      })),
+    }).reasons;
+
+  it("is not complete when most lines were cut off within a second", () => {
+    expect(
+      reasons([
+        ["interrupted", 0],
+        ["interrupted", 202],
+      ]),
+    ).toEqual(["prospect_cut_off"]);
+    expect(reasons([["played", 500], ["interrupted"], ["interrupted", 999]])).toEqual([
+      "prospect_cut_off",
+    ]);
+  });
+
+  const cut: [string, number] = ["interrupted", 410];
+  const heard: [string, number] = ["played", 1500];
+
+  it("allows a candidate who pauses inside each answer, and a burst of noise at the start", () => {
+    expect(reasons([heard, cut, cut, heard, cut, cut, heard, cut, cut, heard])).toEqual([]);
+    expect(reasons([cut, heard])).toEqual([]);
+    expect(reasons([cut, cut, heard])).toEqual([]);
+    expect(reasons([cut, cut, cut, heard, heard, heard])).toEqual([]);
+  });
+
+  it("still refuses a call where the prospect hardly got a word in", () => {
+    for (const lines of [
+      [cut],
+      [cut, cut],
+      [cut, cut, cut, heard, heard],
+      [heard, cut, cut, cut, heard, cut, cut, cut],
+    ]) {
+      expect(reasons(lines)).toEqual(["prospect_cut_off"]);
+    }
+  });
+
+  it("allows ordinary talking over, and a short line that played to its end", () => {
+    expect(
+      reasons([
+        ["played", 400],
+        ["interrupted", 100],
+      ]),
+    ).toEqual([]);
+    expect(
+      reasons([
+        ["interrupted", 1000],
+        ["interrupted", 2500],
+      ]),
+    ).toEqual([]);
+  });
+});

@@ -46,6 +46,9 @@ const SPEECH_TAIL_MS = 350;
 // Hard cap on waiting for a line to fetch and play before finishing anyway. A hung
 // vendor must not trap the candidate; the outcome is recorded as failed/timeout.
 const TURN_TIMEOUT_MS = 40_000;
+const CHECK_IN_MS = 2000;
+const LINE_GAP_MS = 5000;
+const RETRY_CAP_MS = 30_000;
 const SAVE_TIMEOUT_MS = 120_000;
 const BUSY_WAIT_MS = 20_000;
 const QUIET_TURN = "We did not hear you in that turn. Check that your microphone is not muted.";
@@ -82,6 +85,7 @@ const state = {
   timer: null,
   blob: null,
   tooLarge: false,
+  refused: false,
   link: "",
   // Practice calls live only in this page; the server sends the state back each turn.
   practiceState: null,
@@ -126,6 +130,18 @@ const state = {
   warning: "",
   stopped: false,
   harnessInterrupted: false,
+  lineLost: false,
+  lineGap: false,
+  failedAts: [],
+  checkedAt: 0,
+  countFrom: 0,
+  outage: false,
+  redo: false,
+  checking: false,
+  pinger: null,
+  retryAt: null,
+  failedAt: 0,
+  retries: 0,
   cutIn: null,
   cuttingIn: null,
   noticesSilence: false,
@@ -567,11 +583,39 @@ const views = {
               "We saved what you did. Keep this link in case the hiring team asks for it.",
             ),
           ]
-        : [
-            h("div", { className: "tick-mark", "aria-hidden": "true" }),
-            h("h1", {}, copy.doneHeading),
-            h("p", {}, copy.doneLine),
-          ]),
+        : state.redo
+          ? [
+              h("h1", {}, "Your connection dropped"),
+              h(
+                "p",
+                { role: "alert" },
+                "This call won't be scored and doesn't count as your final. When your connection is steady, start it again.",
+              ),
+              h(
+                "button",
+                { type: "button", className: "primary", onclick: () => location.reload() },
+                "Take the call again",
+              ),
+              h(
+                "p",
+                {},
+                "We saved what you did. Keep this link in case the hiring team asks for it.",
+              ),
+            ]
+          : state.checking
+            ? [
+                h("h1", {}, "Your call was saved"),
+                h(
+                  "p",
+                  { role: "alert" },
+                  "It looks like something went wrong with the connection. The hiring team will listen and tell you if you need to take the call again.",
+                ),
+              ]
+            : [
+                h("div", { className: "tick-mark", "aria-hidden": "true" }),
+                h("h1", {}, copy.doneHeading),
+                h("p", {}, copy.doneLine),
+              ]),
       ...(state.warning ? [h("p", { className: "error", role: "alert" }, state.warning)] : []),
       h("div", { className: "link-row" }, link, copyButton),
     );
@@ -854,6 +898,9 @@ async function askIfStillThere() {
   state.lines.push(body.text);
   addLine(body.text);
   speakLine(body.text, body.speechToken, index);
+  if (!body.ended) return;
+  if (practice) finishPractice(body.stopped ?? body.endReason);
+  else beginFinish("candidate_ended");
 }
 
 function noticeSilence(now) {
@@ -1071,6 +1118,7 @@ async function startCall() {
     cfg.voiceHarness && state.prospectDest ? record(state.prospectDest.stream, 5000) : null;
   state.startedAt = performance.now();
   state.timer = setInterval(tick, 250);
+  startCheckIns();
   go({ type: "start", confirmed: state.confirmTicked });
   // The prospect picks up first: speak the opening greeting, then the candidate answers.
   if (session.openingText) {
@@ -1101,6 +1149,14 @@ function resetCall() {
   state.timing = null;
   state.warning = "";
   state.harnessInterrupted = false;
+  state.lineLost = false;
+  state.lineGap = false;
+  state.failedAts = [];
+  state.outage = false;
+  state.retryAt = null;
+  state.retries = 0;
+  state.redo = false;
+  state.checking = false;
   state.cutIn = null;
   state.cuttingIn = null;
   state.noticesSilence = false;
@@ -1173,9 +1229,11 @@ async function finishPractice(reason) {
   resetCall();
   state.practiceState = null;
   state.practiceNote =
-    reason === "transcription_failed"
-      ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
-      : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
+    reason === "prospect_unavailable"
+      ? "Practice had to stop, because the AI prospect isn't answering right now. It's not you. Please come back later."
+      : reason === "transcription_failed"
+        ? "Practice had to stop, because our system can't turn speech into text right now. It's not you or your microphone. Please come back later."
+        : `Practice over: ${REASON_WORDS[reason] ?? "it ended"}. Practice again or ${copy.kind === "interviewer" ? "start your interview" : "make your final call"}.`;
   go({ type: "end" });
 }
 
@@ -1215,6 +1273,8 @@ function speakLine(text, token, turnIndex) {
   const timing = state.timing;
   state.timing = null;
   let firstAudioAt = null;
+  let partStartedAt = null;
+  let heardMs = 0;
   let interrupted = false;
   let interruptPlayback = null;
   let wakeInterrupt;
@@ -1233,7 +1293,8 @@ function speakLine(text, token, turnIndex) {
     return blob;
   };
   const playing = () => {
-    firstAudioAt ??= performance.now();
+    partStartedAt ??= performance.now();
+    firstAudioAt ??= partStartedAt;
   };
 
   const run = (async () => {
@@ -1258,13 +1319,15 @@ function speakLine(text, token, turnIndex) {
         const playback = await playBlob(blob, playing, (fn) => {
           interruptPlayback = fn;
         });
+        if (partStartedAt !== null) heardMs += performance.now() - partStartedAt;
+        partStartedAt = null;
         if (playback === "interrupted" || interrupted) {
           interrupted = true;
           break;
         }
         if (gen !== state.callGen || seq !== speechSeq) throw new Error("superseded");
       }
-      outcome.playMs = firstAudioAt === null ? 0 : Math.round(performance.now() - firstAudioAt);
+      outcome.playMs = Math.round(heardMs);
       if (interrupted) {
         outcome.status = "interrupted";
         outcome.reason = "barge_in";
@@ -1697,6 +1760,11 @@ async function submitPending() {
 
   if (status === 200 && typeof body?.text === "string") {
     state.pending = null;
+    state.lineLost = false;
+    state.lineGap = false;
+    state.outage = false;
+    state.retryAt = null;
+    state.retries = 0;
     if (body.progress) state.progress = body.progress;
     updateProgress();
     state.turnIndex = turn.index + 1;
@@ -1714,12 +1782,18 @@ async function submitPending() {
   const next = onTurnError(status, body, turn.resent);
   if (next.action === "upload") {
     state.pending = null;
+    state.lineLost = false;
+    state.lineGap = false;
     setStatus("");
     beginFinish("candidate_ended");
   } else if (next.action === "resend") {
     turn.resent = true;
     await submitPending();
   } else {
+    state.lineLost = true;
+    state.outage = status === 0 || status >= 500;
+    if (state.outage) retryLater();
+    else state.retryAt = null;
     setStatus(next.message);
   }
 }
@@ -1727,6 +1801,11 @@ async function submitPending() {
 function onEndCall() {
   if (state.screen === "practice") {
     finishPractice("candidate_ended");
+    return;
+  }
+  // A lost call ends at the first press: some browsers never show the question.
+  if (state.outage) {
+    beginFinish("candidate_ended");
     return;
   }
   const warning = state.speech
@@ -1749,9 +1828,13 @@ async function sendLastWords() {
   if (!turn || !cfg.voiceHarness) return;
   const form = turnForm(turn);
   form.append("last", "1");
-  await postWithRetry(fetchWithin(TURN_TIMEOUT_MS), `/api/s/${state.id}/turn`, form, 2).catch(
-    () => null,
-  );
+  const response = await postWithRetry(
+    fetchWithin(TURN_TIMEOUT_MS),
+    `/api/s/${state.id}/turn`,
+    form,
+    2,
+  ).catch(() => null);
+  if (!response || response.status >= 500) state.lineLost = true;
 }
 
 async function beginFinish(reason) {
@@ -1825,6 +1908,7 @@ function endForm(chunked) {
   const form = new FormData();
   form.append("mime", type);
   form.append("reason", state.reason);
+  form.append("line", state.lineLost ? "dropped" : state.lineGap ? "gap" : "held");
   form.append("voice", JSON.stringify(state.voiceLog));
   form.append("manifest", JSON.stringify(state.manifest));
   if (state.trackCheck) form.append("trackCheck", JSON.stringify(state.trackCheck));
@@ -1839,7 +1923,76 @@ function endForm(chunked) {
   return form;
 }
 
+function retryLater() {
+  state.failedAt = performance.now();
+  state.retryAt = state.failedAt + Math.min(RETRY_CAP_MS, CHECK_IN_MS * 2 ** state.retries);
+  state.retries++;
+}
+
+function pickUpAgain(sentAt) {
+  if (state.retryAt === null || performance.now() < state.retryAt || sentAt < state.failedAt)
+    return;
+  if (state.screen === "retry") {
+    state.retryAt = null;
+    retryUpload();
+  } else if (state.screen === "call" && state.pending && !state.busy && !state.finishing) {
+    state.retryAt = null;
+    onDone();
+  }
+}
+
+// Only failed check-ins sent while the page was awake count as a lost line. A phone that slept or a
+// tab the browser held back sends none, and a slow server still answers.
+function noteLine(sentAt, reached) {
+  if (sentAt < state.countFrom) return;
+  if (reached) {
+    state.countFrom = sentAt;
+    state.failedAts = state.failedAts.filter((at) => at > sentAt);
+    return;
+  }
+  state.failedAts.push(sentAt);
+  if (Math.max(...state.failedAts) - Math.min(...state.failedAts) >= LINE_GAP_MS) {
+    state.lineGap = true;
+  }
+}
+
+function checkIn() {
+  const sentAt = performance.now();
+  if (sentAt - state.checkedAt > CHECK_IN_MS * 2) {
+    state.countFrom = sentAt;
+    state.failedAts = [];
+  }
+  state.checkedAt = sentAt;
+  const calling = !state.finishing;
+  fetchWithin(TURN_TIMEOUT_MS)(`/api/s/${state.id}/here`, { method: "POST" })
+    .then((response) => {
+      if (calling) noteLine(sentAt, true);
+      if (response.ok) pickUpAgain(sentAt);
+    })
+    .catch(() => {
+      if (calling) noteLine(sentAt, false);
+    });
+}
+
+function startCheckIns() {
+  clearInterval(state.pinger);
+  state.checkedAt = performance.now();
+  state.countFrom = state.checkedAt;
+  state.pinger = setInterval(checkIn, CHECK_IN_MS);
+}
+
 async function upload() {
+  state.retryAt = null;
+  await sendRecording();
+  if (state.screen === "retry" && !state.tooLarge && !state.refused) {
+    retryLater();
+    startCheckIns();
+  } else {
+    clearInterval(state.pinger);
+  }
+}
+
+async function sendRecording() {
   state.error = "";
   if (cfg.voiceHarness && state.prospectBlob) state.trackCheck ??= await checkRecording();
   const chunked = Boolean(cfg.voiceHarness) && (await sendTracksInChunks());
@@ -1859,16 +2012,28 @@ async function upload() {
   const result = response?.ok ? await response.json().catch(() => null) : null;
   if (typeof result?.url === "string") {
     state.link = result.url;
-    state.stopped = Boolean(result.incompleteReasons?.includes("transcription_failed"));
+    state.redo = result.redo === true;
+    state.checking = result.checking === true;
+    state.stopped = Boolean(
+      result.incompleteReasons?.some((reason) =>
+        ["transcription_failed", "prospect_unavailable"].includes(reason),
+      ),
+    );
     state.warning =
-      result.receipt === "incomplete" && !state.stopped
-        ? "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
+      result.receipt === "incomplete" && !state.stopped && !state.redo && !state.checking
+        ? result.incompleteReasons?.includes("prospect_cut_off")
+          ? "This call doesn't count as your final, because the prospect kept being cut off. That happens when you talk over them or your microphone picks up other sound. Let them finish, use headphones or a quieter room, then open the link and start again."
+          : "Your call was saved, but part of the sound is missing. Tell the hiring team, because you may need to do it again."
         : "";
     go({ type: "uploaded" });
     return;
   }
   state.tooLarge = response?.status === 413;
-  state.error = "The upload did not go through. Check your connection and retry.";
+  state.refused =
+    response?.status >= 400 && response.status < 500 && ![409, 429].includes(response.status);
+  state.error = state.refused
+    ? "The upload did not go through. Try again, and tell the hiring team if it keeps failing."
+    : "The upload did not go through. Keep this page open and we'll try again when the connection is back.";
   go({ type: "failed" });
 }
 

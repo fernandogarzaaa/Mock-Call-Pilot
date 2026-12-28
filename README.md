@@ -133,6 +133,24 @@ recommendation, score again, allow a retake or make a review link for one call. 
 logged with a name and a reason. Everything a candidate leaves is deleted after
 `gaps.retentionDays`; the server checks when it starts and every six hours.
 
+### Hiring rules
+
+`src/interviewer/rules.ts` holds four rules, each switched on or off there:
+
+- `advanceNeedsMeeting`: a mock call with no meeting booked is held, whatever its score. The scorer
+  reads whether one was booked from what both people meant and must quote the prospect. Without a
+  usable quote the app's own notes of the call decide.
+- `droppedLineIsRedone`: a call whose line dropped is saved but not scored, and the candidate can
+  take it again. The call page checks in every two seconds. The line counts as dropped when the
+  candidate ended the call with an answer that never got through, and the server itself heard
+  nothing for five seconds or saw an answer stall or fail. If only the browser says so, nobody
+  scores the call or offers a redo until a reviewer has listened. End Call on a working line is
+  hanging up. The server can't tell a lost connection from one somebody cut on purpose.
+- `oneFinal`: any other finished call with a complete recording is the candidate's one final.
+- `madeUpClaimIsHeld`: off. For calls assessed by the AI from a client's script, a price, saving,
+  customer or guarantee that the script does not back up holds the call. Until it is on, the review
+  page only shows the claim.
+
 ### Synthetic separation gate
 
 Before a definition scores real candidates, run the synthetic harness:
@@ -147,6 +165,16 @@ pass) with at least 1.5 points between neighbouring personas. With
 `ANTHROPIC_API_KEY` set it calls the real scorer; without one it runs a deterministic
 stub and says so in the report. A stubbed pass proves the pipeline and transcript
 spread, never model judgement. The real run is the go-live gate.
+
+To check a mock call's scoring against grades people agreed on beforehand, keep the sample
+calls, `expected.json` and the clients' definitions outside this repository and run:
+
+```bash
+SCORING_CASES_DIR=/path/to/cases CLIENT_SCRIPTS_DIR=/path/to/definitions node scripts/scoring-check.ts
+```
+
+That lists the calls and estimates the cost, and sends nothing. Add `--live` to score them with
+Claude. It costs money, and it stops at `--max-cost` dollars (2 unless you say otherwise).
 
 ## Checks
 
@@ -189,6 +217,7 @@ Names only. Values go in the Render dashboard, never in the repo.
 | `SPEECH_SECRET` | live | signs spoken lines and practice state; without it a restart breaks calls in progress |
 | `REVIEWER_GRANT_SECRET` | live with the voice harness | signs review links |
 | `VOICE_HARNESS_DEFINITIONS` | voice harness | `pilot` and client ids, comma separated; clear it to roll back new calls |
+| `AI_CALLS` | AI calls, off when empty | client ids, comma separated, or `*`; a mock call pasted in `/admin` is then set up, tested, played and assessed by the AI from the script itself. Needs `ANTHROPIC_API_KEY`; the client does not also have to be in `VOICE_HARNESS_DEFINITIONS` |
 | `REQUIRE_RECORDING_AUTH` | optional | `0` opens recordings to anyone with the link; on by default in live mode |
 | `PRACTICE_TURNS_PER_DAY` | optional | practice turns a day for the whole server, default 5000 |
 
