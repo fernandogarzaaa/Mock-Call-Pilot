@@ -1274,7 +1274,7 @@ function setStatus(text) {
 // finish path awaits it plus a short tail before the recorder stops. Long lines are
 // fetched and played in chunks under the vendor cap, in order, with the next chunk
 // prefetched while the current one plays. Every line records a voice outcome.
-function speakLine(text, token, turnIndex) {
+function speakLine(text, token, turnIndex, ready = null) {
   if (!text) return Promise.resolve(null);
   const gen = state.callGen;
   const seq = ++speechSeq;
@@ -1304,6 +1304,7 @@ function speakLine(text, token, turnIndex) {
     wakeInterrupt();
   };
 
+  if (ready) outcome.chunks = ready.chunks;
   const fetchChunk = async (index) => {
     const { blob, chunks } = await fetchSpeech(text, token, index);
     outcome.chunks = chunks || outcome.chunks;
@@ -1316,7 +1317,7 @@ function speakLine(text, token, turnIndex) {
 
   const run = (async () => {
     try {
-      let nextFetch = fetchChunk(0);
+      let nextFetch = ready ? Promise.resolve(ready.blob) : fetchChunk(0);
       // Avoid an unhandled rejection if playback of an earlier chunk fails first.
       nextFetch.catch(() => {});
       for (let index = 0; index < outcome.chunks; index++) {
@@ -1387,6 +1388,12 @@ function speakLine(text, token, turnIndex) {
   })();
   state.speech = { promise: run, interrupt };
   return run;
+}
+
+function readyVoice(voice) {
+  if (!voice?.audio) return null;
+  const bytes = Uint8Array.from(atob(voice.audio), (char) => char.charCodeAt(0));
+  return { blob: new Blob([bytes], { type: voice.mime }), chunks: voice.chunks };
 }
 
 async function fetchSpeech(text, token, index) {
@@ -1782,7 +1789,7 @@ async function submitPractice() {
     addLine(body.text);
   }
   noteTiming(turn, sentAt, body.timing);
-  speakLine(body.text, body.speechToken, turn.index);
+  speakLine(body.text, body.speechToken, turn.index, readyVoice(body.voice));
   if (turn.quiet) setStatus(QUIET_TURN);
   if (body.ended) finishPractice(body.stopped ?? body.endReason);
 }
@@ -1822,7 +1829,7 @@ async function submitPending() {
       addLine(body.text);
     }
     noteTiming(turn, sentAt, body.timing);
-    speakLine(body.text, body.speechToken, turn.index);
+    speakLine(body.text, body.speechToken, turn.index, readyVoice(body.voice));
     if (turn.quiet) setStatus(QUIET_TURN);
     if (body.ended) beginFinish("candidate_ended");
     return;

@@ -197,15 +197,25 @@ export async function interviewTurnStep(
     const phrase: Phrase | null =
       interviewer instanceof FakeInterviewer
         ? null
-        : (grounding, withinMs = PHRASE_DEADLINE_MS) =>
+        : (grounding, { withinMs = PHRASE_DEADLINE_MS, wordsOnly = false } = {}) =>
             withDeadline(
-              interviewer.next({
-                def,
-                questionIndex: progress.questionIndex,
-                followUpsUsed: progress.followUpsUsed,
-                recentTurns: before.turns.filter((t) => !t.silent).slice(-RECENT_TURN_LIMIT),
-                candidateText: input.text,
-                grounding,
+              new Promise<InterviewerReply>((resolve, reject) => {
+                const heardAll: OnSpoken = (text, done) => {
+                  if (done && text.trim()) resolve({ text: text.trim(), action: "follow_up" });
+                };
+                interviewer
+                  .next(
+                    {
+                      def,
+                      questionIndex: progress.questionIndex,
+                      followUpsUsed: progress.followUpsUsed,
+                      recentTurns: before.turns.filter((t) => !t.silent).slice(-RECENT_TURN_LIMIT),
+                      candidateText: input.text,
+                      grounding,
+                    },
+                    wordsOnly ? heardAll : undefined,
+                  )
+                  .then(resolve, reject);
               }),
               withinMs,
             );

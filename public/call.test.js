@@ -367,6 +367,10 @@ async function openCall({
     try {
       const response = await app.request(url, init);
       if (url === "/api/speech" && response.status === 502) room.voiceFailures++;
+      if (noise === "loading" && url.endsWith("/turn")) {
+        const { voice: _late, ...reply } = await response.json();
+        return Response.json(reply);
+      }
       if (room.silenceEnds && init?.body instanceof FormData && init.body.has("silent")) {
         return Response.json({ ...(await response.json()), ...room.silenceEnds });
       }
@@ -1459,3 +1463,22 @@ describe("a head start on the reply", () => {
     expect(await call.storage.list("sessions/")).toEqual([]);
   }, 30_000);
 });
+
+it("plays the sound that came with the reply instead of asking for it, and asks for the rest", async () => {
+  const call = await openCall({ hears: (said) => said, client: TWO_PARTS });
+  const before = call.room.sent.length;
+  await call.speak(PITCH, 2500);
+  await call.quiet();
+  const asked = call.room.sent
+    .slice(before)
+    .filter(([url]) => url === "/api/speech")
+    .map(([, body]) => body.get("chunk"));
+  expect(asked[0]).toBe("1");
+  expect(asked).not.toContain("0");
+  await call.press("End Call");
+  await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+  const { manifest } = await call.saved();
+  const line = manifest.find((entry) => entry.speaker === "prospect" && entry.turnIndex === 1);
+  expect(line.latency).toHaveProperty("voiceMs");
+  expect(line.latency).toHaveProperty("serverMs");
+}, 30_000);
