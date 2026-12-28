@@ -51,7 +51,7 @@ export interface MockStep {
 
 export type Phrase = (
   grounding: string,
-  withinMs?: number,
+  options?: { withinMs?: number; wordsOnly?: boolean },
 ) => Promise<{ text: string; action: string; pick?: string }>;
 
 const REPEAT_LIMIT = 0.7;
@@ -233,6 +233,14 @@ export function unheardStep(
 }
 
 const join = (...parts: (string | null | undefined)[]): string => parts.filter(Boolean).join(" ");
+
+const without = (text: string, line: string): string =>
+  splitSentences(text)
+    .filter((said) => !splitSentences(line).some((told) => similarity(said, told) >= SAME_ANSWER))
+    .join(" ");
+
+const leadInto = (lead: string | null | undefined, line: string): string =>
+  lead?.includes(line) ? lead : join(without(lead ?? "", line), line);
 
 export interface Heard {
   text: string;
@@ -418,14 +426,14 @@ export class Turn {
           task,
           WHOLE_TURN,
           limits.opener ? "One short spoken sentence." : MATCH_LENGTH,
-          `At most ${this.#most(limits.words)} words.`,
+          `At most ${this.#most(limits.words)} words. Answer directly without deliberating.`,
           limits.question && !this.scenario.close ? "" : "Do not ask a question.",
           this.#limits(),
           prepared,
         ]
           .filter(Boolean)
           .join(" "),
-        limits.opener ? OPENER_WITHIN_MS : undefined,
+        { wordsOnly: !prepared, ...(limits.opener ? { withinMs: OPENER_WITHIN_MS } : {}) },
       );
       const picked = prepared ? this.#picked(reply.pick) : null;
       if (picked) return this.#withRest(picked, reply.text, persona, limits);
@@ -460,7 +468,7 @@ export class Turn {
     limits: { words: number; question: boolean; about?: string },
   ): string {
     const rest = this.#full ? this.#usable(said, persona, limits) : null;
-    return rest && similarity(picked, rest) < SAME_ANSWER ? join(picked, rest) : picked;
+    return join(picked, without(rest ?? "", picked));
   }
 
   #told(text: string): string {
@@ -608,7 +616,7 @@ export class Turn {
   async follow(line: string): Promise<MockStep> {
     const { reaction } = this;
     if (reaction && line.includes(reaction)) return this.speak(line);
-    if (reaction || !this.#full) return this.speak(join(reaction, line));
+    if (reaction || !this.#full) return this.speak(leadInto(reaction, line));
     const lead = await this.compose(
       `Right after your words you will say this line, word for word: "${line}" Give only the part that comes before it: react to what they said, and answer anything they asked that the line does not. Do not repeat the line, give it away or argue with it. If the line already covers everything they said, text is only the word none.`,
       {
@@ -618,7 +626,7 @@ export class Turn {
         ...(this.open ? { about: this.open.topic } : {}),
       },
     );
-    return this.speak(join(lead, line));
+    return this.speak(leadInto(lead, line));
   }
 }
 
@@ -973,7 +981,7 @@ export async function mockTurn(
     const lead = answered?.text ?? (settled ? await turn.acknowledge(settled) : null);
     rememberOffer(turn);
     const line = turn.voice(objection);
-    return lead ? turn.speak(join(lead, line)) : turn.follow(line);
+    return lead ? turn.speak(leadInto(lead, line)) : turn.follow(line);
   };
   const agree = (): Promise<MockStep> | MockStep => {
     if (scenario.close) {
@@ -997,7 +1005,7 @@ export async function mockTurn(
     const still = turn.open;
     if (still) {
       const line = turn.restate(still);
-      return answered ? turn.speak(join(answered.text, line)) : turn.follow(line);
+      return answered ? turn.speak(leadInto(answered.text, line)) : turn.follow(line);
     }
     const due = nextUp(turn);
     if (due) return raise(due);

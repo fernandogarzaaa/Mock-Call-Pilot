@@ -39,6 +39,8 @@ type Reply = {
   cutIn?: { text: string; token: string } | null;
   silence?: boolean;
   error?: string;
+  voice?: { audio: string; mime: string; chunks: number };
+  timing?: Record<string, number>;
 };
 
 async function open({
@@ -100,7 +102,7 @@ async function open({
   };
   const saved = async (id: string) =>
     (await storage.getJson<SessionState>(`sessions/${id}/state.json`))?.value as SessionState;
-  return { app, post, start, saved, synthesize };
+  return { app, post, start, saved, synthesize, storage };
 }
 const settled = () => new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -551,4 +553,95 @@ describe("a head start on the reply", () => {
     expect(((await (await answer).json()) as Reply).text).toBe(`${text} ${WASH}`);
     expect(call.synthesize).toHaveBeenCalledTimes(2);
   });
+});
+
+describe("the voice that comes with a reply", () => {
+  const turn = { clientMs: "10", voice: "male", turnIndex: "1", audio: HELLO };
+
+  it("is the first part of what the prospect says, asked for once", async () => {
+    const call = await open();
+    const { id } = await call.start("/api/sessions");
+    const res = await call.post(`/api/s/${id}/turn`, turn);
+    const reply = (await res.json()) as Reply;
+    expect(reply.voice).toEqual({ audio: "AQ==", mime: "audio/mpeg", chunks: 1 });
+    expect(call.synthesize.mock.calls.map(([text]) => text)).toEqual([reply.text]);
+
+    const { state } = await call.start("/api/practice");
+    const practice = { ...turn, code: CODE, state: JSON.stringify(state) };
+    const heard = (await (await call.post("/api/practice/turn", practice)).json()) as Reply;
+    expect(heard.voice).toEqual(reply.voice);
+  });
+
+  it("is left out when the voice fails, isn't chosen or takes too long, and the reply still comes", async () => {
+    const failing = await open({ fails: true });
+    const first = await failing.start("/api/sessions");
+    const refused = await failing.post(`/api/s/${first.id}/turn`, turn);
+    expect(((await refused.json()) as Reply).voice).toBeUndefined();
+
+    const call = await open();
+    const { id } = await call.start("/api/sessions");
+    const { voice: _none, ...mute } = turn;
+    const plain = (await (await call.post(`/api/s/${id}/turn`, mute)).json()) as Reply;
+    expect(plain).toMatchObject({ text: expect.any(String) });
+    expect(plain.voice).toBeUndefined();
+
+    call.synthesize.mockImplementation(() => new Promise(() => {}));
+    const began = Date.now();
+    const next = { ...turn, turnIndex: "2", audio: PITCH };
+    const slow = (await (await call.post(`/api/s/${id}/turn`, next)).json()) as Reply;
+    expect(slow.text).toBe(WASH);
+    expect(slow.voice).toBeUndefined();
+    expect(Date.now() - began).toBeLessThan(3000);
+  });
+
+  it("says how long each part of the wait took, in numbers alone", async () => {
+    const call = await open();
+    const { id } = await call.start("/api/sessions");
+    const early = { ...turn, early: "head-start-1" };
+    await call.post(`/api/s/${id}/early`, early);
+    const { timing = {} } = (await (await call.post(`/api/s/${id}/turn`, early)).json()) as Reply;
+    expect(Object.keys(timing).sort()).toEqual(
+      ["headStartMs", "replyMs", "saveMs", "serverMs", "sttMs", "voiceWaitMs"].sort(),
+    );
+    expect(Object.values(timing).every(Number.isFinite)).toBe(true);
+  });
+});
+
+it("begins a head start and voices a line without reading the saved call again", async () => {
+  const call = await open();
+  const { id } = await call.start("/api/sessions");
+  const turn = { clientMs: "10", voice: "male" };
+  await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "1", audio: HELLO });
+  const reads = vi.spyOn(call.storage, "getJson");
+  const next = { ...turn, turnIndex: "2", audio: PITCH, early: "head-start-2" };
+  expect((await call.post(`/api/s/${id}/early`, next)).status).toBe(202);
+  await call.post("/api/speech", { code: CODE, session: id, text: WASH, voice: "male" });
+  expect(reads).not.toHaveBeenCalled();
+  const reply = (await (await call.post(`/api/s/${id}/turn`, next)).json()) as Reply;
+  expect(reply.timing).toHaveProperty("headStartMs");
+  expect((await call.saved(id)).turns).toHaveLength(3);
+});
+
+it("goes by the saved call when another server took a turn in between", async () => {
+  const call = await open();
+  const { id } = await call.start("/api/sessions");
+  const key = `sessions/${id}/state.json`;
+  const elsewhere = async (candidateText: string, text: string) => {
+    const saved = await call.storage.getJson<SessionState>(key);
+    if (!saved) throw new Error("no call");
+    const { value, generation } = saved;
+    const turn = { index: value.turns.length, clientMs: 1, candidateText };
+    const turns = [...value.turns, { ...turn, prospect: { lineId: null, text } }];
+    await call.storage.putJson(key, { ...value, turns }, generation);
+  };
+  const turn = { clientMs: "10", voice: "male", audio: HELLO };
+  await elsewhere(HELLO, "Said by the other server.");
+  const again = await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "1" });
+  expect(((await again.json()) as Reply).text).toBe("Said by the other server.");
+
+  await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "2", audio: PITCH });
+  await elsewhere("Right.", "Go on.");
+  const next = await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "4", audio: PITCH });
+  expect(next.status).toBe(200);
+  expect((await call.saved(id)).turns).toHaveLength(5);
 });

@@ -611,3 +611,54 @@ describe("another time offered beside the agreed one", () => {
     expect(state.interview?.slot).toEqual({ day: "Wednesday", time: "ten" });
   });
 });
+
+it("answers as soon as the words are written, without waiting for the rest of the reply", async () => {
+  const pitch =
+    "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.";
+  const slow: Interviewer = {
+    next: (_input, onSpoken) => {
+      onSpoken?.("Overnight,", false);
+      onSpoken?.("Overnight, huh.", true);
+      return new Promise(() => {});
+    },
+  };
+  expect(await says(cafe, { introduced: true }, pitch, slow)).toBe(
+    "Overnight, huh. We wash everything here, in the back.",
+  );
+});
+
+describe("each thing is said once in a turn", () => {
+  const asks =
+    "We take the heavy stuff and the oven cloths too, so your machine only sees light work. How many loads a night are you doing right now?";
+  const baskets = "Couple of baskets a night, if I had to guess.";
+  const times = (line: string, text: string) => text.split(line).length - 1;
+  const verdict = (action: InterviewerReply["action"], text: string, pick = "load-size") =>
+    model({ action, text, pick }).interviewer;
+
+  it("does not give a prepared answer twice when the AI picked it too", async () => {
+    const said = "Huh, I figured you only did aprons, not the oven cloths.";
+    for (const action of ["follow_up", "next_question"] as const) {
+      const text = await says(cafe, about("own-washer"), asks, verdict(action, said));
+      expect(times(baskets, text)).toBe(1);
+    }
+    const text = await says(cafe, about("own-washer"), asks, verdict("follow_up", said));
+    expect(text).toContain(said);
+  });
+
+  it.each([
+    `${baskets} Oven cloths too, huh.`,
+    "Oven cloths too, huh. A couple of baskets a night, I guess.",
+  ])("drops the part of the AI's words that gives the answer away: %s", async (said) => {
+    const text = await says(cafe, about("own-washer"), asks, verdict("follow_up", said, "none"));
+    expect(text.match(/baskets/g)).toHaveLength(1);
+    expect(text).toContain("Oven cloths too, huh.");
+  });
+
+  it("does not say a concern twice when the AI says it first", async () => {
+    const pitch =
+      "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.";
+    const line = "We wash everything here, in the back.";
+    const said = model({ text: `Overnight, huh. ${line}` }).interviewer;
+    expect(await says(cafe, { introduced: true }, pitch, said)).toBe(`Overnight, huh. ${line}`);
+  });
+});
