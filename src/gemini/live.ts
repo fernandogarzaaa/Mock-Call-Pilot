@@ -167,8 +167,7 @@ export class GeminiLive {
       temperature: 0.2,
       maxOutputTokens: maxTokens,
       thinkingConfig: {
-        thinkingLevel:
-          effort === "low" || effort === "minimal" ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+        thinkingLevel: ThinkingLevel.LOW,
       },
       abortSignal: AbortSignal.timeout(timeoutMs),
     };
