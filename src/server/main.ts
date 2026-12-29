@@ -2,6 +2,12 @@ import { randomBytes } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { loadConfig } from "../config/load.ts";
 import { readinessProblems } from "../config/readiness.ts";
+import {
+  GeminiLive,
+  GeminiSynthesizer,
+  GeminiTranscriber,
+  geminiGeneratorClient,
+} from "../gemini/live.ts";
 import { loadDefinitions } from "../interviewer/definition.ts";
 import { FakeInterviewer, type Interviewer } from "../interviewer/engine.ts";
 import { type DefinitionGenerator, UnavailableGenerator } from "../interviewer/generate.ts";
@@ -26,7 +32,21 @@ import { ConfigError } from "../types/index.ts";
 import { buildApp } from "./app.ts";
 import { startMaintenance } from "./services.ts";
 
+function geminiLive(env: Env): GeminiLive {
+  return new GeminiLive({
+    project: requireEnv(env, "GOOGLE_CLOUD_PROJECT"),
+    location: env.GEMINI_LOCATION || "asia-south1",
+    textLocation: env.GEMINI_TEXT_LOCATION || "us",
+    model: env.GEMINI_LIVE_MODEL || "gemini-3.8-live",
+    textModel: env.GEMINI_TEXT_MODEL || "gemini-3.8-flash",
+    transcribeModel: env.GEMINI_TRANSCRIBE_MODEL,
+    ttsModel: env.GEMINI_TTS_MODEL,
+    maleVoice: env.GEMINI_VOICE_MALE,
+    femaleVoice: env.GEMINI_VOICE_FEMALE,
+  });
+}
 function buildTranscriber(env: Env): Transcriber {
+  if (env.STT === "gemini") return new GeminiTranscriber(geminiLive(env));
   if (env.STT === "fake") return new FakeTranscriber();
   if (env.STT === "deepgram") {
     const primary = new DeepgramTranscriber(
@@ -54,6 +74,7 @@ function buildTranscriber(env: Env): Transcriber {
 }
 
 function buildSynthesizer(env: Env): Synthesizer {
+  if (env.TTS === "gemini") return new CachedSynthesizer(new GeminiSynthesizer(geminiLive(env)));
   if (env.TTS === "deepgram") {
     return new CachedSynthesizer(
       new DeepgramSynthesizer(
@@ -78,9 +99,16 @@ function buildSynthesizer(env: Env): Synthesizer {
 
 async function buildPicker(env: Env, config: ResolvedConfig): Promise<LinePicker> {
   if (env.PROSPECT === "generative") {
-    const { default: Anthropic } = await import("@anthropic-ai/sdk");
     const { ClaudeGenerator } = await import("../prospect/claude.ts");
     const { generatorSystemPrompt } = await import("../prospect/prompt.ts");
+    if (env.AI_PROVIDER === "gemini")
+      return new ClaudeGenerator(
+        geminiGeneratorClient(geminiLive(env)),
+        env.GEMINI_LIVE_MODEL || "gemini-3.8-live",
+        "low",
+        generatorSystemPrompt(config.script),
+      );
+    const { default: Anthropic } = await import("@anthropic-ai/sdk");
     const client = new Anthropic({ apiKey: requireEnv(env, "ANTHROPIC_API_KEY") });
     return new ClaudeGenerator(
       client,
@@ -111,6 +139,20 @@ async function buildInterviewer(env: Env): Promise<{
   generator: DefinitionGenerator;
   ai?: AskAi;
 }> {
+  if (env.AI_PROVIDER === "gemini") {
+    const { claudeAi, ClaudeDefinitionGenerator, ClaudeInterviewer, ClaudeScorer } = await import(
+      "../interviewer/claude.ts"
+    );
+    const client = geminiGeneratorClient(geminiLive(env));
+    const model = env.GEMINI_LIVE_MODEL || "gemini-3.8-live";
+    const ai = claudeAi(client, model, model);
+    return {
+      ai,
+      interviewer: new ClaudeInterviewer(client, model, "low"),
+      scorer: new ScriptScorer(ai, new ClaudeScorer(client, model, "low")),
+      generator: new ClaudeDefinitionGenerator(client, model, "low"),
+    };
+  }
   if (!env.ANTHROPIC_API_KEY) {
     return {
       interviewer: new FakeInterviewer(),
@@ -144,7 +186,7 @@ async function main(): Promise<void> {
   const synthesizer = buildSynthesizer(env);
   // Warm the cache with finite lines every candidate hears (opening, fallback, final
   // confirmations) so their first play is not a vendor call. Background, best effort.
-  if (env.TTS === "groq" || env.TTS === "deepgram") {
+  if (env.TTS === "groq" || env.TTS === "deepgram" || env.TTS === "gemini") {
     void warmVoice(
       synthesizer,
       warmLines(config.script, definitions.values(), env.VOICE_HARNESS_DEFINITIONS),
@@ -178,7 +220,12 @@ async function main(): Promise<void> {
       commit: env.RENDER_GIT_COMMIT || env.GIT_COMMIT || null,
       stt: env.STT || "scribe",
       tts: env.TTS || "fake",
-      prospect: env.PROSPECT === "generative" ? "claude" : env.PICKER || "claude",
+      prospect:
+        env.AI_PROVIDER === "gemini"
+          ? "gemini-vertex-live"
+          : env.PROSPECT === "generative"
+            ? "claude"
+            : env.PICKER || "claude",
     },
     onServices: ({ maintenance, worker }) => startMaintenance(maintenance, worker),
   });
