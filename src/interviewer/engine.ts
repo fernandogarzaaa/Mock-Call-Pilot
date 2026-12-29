@@ -199,24 +199,29 @@ export async function interviewTurnStep(
         ? null
         : (grounding, { withinMs = PHRASE_DEADLINE_MS, wordsOnly = false } = {}) =>
             withDeadline(
-              new Promise<InterviewerReply>((resolve, reject) => {
-                const heardAll: OnSpoken = (text, done) => {
-                  if (done && text.trim()) resolve({ text: text.trim(), action: "follow_up" });
-                };
-                interviewer
-                  .next(
-                    {
-                      def,
-                      questionIndex: progress.questionIndex,
-                      followUpsUsed: progress.followUpsUsed,
-                      recentTurns: before.turns.filter((t) => !t.silent).slice(-RECENT_TURN_LIMIT),
-                      candidateText: input.text,
-                      grounding,
-                    },
-                    wordsOnly ? heardAll : undefined,
-                  )
-                  .then(resolve, reject);
-              }),
+              (started) =>
+                new Promise<InterviewerReply>((resolve, reject) => {
+                  const listen: OnSpoken = (text, done) => {
+                    if (!text.trim()) return;
+                    started();
+                    if (wordsOnly && done) resolve({ text: text.trim(), action: "follow_up" });
+                  };
+                  interviewer
+                    .next(
+                      {
+                        def,
+                        questionIndex: progress.questionIndex,
+                        followUpsUsed: progress.followUpsUsed,
+                        recentTurns: before.turns
+                          .filter((t) => !t.silent)
+                          .slice(-RECENT_TURN_LIMIT),
+                        candidateText: input.text,
+                        grounding,
+                      },
+                      listen,
+                    )
+                    .then(resolve, reject);
+                }),
               withinMs,
             );
     const step = await mockTurn(def, before, progress, turnBase, input.text, phrase, practice);
@@ -264,13 +269,23 @@ export async function interviewTurnStep(
 
 export const PHRASE_DEADLINE_MS = 4000;
 
-async function withDeadline<T>(work: Promise<T>, ms: number): Promise<T> {
+const FINISH_WITHIN_MS = 2000;
+
+async function withDeadline<T>(work: (started: () => void) => Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
+  let writing = false;
   const deadline = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("model timeout")), ms);
+    const giveUp = () => reject(new Error("model timeout"));
+    timer = setTimeout(() => {
+      if (writing) timer = setTimeout(giveUp, FINISH_WITHIN_MS);
+      else giveUp();
+    }, ms);
   });
+  const started = () => {
+    writing = true;
+  };
   try {
-    return await Promise.race([work, deadline]);
+    return await Promise.race([work(started), deadline]);
   } finally {
     clearTimeout(timer);
   }

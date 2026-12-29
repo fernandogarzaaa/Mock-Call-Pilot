@@ -62,6 +62,7 @@ const VERDICT_WORDS = 25;
 const OPENER_WORDS = 20;
 const FULL_TURN = 15;
 const OPENER_WITHIN_MS = 2000;
+const ANSWER_WITHIN_MS = 5500;
 
 const UNHEARD = [
   UNHEARD_LINE,
@@ -304,6 +305,7 @@ export class Turn {
   lead: string[] = [];
   reaction: string | null = null;
   verdict: boolean | null = null;
+  failed = false;
   #asked = false;
 
   constructor(
@@ -426,19 +428,24 @@ export class Turn {
           task,
           WHOLE_TURN,
           limits.opener ? "One short spoken sentence." : MATCH_LENGTH,
-          `At most ${this.#most(limits.words)} words. Answer directly without deliberating.`,
+          `At most ${this.#most(limits.words)} words.`,
           limits.question && !this.scenario.close ? "" : "Do not ask a question.",
           this.#limits(),
           prepared,
         ]
           .filter(Boolean)
           .join(" "),
-        { wordsOnly: !prepared, ...(limits.opener ? { withinMs: OPENER_WITHIN_MS } : {}) },
+        {
+          wordsOnly: !prepared,
+          ...(limits.opener ? { withinMs: OPENER_WITHIN_MS } : {}),
+          ...(prepared ? { withinMs: ANSWER_WITHIN_MS } : {}),
+        },
       );
       const picked = prepared ? this.#picked(reply.pick) : null;
       if (picked) return this.#withRest(picked, reply.text, persona, limits);
       return reply.action === "close" ? null : this.#usable(reply.text, persona, limits);
     } catch {
+      this.failed = true;
       return null;
     }
   }
@@ -551,6 +558,7 @@ export class Turn {
     if (!this.#phrase || this.#asked || !objection.goodAnswer) return null;
     this.#asked = true;
     const asked = this.heard.questions.length > 0;
+    const words = asked ? REPLY_WORDS : VERDICT_WORDS;
     try {
       const reply = await this.#phrase(
         [
@@ -559,18 +567,19 @@ export class Turn {
           "It is not answered by a promise that it is worth it, by repeating the pitch, by asking for the meeting without dealing with the concern, by changing the subject, or by pressure or insults. Speech-to-text may have garbled words, so go by the meaning.",
           "Set action to next_question if it is answered and follow_up if it is not.",
           asked
-            ? "They also asked you something. text answers it the way a busy real person would, and shows you heard the rest. If you do not know, say so in your own words."
+            ? "They also asked you something. text answers everything they asked the way a busy real person would, and shows you heard the rest. If you do not know, say so in your own words."
             : "text is your reaction, and shows you heard the specific things they said.",
           WHOLE_TURN,
-          `text is one or two short spoken sentences, at most ${this.#most(VERDICT_WORDS)} words.`,
+          `text is ${asked ? "one to three" : "one or two"} short spoken sentences, at most ${this.#most(words)} words.`,
           "No question. You are not won over. Do not repeat the concern, raise another, agree to anything, or mention a meeting, a time, a price or a figure.",
           asked ? this.#prepared() : "",
         ]
           .filter(Boolean)
           .join(" "),
+        asked ? { withinMs: ANSWER_WITHIN_MS } : {},
       );
       if (reply.action === "close") return null;
-      const limits = { words: VERDICT_WORDS, question: false, about: objection.topic };
+      const limits = { words, question: false, about: objection.topic };
       const persona = this.scenario.config?.persona ?? [];
       const picked = asked ? this.#picked(reply.pick) : null;
       this.reaction = picked
@@ -579,6 +588,7 @@ export class Turn {
       this.verdict = reply.action === "next_question";
       return this.verdict;
     } catch {
+      this.failed = true;
       return null;
     }
   }
@@ -795,7 +805,8 @@ async function answer(turn: Turn): Promise<Answer | null> {
   if (strays) progress.chatTurns = chats;
   if (told && !progress.agreed) {
     const reply = strays && chats > limit ? null : await turn.respond();
-    return reply ? { text: reply, from: null, own: true } : null;
+    if (reply) return { text: reply, from: null, own: true };
+    return turn.failed ? { text: say(turn.spoken, UNKNOWN), from: null, unsure: true } : null;
   }
   if (strays) {
     const reply = progress.introduced && chats <= limit ? await turn.respond() : null;

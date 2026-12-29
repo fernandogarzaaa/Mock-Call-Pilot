@@ -54,12 +54,13 @@ describe("warming the voice cache", () => {
     ]);
     expect(lines).toContain("Go on then, come and measure.");
     expect(lines).toContain("Hello? It went quiet.");
+    expect(lines).toContain("An old top loader. It came with the building.");
     expect(lines).toContain("Sorry, let me stop you there. I've only got a minute.");
     expect(lines).not.toContain("There's no spare corner back there for bins.");
     expect(lines.some((line) => line.includes("{"))).toBe(false);
     const silence = Array.from({ length: 40 }, (_, i) => `Are you still there, number ${i}?`);
     const wordy = { ...cafe, harness: { ...cafe.harness, silence } } as typeof cafe;
-    expect(callLines(wordy)).toHaveLength(20);
+    expect(callLines(wordy)).toHaveLength(40);
   });
 
   it("warms only the voice that was chosen", async () => {

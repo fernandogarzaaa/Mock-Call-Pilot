@@ -662,3 +662,51 @@ describe("each thing is said once in a turn", () => {
     expect(await says(cafe, { introduced: true }, pitch, said)).toBe(`Overnight, huh. ${line}`);
   });
 });
+
+describe("a turn the AI is slow on", () => {
+  const open = about("own-washer");
+  const asks =
+    "We take the heavy stuff, so your machine only sees light work. Who does the folding today, and what happens when somebody calls in sick?";
+  const answer = "Whoever is closest does the folding. If somebody is sick, I do it myself.";
+  const words = (limit: number, startsAt: number, endsAt: number): Interviewer => ({
+    next: (_input, onSpoken) =>
+      new Promise((resolve) => {
+        if (startsAt > limit) return;
+        setTimeout(() => onSpoken?.("Whoever is closest", false), startsAt);
+        setTimeout(() => resolve({ text: answer, action: "follow_up", pick: "none" }), endsAt);
+      }),
+  });
+  const wait = async (progress: Partial<InterviewProgress>, interviewer: Interviewer) => {
+    vi.useFakeTimers();
+    const reply = says(cafe, progress, asks, interviewer);
+    await vi.advanceTimersByTimeAsync(9000);
+    vi.useRealTimers();
+    return reply;
+  };
+
+  it.each([
+    [3900, 4300],
+    [5400, 6500],
+  ])("keeps an answer it has begun at %i ms and finished at %i ms", async (began, done) => {
+    expect(await wait(open, words(9000, began, done))).toContain(answer);
+    expect(
+      await wait({ ...pitched, ...open, openBankIds: [] }, words(9000, began, done)),
+    ).toContain(answer);
+  });
+
+  it("says it doesn't know, instead of passing over the questions, when no answer comes", async () => {
+    const unsure = /in front of me|top of my head|something I'd know|not sure about that/;
+    expect(await wait(open, words(0, 1, 2))).toMatch(unsure);
+    expect(await wait({ ...pitched, ...open, openBankIds: [] }, words(0, 1, 2))).toMatch(unsure);
+  });
+
+  it("leaves room to answer every question while it judges an answer", async () => {
+    const { interviewer, prompts } = model({ text: "Hard to say.", pick: "none" });
+    await says(cafe, open, asks, interviewer);
+    expect(prompts[0]).toContain("VERDICT");
+    expect(prompts[0]).toContain("answers everything they asked");
+    const long =
+      "Whoever is closest does the folding, honestly. If somebody calls in sick, I end up doing it myself before we open, and then the bread runs late.";
+    expect(await says(cafe, open, asks, model({ text: long }).interviewer)).toContain(long);
+  });
+});

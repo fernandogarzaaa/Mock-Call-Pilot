@@ -16,7 +16,7 @@ export class CachedSynthesizer implements Synthesizer {
 
   readonly #pending = new Map<string, Promise<{ audio: Uint8Array; mime: string }>>();
 
-  constructor(inner: Synthesizer, maxEntries = 256) {
+  constructor(inner: Synthesizer, maxEntries = 512) {
     this.#inner = inner;
     this.#maxEntries = maxEntries;
   }
