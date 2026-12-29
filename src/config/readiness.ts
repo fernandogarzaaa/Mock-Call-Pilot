@@ -5,7 +5,7 @@ export function readinessProblems(env: Env): string[] {
   const problems: string[] = [];
   const aiCalls = Boolean(env.AI_CALLS?.trim());
   const harness = aiCalls || Boolean(env.VOICE_HARNESS_DEFINITIONS?.trim());
-  if (env.TTS !== "deepgram" && env.TTS !== "groq") {
+  if (env.TTS !== "deepgram" && env.TTS !== "groq" && env.TTS !== "gemini") {
     problems.push("TTS: no real voice is set, so candidates would not hear the prospect");
   }
   if (env.STORAGE !== "r2" && env.STORAGE !== "gcs" && env.RENDER === "true") {
@@ -18,7 +18,7 @@ export function readinessProblems(env: Env): string[] {
   if (harness && !env.REVIEWER_GRANT_SECRET) {
     problems.push("REVIEWER_GRANT_SECRET: not set, so review links can't be made");
   }
-  if (aiCalls && !env.ANTHROPIC_API_KEY) {
+  if (aiCalls && env.AI_PROVIDER !== "gemini" && !env.ANTHROPIC_API_KEY) {
     problems.push("ANTHROPIC_API_KEY: not set, so the AI calls in AI_CALLS can't run");
   }
   return problems;
