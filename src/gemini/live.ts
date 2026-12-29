@@ -50,7 +50,10 @@ export class GeminiLive {
   constructor(options: GeminiLiveOptions, connect?: LiveConnect) {
     this.model = options.model || "gemini-live-1";
     this.#textModel = options.textModel || "gemini-3.8-flash";
-    this.#ai = new GoogleGenAI({ apiKey: options.apiKey });
+    this.#ai = new GoogleGenAI({
+      apiKey: options.apiKey,
+      httpOptions: { apiVersion: "v1beta" },
+    });
     this.#maleVoice = options.maleVoice || "Puck";
     this.#femaleVoice = options.femaleVoice || "Kore";
     if (connect) {
