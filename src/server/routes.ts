@@ -1395,7 +1395,11 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       const finalTurnIndex = spokenTurns[spokenTurns.length - 1] ?? 0;
       const bookedCall =
         def?.mode !== "interviewer" &&
-        (endReason === "booked" || endReason === "interview_complete");
+        (state.endReason === "booked" ||
+          state.endReason === "interview_complete" ||
+          Boolean(
+            state.interview?.agreed && state.interview.slot?.day && state.interview.slot?.time,
+          ));
       const confirmedTurnIndex =
         state.interview?.confirmedTurnIndex ?? state.confirmedTurnIndex ?? null;
       const gate = harnessOn

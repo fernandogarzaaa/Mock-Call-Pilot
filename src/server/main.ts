@@ -39,6 +39,8 @@ function geminiLive(env: Env): GeminiLive {
     textLocation: env.GEMINI_TEXT_LOCATION || "us",
     model: env.GEMINI_LIVE_MODEL || "gemini-3.8-live",
     textModel: env.GEMINI_TEXT_MODEL || "gemini-3.8-flash",
+    transcribeModel: env.GEMINI_TRANSCRIBE_MODEL,
+    ttsModel: env.GEMINI_TTS_MODEL,
     maleVoice: env.GEMINI_VOICE_MALE,
     femaleVoice: env.GEMINI_VOICE_FEMALE,
   });

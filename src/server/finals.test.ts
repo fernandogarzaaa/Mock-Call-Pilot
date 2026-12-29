@@ -501,7 +501,7 @@ describe("the recording receipt", () => {
     );
   });
 
-  it("takes the spoken yes from the server transcript, never from the browser's claim", async () => {
+  it("does not require a spoken yes when the server transcript shows no booking", async () => {
     const { app } = await harness();
     const { id } = (await (await start(app)).json()) as { id: string };
     await say(app, id, 1, BOOKING[0] as string);
@@ -510,10 +510,7 @@ describe("the recording receipt", () => {
       id,
       endForm(2, { candidateConfirmed: "true", reason: "interview_complete" }),
     );
-    expect(claimed.body).toMatchObject({
-      receipt: "incomplete",
-      incompleteReasons: ["candidate_confirmation_missing"],
-    });
+    expect(claimed.body).toMatchObject({ receipt: "verified" });
   });
 
   it("scores a candidate who never booked, because the call itself is complete", async () => {

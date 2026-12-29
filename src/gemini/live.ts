@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { GoogleGenAI, Modality } from "@google/genai";
+import { GoogleGenAI, Modality, ThinkingLevel } from "@google/genai";
 import type { GeneratorClient } from "../prospect/claude.ts";
 import type { Synthesizer, Transcriber, VoiceChoice } from "../types/index.ts";
 import { SynthesizeError, TranscribeError } from "../types/index.ts";
@@ -12,6 +12,8 @@ export interface GeminiLiveOptions {
   textModel?: string;
   maleVoice?: string;
   femaleVoice?: string;
+  transcribeModel?: string;
+  ttsModel?: string;
 }
 
 interface LiveMessage {
@@ -49,6 +51,8 @@ export class GeminiLive {
   readonly #connect: LiveConnect;
   readonly #maleVoice: string;
   readonly #femaleVoice: string;
+  readonly #transcribeModel: string;
+  readonly #ttsModel: string;
 
   constructor(options: GeminiLiveOptions, connect?: LiveConnect) {
     this.model = options.model || "gemini-3.8-live";
@@ -67,6 +71,8 @@ export class GeminiLive {
     });
     this.#maleVoice = options.maleVoice || "Puck";
     this.#femaleVoice = options.femaleVoice || "Kore";
+    this.#transcribeModel = options.transcribeModel || "gemini-transcribe-1";
+    this.#ttsModel = options.ttsModel || "gemini-3.8-flash-lite-tts";
     if (connect) {
       this.#connect = connect;
     } else {
@@ -149,19 +155,78 @@ export class GeminiLive {
     message: string,
     schema: Record<string, unknown>,
     timeoutMs: number,
+    effort = "low",
+    maxTokens = 1024,
+    onText?: (soFar: string) => void,
   ): Promise<string> {
+    const started = Date.now();
+    const config = {
+      systemInstruction: system,
+      responseMimeType: "application/json",
+      responseJsonSchema: schema,
+      temperature: 0.2,
+      maxOutputTokens: maxTokens,
+      thinkingConfig: {
+        thinkingLevel:
+          effort === "low" || effort === "minimal" ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW,
+      },
+      abortSignal: AbortSignal.timeout(timeoutMs),
+    };
+    let text = "";
+    if (onText) {
+      const stream = await this.#textAi.models.generateContentStream({
+        model: this.#textModel,
+        contents: message,
+        config,
+      });
+      for await (const chunk of stream) {
+        if (chunk.text) {
+          text += chunk.text;
+          onText(text);
+        }
+      }
+    } else {
+      const response = await this.#textAi.models.generateContent({
+        model: this.#textModel,
+        contents: message,
+        config,
+      });
+      text = response.text ?? "";
+    }
+    console.info(
+      JSON.stringify({ event: "gemini_text", ms: Date.now() - started, chars: text.length }),
+    );
+    return text.trim();
+  }
+
+  async transcribeAudio(audio: Uint8Array, mime: string): Promise<string> {
+    const started = Date.now();
     const response = await this.#textAi.models.generateContent({
-      model: this.#textModel,
-      contents: message,
+      model: this.#transcribeModel,
+      contents: [
+        {
+          role: "user",
+          parts: [
+            {
+              inlineData: {
+                data: Buffer.from(audio).toString("base64"),
+                mimeType: mime || "audio/webm",
+              },
+            },
+          ],
+        },
+      ],
       config: {
-        systemInstruction: system,
-        responseMimeType: "application/json",
-        responseJsonSchema: schema,
-        temperature: 0.2,
-        abortSignal: AbortSignal.timeout(timeoutMs),
+        audioTranscriptionConfig: { languageCodes: ["en-US"] },
+        abortSignal: AbortSignal.timeout(30000),
       },
     });
-    return (response.text ?? "").trim();
+    const parts = response.candidates?.[0]?.content?.parts ?? [];
+    const text = (response.text || parts.map((part) => part.text ?? "").join("")).trim();
+    console.info(
+      JSON.stringify({ event: "gemini_stt", ms: Date.now() - started, chars: text.length }),
+    );
+    return text;
   }
 
   async transcribePcm(pcm: Uint8Array): Promise<string> {
@@ -193,29 +258,71 @@ export class GeminiLive {
   }
 
   async speak(text: string, voice: VoiceChoice = "male"): Promise<Uint8Array> {
-    const result = await this.#run(
-      {
-        responseModalities: [Modality.AUDIO],
-        systemInstruction:
-          "Speak the user's text exactly as written, once. Add nothing, omit nothing, do not repeat any sentence.",
-        outputAudioTranscription: {},
-        speechConfig: {
-          voiceConfig: {
-            prebuiltVoiceConfig: {
-              voiceName: voice === "female" ? this.#femaleVoice : this.#maleVoice,
+    const started = Date.now();
+    try {
+      const stream = await this.#textAi.models.generateContentStream({
+        model: this.#ttsModel,
+        contents: [{ role: "user", parts: [{ text }] }],
+        config: {
+          responseModalities: [Modality.AUDIO],
+          speechConfig: {
+            voiceConfig: { voice: voice === "female" ? this.#femaleVoice : this.#maleVoice },
+          },
+          abortSignal: AbortSignal.timeout(30000),
+        },
+      });
+      const chunks: Uint8Array[] = [];
+      let firstMs = 0;
+      for await (const chunk of stream) {
+        for (const part of chunk.candidates?.[0]?.content?.parts ?? []) {
+          const data = part.inlineData?.data;
+          if (data) {
+            if (!firstMs) firstMs = Date.now() - started;
+            chunks.push(Buffer.from(data, "base64"));
+          }
+        }
+      }
+      const size = chunks.reduce((sum, chunk) => sum + chunk.byteLength, 0);
+      if (!size) throw new Error("gemini_tts_empty_audio");
+      const pcm = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        pcm.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      console.info(
+        JSON.stringify({ event: "gemini_tts", ms: Date.now() - started, firstMs, bytes: size }),
+      );
+      // Streaming returns raw PCM, unary returns WAV. Normalize both.
+      return pcm[0] === 0x52 && pcm[1] === 0x49 ? pcm : wav24k(pcm);
+    } catch (error) {
+      console.warn(
+        JSON.stringify({ event: "gemini_tts_fallback", detail: String(error).slice(0, 200) }),
+      );
+      const result = await this.#run(
+        {
+          responseModalities: [Modality.AUDIO],
+          systemInstruction:
+            "Speak the user's text exactly as written, once. Add nothing, omit nothing, do not repeat any sentence.",
+          outputAudioTranscription: {},
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: {
+                voiceName: voice === "female" ? this.#femaleVoice : this.#maleVoice,
+              },
             },
           },
         },
-      },
-      (session) =>
-        session.sendClientContent({
-          turns: [{ role: "user", parts: [{ text }] }],
-          turnComplete: true,
-        }),
-      30000,
-    );
-    if (result.audio.byteLength === 0) throw new Error("gemini_live_empty_audio");
-    return wav24k(result.audio);
+        (session) =>
+          session.sendClientContent({
+            turns: [{ role: "user", parts: [{ text }] }],
+            turnComplete: true,
+          }),
+        30000,
+      );
+      if (result.audio.byteLength === 0) throw new Error("gemini_live_empty_audio");
+      return wav24k(result.audio);
+    }
   }
 }
 
@@ -278,9 +385,16 @@ export class GeminiTranscriber implements Transcriber {
   constructor(live: GeminiLive) {
     this.#live = live;
   }
-  async transcribe(audio: Uint8Array): Promise<string> {
+  async transcribe(audio: Uint8Array, mime = "audio/webm"): Promise<string> {
     try {
-      return await this.#live.transcribePcm(await decodePcm(audio));
+      try {
+        return await this.#live.transcribeAudio(audio, mime);
+      } catch (error) {
+        console.warn(
+          JSON.stringify({ event: "gemini_stt_fallback", detail: String(error).slice(0, 200) }),
+        );
+        return await this.#live.transcribePcm(await decodePcm(audio));
+      }
     } catch (error) {
       const detail = error instanceof Error ? error.message : String(error);
       throw new TranscribeError(detail.includes("timeout") ? "stt_timeout" : "stt_error", detail);
@@ -306,23 +420,51 @@ export class GeminiSynthesizer implements Synthesizer {
 
 /** Adapter reusing every existing prompt, schema, parser, scorer and harness rule. */
 export function geminiGeneratorClient(live: GeminiLive): GeneratorClient {
+  const prepare = (params: Parameters<GeneratorClient["beta"]["messages"]["create"]>[0]) => {
+    const system = Array.isArray(params.system)
+      ? params.system.map((part) => ("text" in part ? part.text : "")).join("\n")
+      : String(params.system ?? "");
+    const message = params.messages
+      .map((item) =>
+        typeof item.content === "string" ? item.content : JSON.stringify(item.content),
+      )
+      .join("\n");
+    const schema =
+      (params.output_config?.format as { schema?: Record<string, unknown> } | undefined)?.schema ??
+      {};
+    const effort = String(params.output_config?.effort ?? "low");
+    return { system, message, schema, effort, maxTokens: params.max_tokens || 1024 };
+  };
   return {
     beta: {
       messages: {
         create: async (params, options) => {
-          const system = Array.isArray(params.system)
-            ? params.system.map((part) => ("text" in part ? part.text : "")).join("\n")
-            : String(params.system ?? "");
-          const message = params.messages
-            .map((item) =>
-              typeof item.content === "string" ? item.content : JSON.stringify(item.content),
-            )
-            .join("\n");
-          const schema =
-            (params.output_config?.format as { schema?: Record<string, unknown> } | undefined)
-              ?.schema ?? {};
-          const text = await live.askJson(system, message, schema, options.timeout);
+          const { system, message, schema, effort, maxTokens } = prepare(params);
+          const text = await live.askJson(
+            system,
+            message,
+            schema,
+            options.timeout,
+            effort,
+            maxTokens,
+          );
           return { stop_reason: "end_turn", content: [{ type: "text", text }] };
+        },
+        stream: (params, options) => {
+          const listeners: ((delta: string, soFar: string) => void)[] = [];
+          const { system, message, schema, effort, maxTokens } = prepare(params);
+          const done = live
+            .askJson(system, message, schema, options.timeout, effort, maxTokens, (soFar) => {
+              for (const listener of listeners) listener("", soFar);
+            })
+            .then((text) => ({ stop_reason: "end_turn", content: [{ type: "text", text }] }));
+          return {
+            on: (_event: "text", listener: (delta: string, soFar: string) => void) => {
+              listeners.push(listener);
+              return undefined;
+            },
+            finalMessage: () => done,
+          };
         },
       },
     },
