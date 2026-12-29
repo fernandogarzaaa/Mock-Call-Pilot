@@ -34,8 +34,10 @@ import { startMaintenance } from "./services.ts";
 
 function geminiLive(env: Env): GeminiLive {
   return new GeminiLive({
-    apiKey: requireEnv(env, "GEMINI_API_KEY"),
-    model: env.GEMINI_LIVE_MODEL || "gemini-live-1",
+    project: requireEnv(env, "GOOGLE_CLOUD_PROJECT"),
+    location: env.GEMINI_LOCATION || "asia-south1",
+    textLocation: env.GEMINI_TEXT_LOCATION || "us",
+    model: env.GEMINI_LIVE_MODEL || "gemini-3.8-live",
     textModel: env.GEMINI_TEXT_MODEL || "gemini-3.8-flash",
     maleVoice: env.GEMINI_VOICE_MALE,
     femaleVoice: env.GEMINI_VOICE_FEMALE,
@@ -100,7 +102,7 @@ async function buildPicker(env: Env, config: ResolvedConfig): Promise<LinePicker
     if (env.AI_PROVIDER === "gemini")
       return new ClaudeGenerator(
         geminiGeneratorClient(geminiLive(env)),
-        env.GEMINI_LIVE_MODEL || "gemini-live-1",
+        env.GEMINI_LIVE_MODEL || "gemini-3.8-live",
         "low",
         generatorSystemPrompt(config.script),
       );
@@ -140,7 +142,7 @@ async function buildInterviewer(env: Env): Promise<{
       "../interviewer/claude.ts"
     );
     const client = geminiGeneratorClient(geminiLive(env));
-    const model = env.GEMINI_LIVE_MODEL || "gemini-live-1";
+    const model = env.GEMINI_LIVE_MODEL || "gemini-3.8-live";
     const ai = claudeAi(client, model, model);
     return {
       ai,
@@ -218,7 +220,7 @@ async function main(): Promise<void> {
       tts: env.TTS || "fake",
       prospect:
         env.AI_PROVIDER === "gemini"
-          ? "gemini-live"
+          ? "gemini-vertex-live"
           : env.PROSPECT === "generative"
             ? "claude"
             : env.PICKER || "claude",

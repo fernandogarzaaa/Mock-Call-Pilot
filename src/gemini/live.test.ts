@@ -12,7 +12,7 @@ describe("GeminiLive", () => {
   it("collects input transcription and spoken audio", async () => {
     const pcm = Buffer.from([1, 0, 2, 0]).toString("base64");
     const live = new GeminiLive(
-      { apiKey: "test" },
+      { project: "test-project" },
       fake((cb) =>
         cb.onmessage({
           serverContent: {

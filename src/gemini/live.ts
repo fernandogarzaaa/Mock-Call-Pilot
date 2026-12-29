@@ -5,7 +5,9 @@ import type { Synthesizer, Transcriber, VoiceChoice } from "../types/index.ts";
 import { SynthesizeError, TranscribeError } from "../types/index.ts";
 
 export interface GeminiLiveOptions {
-  apiKey: string;
+  project: string;
+  location?: string;
+  textLocation?: string;
   model?: string;
   textModel?: string;
   maleVoice?: string;
@@ -43,16 +45,25 @@ export class GeminiLive {
   readonly model: string;
   readonly #textModel: string;
   readonly #ai: GoogleGenAI;
+  readonly #textAi: GoogleGenAI;
   readonly #connect: LiveConnect;
   readonly #maleVoice: string;
   readonly #femaleVoice: string;
 
   constructor(options: GeminiLiveOptions, connect?: LiveConnect) {
-    this.model = options.model || "gemini-live-1";
+    this.model = options.model || "gemini-3.8-live";
     this.#textModel = options.textModel || "gemini-3.8-flash";
+    // Vertex AI with service-account ADC. No API key. Live and structured text
+    // have different region support, so each gets its own regional client.
     this.#ai = new GoogleGenAI({
-      apiKey: options.apiKey,
-      httpOptions: { apiVersion: "v1beta" },
+      vertexai: true,
+      project: options.project,
+      location: options.location || "asia-south1",
+    });
+    this.#textAi = new GoogleGenAI({
+      vertexai: true,
+      project: options.project,
+      location: options.textLocation || "us",
     });
     this.#maleVoice = options.maleVoice || "Puck";
     this.#femaleVoice = options.femaleVoice || "Kore";
@@ -139,7 +150,7 @@ export class GeminiLive {
     schema: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<string> {
-    const response = await this.#ai.models.generateContent({
+    const response = await this.#textAi.models.generateContent({
       model: this.#textModel,
       contents: message,
       config: {
