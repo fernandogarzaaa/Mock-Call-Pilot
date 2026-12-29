@@ -9,25 +9,10 @@ function fake(reply: (callbacks: Parameters<LiveConnect>[0]["callbacks"]) => voi
 }
 
 describe("GeminiLive", () => {
-  it("collects structured text", async () => {
-    const live = new GeminiLive(
-      { project: "mock-call-pilot" },
-      fake((cb) =>
-        cb.onmessage({
-          serverContent: {
-            modelTurn: { parts: [{ text: '{"ok":true}' }] },
-            turnComplete: true,
-          },
-        }),
-      ),
-    );
-    await expect(live.askJson("s", "m", { type: "object" }, 1000)).resolves.toBe('{"ok":true}');
-  });
-
   it("collects input transcription and spoken audio", async () => {
     const pcm = Buffer.from([1, 0, 2, 0]).toString("base64");
     const live = new GeminiLive(
-      { project: "mock-call-pilot" },
+      { apiKey: "test" },
       fake((cb) =>
         cb.onmessage({
           serverContent: {

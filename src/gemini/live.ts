@@ -5,9 +5,9 @@ import type { Synthesizer, Transcriber, VoiceChoice } from "../types/index.ts";
 import { SynthesizeError, TranscribeError } from "../types/index.ts";
 
 export interface GeminiLiveOptions {
-  project: string;
-  location?: string;
+  apiKey: string;
   model?: string;
+  textModel?: string;
   maleVoice?: string;
   femaleVoice?: string;
 }
@@ -41,23 +41,22 @@ export type LiveConnect = (params: {
 
 export class GeminiLive {
   readonly model: string;
+  readonly #textModel: string;
+  readonly #ai: GoogleGenAI;
   readonly #connect: LiveConnect;
   readonly #maleVoice: string;
   readonly #femaleVoice: string;
 
   constructor(options: GeminiLiveOptions, connect?: LiveConnect) {
-    this.model = options.model || "gemini-3.8-live";
+    this.model = options.model || "gemini-live-1";
+    this.#textModel = options.textModel || "gemini-3.8-flash";
+    this.#ai = new GoogleGenAI({ apiKey: options.apiKey });
     this.#maleVoice = options.maleVoice || "Puck";
     this.#femaleVoice = options.femaleVoice || "Kore";
     if (connect) {
       this.#connect = connect;
     } else {
-      const ai = new GoogleGenAI({
-        vertexai: true,
-        project: options.project,
-        location: options.location || "us-central1",
-      });
-      this.#connect = (params) => ai.live.connect(params as never) as Promise<LiveSession>;
+      this.#connect = (params) => this.#ai.live.connect(params as never) as Promise<LiveSession>;
     }
   }
 
@@ -130,27 +129,25 @@ export class GeminiLive {
     });
   }
 
-  /** Structured text through a Live session. Schema is enforced again by existing parsers. */
+  /** Structured Gemini text model. Live models are audio-only and do not support schemas. */
   async askJson(
     system: string,
     message: string,
     schema: Record<string, unknown>,
     timeoutMs: number,
   ): Promise<string> {
-    const result = await this.#run(
-      {
-        responseModalities: [Modality.TEXT],
-        systemInstruction: `${system}\n\nReturn only one JSON object matching this JSON Schema. No markdown, no commentary.\n${JSON.stringify(schema)}`,
+    const response = await this.#ai.models.generateContent({
+      model: this.#textModel,
+      contents: message,
+      config: {
+        systemInstruction: system,
+        responseMimeType: "application/json",
+        responseJsonSchema: schema,
         temperature: 0.2,
+        abortSignal: AbortSignal.timeout(timeoutMs),
       },
-      (session) =>
-        session.sendClientContent({
-          turns: [{ role: "user", parts: [{ text: message }] }],
-          turnComplete: true,
-        }),
-      timeoutMs,
-    );
-    return result.text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+    });
+    return (response.text ?? "").trim();
   }
 
   async transcribePcm(pcm: Uint8Array): Promise<string> {
