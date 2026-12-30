@@ -1,5 +1,6 @@
 import { serveStatic } from "@hono/node-server/serve-static";
 import { Hono } from "hono";
+import type { ReviewerList } from "../config/reviewers.ts";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import type { Interviewer } from "../interviewer/engine.ts";
 import type { DefinitionGenerator } from "../interviewer/generate.ts";
@@ -32,6 +33,7 @@ export interface BuildAppOptions {
   ai?: AskAi;
   aiCalls?: string;
   reviewerSecret?: string;
+  reviewers?: ReviewerList;
   requireRecordingAuth?: boolean;
   practiceTurnsPerDay?: number;
   readinessProblems?: string[];

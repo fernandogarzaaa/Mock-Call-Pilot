@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { html, raw } from "hono/html";
+import type { ReviewerList } from "../config/reviewers.ts";
 import type { RehearsedCall } from "../harness/rehearse.ts";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import type { CompetencyScore, HumanOverride, ScoreCard } from "../interviewer/score.ts";
@@ -139,8 +140,13 @@ export async function callShell(cfg: CallPageConfig): Promise<string> {
   return String(await page(cfg.title ?? "Mock call", cfg.mode === "demo", body));
 }
 
-export async function messagePage(title: string, text: string, demo: boolean): Promise<string> {
-  const body = html`<main><h1>${title}</h1><p>${text}</p></main>`;
+export async function messagePage(
+  title: string,
+  text: string,
+  demo: boolean,
+  link?: { href: string; text: string },
+): Promise<string> {
+  const body = html`<main><h1>${title}</h1><p>${text}</p>${link ? html`<p><a href="${link.href}">${link.text}</a></p>` : ""}</main>`;
   return String(await page(title, demo, body));
 }
 
@@ -367,9 +373,13 @@ function finishedTools(
 ${nameAndNote("rt", "Reason")}
 <button type="submit">Allow retake</button>
 </form>
-<form method="post" action="/admin/sessions/${state.id}/grant">
+${linkForm(state)}`;
+}
+
+function linkForm(state: SessionState) {
+  return html`<form method="post" action="/admin/sessions/${state.id}/grant">
 <h3>Make a review link</h3>
-<label for="gr-by">Reviewer</label>
+<label for="gr-by">Who the link is for</label>
 <input id="gr-by" name="by" required maxlength="80">
 <label for="gr-days">Days it works</label>
 <input id="gr-days" name="days" type="number" min="1" max="30" value="7">
@@ -387,7 +397,7 @@ export async function recordingPage(
   state: SessionState,
   demo: boolean,
   scoreCard: ScoreCard | null = null,
-  admin = false,
+  signedIn: "admin" | "reviewer" | null = null,
   { status = "finished", sameNameId = null, unscored = null }: PageContext = {},
 ): Promise<string> {
   const finished = status === "finished";
@@ -398,6 +408,7 @@ export async function recordingPage(
       ?.startMs;
   const turns = state.turns.map((turn) => turnView(turn, voiceByTurn.get(turn.index), startOf));
   const body = html`<main class="recording">
+${signedIn === "reviewer" ? html`<p><a href="/admin">All calls</a></p>` : ""}
 <h1>${finished ? (state.interview ? "Interview recording" : "Mock call recording") : "Unfinished call"}</h1>
 <p>${finished ? outcomeChip(glance) : `${unfinishedText(status, glance.answers)}. There is no recording and no score, only the text below.`}</p>
 <dl>
@@ -416,25 +427,32 @@ ${state.prospectAudio ? html`<p>Prospect track only</p><audio class="prospect-tr
 ${trackCheckView(state)}
 ${incompleteView(state)}
 ${state.duplicateFinal ? html`<p class="voice voice-failed">A finished call already had this name, so this one was kept but not scored. Check whether it is the same person.${sameNameId ? html` <a href="/r/${sameNameId}">Open the other call</a>` : ""}</p>` : ""}
-${overrideView(scoreCard, admin)}
+${overrideView(scoreCard, signedIn === "admin")}
 ${finished && unscored !== null ? html`<h2>Scorecard</h2><p>${unscored}.</p>` : ""}
-${scoreCardView(scoreCard, admin)}
-${admin ? reviewerTools(state, scoreCard, finished) : ""}
+${scoreCardView(scoreCard, signedIn === "admin")}
+${signedIn === "admin" ? reviewerTools(state, scoreCard, finished) : ""}
+${signedIn === "reviewer" && finished ? html`<section class="reviewer-tools">${linkForm(state)}</section>` : ""}
 <ol class="turns">${turns}</ol>
 ${finished ? html`<script>${raw(RECORDING_SCRIPT)}</script>` : ""}
 </main>`;
   return String(await page("Mock call recording", demo, body));
 }
 
-export async function adminLoginPage(demo: boolean, wrong = false): Promise<string> {
-  const body = html`<h1>Admin sign in</h1>
+export async function adminLoginPage(
+  demo: boolean,
+  wrong = false,
+  { reviewers = false, next = null }: { reviewers?: boolean; next?: string | null } = {},
+): Promise<string> {
+  const title = reviewers ? "Sign in" : "Admin sign in";
+  const body = html`<h1>${title}</h1>
 ${wrong ? html`<p class="problems" role="alert">That code did not work.</p>` : ""}
 <form method="post" action="/admin/login">
-<label for="adminCode">Admin code</label>
+${next ? html`<input type="hidden" name="next" value="${next}">` : ""}
+<label for="adminCode">${reviewers ? "Your code" : "Admin code"}</label>
 <input id="adminCode" name="adminCode" type="password" autocomplete="current-password" required>
 <button type="submit">Sign in</button>
 </form>`;
-  return String(await adminPage("Admin sign in", demo, body));
+  return String(await adminPage(title, demo, body));
 }
 
 export interface SessionSummary {
@@ -538,7 +556,7 @@ function result({ decision, overallScore, recommendation, unscored }: SessionSum
       : scoreChip(overallScore, recommendation);
   }
   return html`${decisionChip(decision.recommendation)}
-<span class="cell-sub">decided by ${decision.by}</span>
+${decision.by === "" ? "" : html`<span class="cell-sub">decided by ${decision.by}</span>`}
 ${overallScore === null ? "" : html`<span class="cell-sub">machine: ${machineText(overallScore, recommendation)}</span>`}`;
 }
 
@@ -580,11 +598,35 @@ ${s.sameName > 1 ? html`<span class="cell-sub cell-warn">${String(s.sameName)} f
 ${total > sessions.length ? html`<p class="field-hint">Showing the newest ${String(sessions.length)} of ${String(total)} calls.</p>` : ""}`;
 }
 
+const signOutForm = html`<form method="post" action="/admin/logout"><button type="submit" class="button-quiet">Sign out</button></form>`;
+
+export async function reviewerDashboardPage(
+  demo: boolean,
+  name: string,
+  { sessions, total }: SessionList,
+): Promise<string> {
+  const shown = sessions.map((session) =>
+    session.decision
+      ? { ...session, decision: { ...session.decision, by: "", note: "" } }
+      : session,
+  );
+  const body = html`<div class="admin-head">
+<div>
+<h1>Mock calls</h1>
+<p class="admin-sub">Signed in as ${name}. Open a call to listen, read it, or make a link for a client.</p>
+</div>
+${signOutForm}
+</div>
+${sessionRows({ sessions: shown, total })}`;
+  return String(await adminPage("Mock calls", demo, body));
+}
+
 export async function adminDashboardPage(
   demo: boolean,
   definitions: DefinitionSummary[],
   broken: { id: string; problems: string[] }[],
   sessions: SessionList,
+  { reviewers, problems }: ReviewerList = { reviewers: [], problems: [] },
 ): Promise<string> {
   const body = html`<div class="admin-head">
 <div>
@@ -592,7 +634,7 @@ export async function adminDashboardPage(
 <p class="admin-sub">Every client's interviewer and mock calls, and how candidates scored.</p>
 </div>
 <a class="button-link" href="/admin/new">Ingest a new client</a>
-<form method="post" action="/admin/logout"><button type="submit" class="button-quiet">Sign out</button></form>
+${signOutForm}
 </div>
 <h2>Clients</h2>
 <table>
@@ -611,6 +653,13 @@ ${broken.map(
   (b) => html`<div class="problems"><strong>${b.id} is stored but invalid:</strong>
 <ul>${b.problems.map((p) => html`<li>${p}</li>`)}</ul></div>`,
 )}
+${
+  reviewers.length + problems.length === 0
+    ? ""
+    : html`<h2>Reviewers</h2>
+<p>${reviewers.length === 0 ? "Nobody can sign in as a reviewer." : `Can sign in to listen and make review links: ${reviewers.map(({ name }) => name).join(", ")}.`}</p>
+${problems.map((problem) => html`<p class="problems">${problem}</p>`)}`
+}
 <h2>Recent sessions</h2>
 ${sessionRows(sessions)}`;
   return String(await adminPage("Agency dashboard", demo, body));
