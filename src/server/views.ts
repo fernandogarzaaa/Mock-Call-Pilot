@@ -8,6 +8,7 @@ import type { DraftReview } from "../interviewer/store.ts";
 import type { ScriptCall, ScriptGap } from "../scriptcall/script.ts";
 import type { SelfCheck } from "../scriptcall/selfcheck.ts";
 import type { CallTurn, SessionState, TurnManifestEntry, VoiceOutcome } from "../types/index.ts";
+import type { ClientCall } from "./client.ts";
 import {
   type CallGlance,
   type CallStatus,
@@ -397,7 +398,7 @@ export async function recordingPage(
   state: SessionState,
   demo: boolean,
   scoreCard: ScoreCard | null = null,
-  signedIn: "admin" | "reviewer" | null = null,
+  signedIn: "admin" | "reviewer" = "reviewer",
   { status = "finished", sameNameId = null, unscored = null }: PageContext = {},
 ): Promise<string> {
   const finished = status === "finished";
@@ -436,6 +437,35 @@ ${signedIn === "reviewer" && finished ? html`<section class="reviewer-tools">${l
 ${finished ? html`<script>${raw(RECORDING_SCRIPT)}</script>` : ""}
 </main>`;
   return String(await page("Mock call recording", demo, body));
+}
+
+/** The page a review link opens: the recording and the words. Staff get recordingPage. */
+export async function clientPage(call: ClientCall, demo: boolean): Promise<string> {
+  const other = call.interviewer ? "Interviewer" : "Prospect";
+  const title = call.interviewer ? "Interview recording" : "Mock call recording";
+  const line = (turnIndex: number, speaker: "candidate" | "prospect", text: string) => {
+    if (text === "") return "";
+    const at = call.marks.find((m) => m.turnIndex === turnIndex && m.speaker === speaker);
+    return html`<p class="${speaker}"><strong>${speaker === "candidate" ? "Candidate" : other}:</strong> ${text}${seekMark(at?.startMs)}</p>`;
+  };
+  const body = html`<main class="recording">
+<h1>${title}</h1>
+<dl>
+<dt>Candidate</dt><dd>${call.name}</dd>
+<dt>Started</dt><dd>${humanDate(call.startedAt)}</dd>
+${call.lengthMs === null ? "" : html`<dt>Length</dt><dd>${clock(call.lengthMs)}</dd>`}
+</dl>
+<div class="player" role="group" aria-label="Full call"><audio controls src="/r/${call.id}/audio"></audio></div>
+<h2>Transcript</h2>
+<ol class="turns">${call.turns.map(
+    (turn) => html`<li class="turn">
+${line(turn.index, "candidate", turn.candidateText)}
+${line(turn.index, "prospect", turn.prospect.text)}
+</li>`,
+  )}</ol>
+<script>${raw(RECORDING_SCRIPT)}</script>
+</main>`;
+  return String(await page(title, demo, body));
 }
 
 export async function adminLoginPage(

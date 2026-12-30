@@ -356,7 +356,7 @@ describe("a reviewer's decision", () => {
     const guest = { cookie: (opened.headers.get("set-cookie") ?? "").split(";")[0] ?? "" };
     for (const path of [`/r/${call.id}`, `/r/${call.id}/scorecard.json`]) {
       const shared = await h.page(path, guest);
-      expect(shared, path).toContain("Fine.");
+      expect(shared, path).not.toContain("Fine.");
       expect(shared, path).not.toContain("Talked over the owner");
       expect(shared, path).not.toContain("Harold");
       expect(await h.page(path), path).toContain("Talked over the owner");
