@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { serve } from "@hono/node-server";
 import { loadConfig } from "../config/load.ts";
 import { readinessProblems } from "../config/readiness.ts";
+import { parseReviewers } from "../config/reviewers.ts";
 import { loadDefinitions } from "../interviewer/definition.ts";
 import { FakeInterviewer, type Interviewer } from "../interviewer/engine.ts";
 import { type DefinitionGenerator, UnavailableGenerator } from "../interviewer/generate.ts";
@@ -152,6 +153,8 @@ async function main(): Promise<void> {
   }
   const problems = readinessProblems(env);
   for (const problem of problems) console.warn(`not ready: ${problem}`);
+  const reviewers = parseReviewers(env);
+  for (const problem of reviewers.problems) console.warn(`reviewers: ${problem}`);
   const app = buildApp({
     config,
     storage: await buildStorage(env),
@@ -168,6 +171,7 @@ async function main(): Promise<void> {
     ai,
     aiCalls: env.AI_CALLS,
     reviewerSecret: env.REVIEWER_GRANT_SECRET,
+    reviewers,
     requireRecordingAuth:
       env.REQUIRE_RECORDING_AUTH === undefined
         ? config.mode === "live"

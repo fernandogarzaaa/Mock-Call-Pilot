@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context, Hono } from "hono";
 import { bodyLimit } from "hono/body-limit";
+import type { Reviewer, ReviewerList } from "../config/reviewers.ts";
 import { transcriptionOutage } from "../harness/conversation.ts";
 import {
   appendAuditDurable,
@@ -87,8 +88,11 @@ import {
   hasAdminSession,
   rememberedGrant,
   rememberGrant,
+  reviewerSession,
+  type Staff,
   sameOrigin,
   startAdminSession,
+  startReviewerSession,
 } from "./access.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
@@ -123,6 +127,7 @@ import {
   INLINE_SCRIPT_HASHES,
   messagePage,
   recordingPage,
+  reviewerDashboardPage,
 } from "./views.ts";
 
 export interface AppDeps {
@@ -144,6 +149,7 @@ export interface AppDeps {
   adminCode?: string;
   generator?: DefinitionGenerator;
   reviewerSecret?: string;
+  reviewers?: ReviewerList;
   requireRecordingAuth?: boolean;
   practiceTurnsPerDay?: number;
   readinessProblems?: string[];
@@ -165,6 +171,8 @@ const SAVED_NOTICES: Record<string, string> = {
     "The new script is saved and switched off while the AI tests it with practice callers. Activate it again when that is done.",
   active: "Activated. Candidates with the code can open the link now.",
 };
+
+type Viewer = Staff | { role: "guest"; name: string } | { role: "anyone" };
 
 interface TurnResult {
   text: string;
@@ -192,6 +200,9 @@ const LIST_READS_AT_ONCE = 24;
 const MAX_UPLOAD_CHUNKS = 100;
 const CHUNK_BODY_LIMIT = 512 * 1024;
 const SCORE_WAIT_MS = 1500;
+const CALL_PATH = /^\/r\/[A-Za-z0-9_-]{22}$/;
+const callPath = (given: unknown): string | null =>
+  typeof given === "string" && CALL_PATH.test(given) ? given : null;
 const GRANT_TENANT = "rhino";
 const GRANT_REVISION = "r1";
 const AUDIO_URL_TTL_SEC = 3600;
@@ -488,6 +499,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const scorer = deps.scorer ?? new UnavailableScorer();
   const generator = deps.generator ?? new UnavailableGenerator();
   const adminCode = deps.adminCode ?? "";
+  const reviewers: Reviewer[] = deps.reviewers?.reviewers ?? [];
   const reviewerSecret = () => deps.reviewerSecret ?? process.env.REVIEWER_GRANT_SECRET ?? "";
   const recordingAuth = deps.requireRecordingAuth ?? config.mode === "live";
   const nowMs = () => now().getTime();
@@ -1376,6 +1388,11 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   });
 
   const isAdmin = (c: Context): boolean => hasAdminSession(c, adminCode, nowMs());
+  const staff = (c: Context): Staff | null => {
+    if (isAdmin(c)) return { role: "admin" };
+    const reviewer = reviewerSession(c, reviewers, nowMs());
+    return reviewer && { role: "reviewer", reviewer };
+  };
   const reviewerFor = (c: Context, id: string, token: string) => {
     const secret = reviewerSecret();
     if (!secret) return { ok: false as const, reason: "secret_unset" };
@@ -1390,24 +1407,30 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   };
   const denied = (c: Context, reason: string) => c.json({ error: "reviewer_denied", reason }, 403);
 
-  const reviewerGate = async (c: Context): Promise<{ reviewer: string | null } | Response> => {
+  const reviewerGate = async (c: Context): Promise<Viewer | Response> => {
     const id = c.req.param("id") ?? "";
-    if (isAdmin(c)) return { reviewer: "admin" };
+    const signedIn = staff(c);
+    if (signedIn) return signedIn;
     const presented = c.req.query("reviewer");
     const token = presented ?? rememberedGrant(c, id);
     if (token) {
       const check = reviewerFor(c, id, token);
-      if (check.ok) return { reviewer: check.grant.reviewer };
+      if (check.ok) return { role: "guest", name: check.grant.reviewer };
       if (presented || recordingAuth) return denied(c, check.reason);
     }
-    return recordingAuth ? denied(c, "auth_required") : { reviewer: null };
+    return recordingAuth ? denied(c, "auth_required") : { role: "anyone" };
   };
-  const auditRead = (id: string, reviewer: string, what: string) =>
-    appendAuditDurable(
+  const staffName = (who: Staff): string =>
+    who.role === "admin" ? "admin" : `${who.reviewer.name} (reviewer sign-in)`;
+  const auditRead = async (id: string, viewer: Viewer, what: string) => {
+    if (viewer.role === "anyone") return;
+    const actor = viewer.role === "guest" ? `${viewer.name} (review link)` : staffName(viewer);
+    await appendAuditDurable(
       storage,
-      { actor: reviewer, action: "read", sessionId: id, tenantId: GRANT_TENANT, detail: what },
+      { actor, action: "read", sessionId: id, tenantId: GRANT_TENANT, detail: what },
       nowMs(),
     );
+  };
 
   const firstFinal = async (state: SessionState): Promise<string | null> => {
     const claim = await finalClaim(storage, scopeOf(state), state.name);
@@ -1434,11 +1457,14 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           "Recording received",
           "This link is saved with the hiring team. Reviewers open it from their own review link or after signing in to admin.",
           demo,
+          reviewers.length > 0
+            ? { href: `/admin?next=/r/${id}`, text: "Hiring team: sign in to open it" }
+            : undefined,
         ),
         loaded.value.audio ? 200 : 202,
       );
     }
-    if (presented && access.reviewer && access.reviewer !== "admin") {
+    if (presented && access.role === "guest") {
       const check = reviewerFor(c, id, presented);
       if (check.ok) {
         rememberGrant(c, id, presented, (check.grant.expiresAt - Date.now()) / 1000);
@@ -1446,22 +1472,22 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       }
     }
     const status = await statusOf(loaded.value);
-    const admin = access.reviewer === "admin";
+    const signedIn = access.role === "admin" || access.role === "reviewer" ? access.role : null;
     if (status === "live") {
       const waiting = await messagePage("Call in progress", "Check back after the call.", demo);
       return c.html(waiting);
     }
-    if (status !== "finished" && !admin) {
+    if (status !== "finished" && !signedIn) {
       const text = "The call stopped before it was finished, so there is no recording.";
       return c.html(await messagePage("Call not finished", text, demo));
     }
-    if (access.reviewer) await auditRead(id, access.reviewer, "page");
+    await auditRead(id, access, "page");
     const card = await storage.getJson<ScoreCard>(scoreCardKey(id));
     return c.html(
-      await recordingPage(loaded.value, demo, card?.value ?? null, admin, {
+      await recordingPage(loaded.value, demo, card?.value ?? null, signedIn, {
         status,
         unscored: unscoredReason(loaded.value, card?.value ?? null, nowMs()),
-        sameNameId: admin && loaded.value.duplicateFinal ? await firstFinal(loaded.value) : null,
+        sameNameId: signedIn && loaded.value.duplicateFinal ? await firstFinal(loaded.value) : null,
       }),
     );
   });
@@ -1473,8 +1499,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
     if (!loaded) return c.notFound();
-    if (access.reviewer) await auditRead(id, access.reviewer, "scorecard");
-    if (access.reviewer === "admin") return c.json(loaded.value);
+    await auditRead(id, access, "scorecard");
+    if (access.role === "admin") return c.json(loaded.value);
     const { overrideHistory: _history, scoredBy: _model, humanOverride, ...card } = loaded.value;
     return c.json(
       humanOverride
@@ -1490,7 +1516,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<SessionState>(stateKey(id));
     if (!loaded?.value.audio) return c.notFound();
-    if (access.reviewer) await auditRead(id, access.reviewer, "audio");
+    await auditRead(id, access, "audio");
     return c.redirect(await storage.readUrl(loaded.value.audio.key, AUDIO_URL_TTL_SEC), 302);
   });
 
@@ -1501,7 +1527,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<SessionState>(stateKey(id));
     if (!loaded?.value.prospectAudio) return c.notFound();
-    if (access.reviewer) await auditRead(id, access.reviewer, "prospect-audio");
+    await auditRead(id, access, "prospect-audio");
     return c.redirect(
       await storage.readUrl(loaded.value.prospectAudio.key, AUDIO_URL_TTL_SEC),
       302,
@@ -1515,13 +1541,32 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!ID_PATTERN.test(id)) return c.notFound();
     const loaded = await storage.getJson<Transcript>(transcriptKey(id));
     if (!loaded) return c.notFound();
-    if (access.reviewer) await auditRead(id, access.reviewer, "transcript");
+    await auditRead(id, access, "transcript");
     return c.json(loaded.value);
   });
 
   // Admin: ingestion, activation and the reviewer dashboard. ADMIN_CODE gates all of
   // it; unset means the routes answer 503 and the candidate surface runs alone.
-  const adminGate = async (c: Context, given?: unknown) => {
+  const notAllowed = async (c: Context): Promise<Response> =>
+    c.html(
+      await messagePage(
+        "Not allowed",
+        "Your sign-in opens calls and makes review links. Ask an admin for anything else.",
+        demo,
+        { href: "/admin", text: "Back to the calls" },
+      ),
+      403,
+    );
+  const staffByCode = (given: unknown): Staff | null => {
+    if (adminOk(given)) return { role: "admin" };
+    const reviewer = reviewers.find(({ code }) => codeMatches(code, given));
+    return reviewer ? { role: "reviewer", reviewer } : null;
+  };
+  const staffGate = async (
+    c: Context,
+    given?: unknown,
+    next?: unknown,
+  ): Promise<Staff | Response> => {
     if (adminCode === "") {
       return c.html(
         await messagePage(
@@ -1535,7 +1580,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (c.req.method !== "GET" && !sameOrigin(c)) {
       return c.html(await messagePage("Not allowed", "Open admin and try again.", demo), 403);
     }
-    if (isAdmin(c)) return null;
+    const signedIn = staff(c);
+    if (signedIn && (signedIn.role === "admin" || given === undefined)) return signedIn;
     const ip = clientIp(c);
     if (limits.adminLocked(ip, Date.now())) {
       return c.html(
@@ -1544,17 +1590,25 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       );
     }
     if (given !== undefined) {
-      if (adminOk(given)) return null;
+      const opened = staffByCode(given);
+      if (opened) return opened;
       limits.wrongAdminCode(ip, Date.now());
     }
-    return c.html(await adminLoginPage(demo, given !== undefined), 403);
+    const form = { reviewers: reviewers.length > 0, next: callPath(next) };
+    return c.html(await adminLoginPage(demo, given !== undefined, form), 403);
+  };
+  const adminGate = async (c: Context, given?: unknown): Promise<Response | null> => {
+    const who = await staffGate(c, given);
+    if (who instanceof Response) return who;
+    return who.role === "admin" ? null : notAllowed(c);
   };
   app.post("/admin/login", adminLimit, async (c) => {
     const form = await readForm(c);
-    const gate = await adminGate(c, form.adminCode ?? "");
-    if (gate) return gate;
-    startAdminSession(c, adminCode, nowMs());
-    return c.redirect("/admin", 303);
+    const who = await staffGate(c, form.adminCode ?? "", form.next);
+    if (who instanceof Response) return who;
+    if (who.role === "admin") startAdminSession(c, adminCode, nowMs());
+    else startReviewerSession(c, who.reviewer, nowMs());
+    return c.redirect(callPath(form.next) ?? "/admin", 303);
   });
   app.post("/admin/logout", adminLimit, async (c) => {
     if (sameOrigin(c)) endAdminSession(c);
@@ -1634,10 +1688,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   };
 
   app.get("/admin", async (c) => {
-    const gate = await adminGate(c);
-    if (gate) return gate;
+    const who = await staffGate(c, undefined, c.req.query("next"));
+    if (who instanceof Response) return who;
+    const next = callPath(c.req.query("next"));
+    if (next) return c.redirect(next, 303);
+    if (who.role === "reviewer") {
+      return c.html(await reviewerDashboardPage(demo, who.reviewer.name, await sessionSummaries()));
+    }
     const { summaries, broken } = await definitionSummaries();
-    return c.html(await adminDashboardPage(demo, summaries, broken, await sessionSummaries()));
+    return c.html(
+      await adminDashboardPage(demo, summaries, broken, await sessionSummaries(), deps.reviewers),
+    );
   });
 
   const emptyCard = async (id: string): Promise<ScoreCard | null> => {
@@ -1709,16 +1770,17 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   const backToPage = (c: Context, path: string, body: Record<string, unknown>) =>
     (c.req.header("accept") ?? "").includes("text/html") ? c.redirect(path, 303) : c.json(body);
 
-  const sessionAction = async (c: Context) => {
+  const sessionAction = async (c: Context, open: "admin" | "staff" = "admin") => {
     const form = await readForm(c);
-    const gate = await adminGate(c, form.adminCode);
-    if (gate) return { stop: gate };
+    const who = await staffGate(c, form.adminCode);
+    if (who instanceof Response) return { stop: who };
+    if (open === "admin" && who.role !== "admin") return { stop: await notAllowed(c) };
     const id = c.req.param("id") ?? "";
     const loaded = ID_PATTERN.test(id) ? await storage.getJson<SessionState>(stateKey(id)) : null;
     if (!loaded) return { stop: await c.notFound() };
     const by = typeof form.by === "string" ? form.by.trim().slice(0, 80) : "";
     const note = typeof form.note === "string" ? form.note.trim().slice(0, 500) : "";
-    return { form, id, state: loaded.value, by, note };
+    return { form, id, state: loaded.value, by, note, who };
   };
 
   app.post("/admin/sessions/:id/retake", adminLimit, async (c) => {
@@ -1750,9 +1812,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
   });
 
   app.post("/admin/sessions/:id/grant", adminLimit, async (c) => {
-    const action = await sessionAction(c);
+    const action = await sessionAction(c, "staff");
     if ("stop" in action) return action.stop;
-    const { id, by, form } = action;
+    const { id, by, form, who } = action;
     const secret = reviewerSecret();
     if (!secret) return c.json({ error: "reviewer_secret_unset" }, 503);
     if (by === "") return c.json({ error: "grant_needs_reviewer" }, 422);
@@ -1771,7 +1833,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     await appendAuditDurable(
       storage,
       {
-        actor: "admin",
+        actor: staffName(who),
         action: "grant",
         sessionId: id,
         tenantId: GRANT_TENANT,
@@ -1781,7 +1843,12 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     );
     const url = `${recordingUrl(c, id)}?reviewer=${token}`;
     return (c.req.header("accept") ?? "").includes("text/html")
-      ? c.html(await messagePage("Review link", `For ${by}, ${days} days: ${url}`, demo))
+      ? c.html(
+          await messagePage("Review link", `For ${by}, ${days} days: ${url}`, demo, {
+            href: `/r/${id}`,
+            text: "Back to the call",
+          }),
+        )
       : c.json({ url, days });
   });
 

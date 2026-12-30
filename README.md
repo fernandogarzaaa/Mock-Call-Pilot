@@ -51,6 +51,21 @@ link shows the ScoreCard beside the recording. The shipped `demo-va` definition 
 runs on seeded probes, the scorecard reports itself unavailable, and generation is
 unavailable with the reason shown. Everything else works.
 
+### Give a reviewer their own sign-in
+
+A reviewer signs in at `/admin` with their own code. They see every call, open any candidate
+link, listen, read the transcript and score, and make review links for clients. They can't
+change a result, allow a retake, rescore, touch a client's setup or delete recordings. A new
+admin route is closed to them unless it uses `staffGate`, and a test tries every admin route.
+
+- **Add someone:** add `Name=code` to `REVIEWER_CODES` on the server and redeploy. Make each
+  code with `openssl rand -hex 16`. An entry with a code under 16 characters, or a name or
+  code used twice, can't sign in. The admin dashboard lists who can and which entries can't.
+- **Remove someone:** delete their entry and redeploy. That ends their session too, and nobody
+  else signs in again. Review links they already made work until they run out, at most 30 days.
+- A sign-in lasts seven days. The log names the reviewer for each recording opened and each
+  link made.
+
 ### Add a client end to end
 
 1. Set `ADMIN_CODE` (and `ANTHROPIC_API_KEY`) on the server. Open
@@ -216,6 +231,7 @@ Names only. Values go in the Render dashboard, never in the repo.
 | `DEEPGRAM_API_KEY` | when `TTS=deepgram` | Aura text-to-speech |
 | `SPEECH_SECRET` | live | signs spoken lines and practice state; without it a restart breaks calls in progress |
 | `REVIEWER_GRANT_SECRET` | live with the voice harness | signs review links |
+| `REVIEWER_CODES` | reviewer sign-in, off when empty | `Name=code` pairs, one per line or comma separated; see "Give a reviewer their own sign-in" |
 | `VOICE_HARNESS_DEFINITIONS` | voice harness | `pilot` and client ids, comma separated; clear it to roll back new calls |
 | `AI_CALLS` | AI calls, off when empty | client ids, comma separated, or `*`; a mock call pasted in `/admin` is then set up, tested, played and assessed by the AI from the script itself. Needs `ANTHROPIC_API_KEY`; the client does not also have to be in `VOICE_HARNESS_DEFINITIONS` |
 | `REQUIRE_RECORDING_AUTH` | optional | `0` opens recordings to anyone with the link; on by default in live mode |

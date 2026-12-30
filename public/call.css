@@ -1348,6 +1348,7 @@ main.admin tbody tr:last-child td {
   main.admin table {
     display: block;
     overflow-x: auto;
+    overflow-wrap: break-word;
   }
 }
 
