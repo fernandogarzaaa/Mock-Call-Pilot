@@ -10,6 +10,12 @@ export const NOT_SAVED_MESSAGE = "That turn could not be saved. Press Done to tr
 // Chrome and Safari record MP4 and its duration is readable; Chrome's WebM has none.
 const MIME_PREFERENCE = ["audio/mp4", "audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
 
+const PART_WAY_PREFERENCE = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
+
+export function pickPartWayMimeType(isTypeSupported) {
+  return PART_WAY_PREFERENCE.find((type) => isTypeSupported(type)) ?? null;
+}
+
 const EXTENSIONS = { "audio/mp4": "mp4", "audio/webm": "webm", "audio/ogg": "ogg" };
 
 /** The first supported recording type, or null when the browser supports none of them. */
@@ -449,7 +455,11 @@ export function createNoiseFloor(startDb = -52) {
 
 export const CUT_IN_AFTER_MS = 40_000;
 export const SILENCE_AFTER_MS = 9000;
+export const EARLY_AFTER_MS = 700;
+const EARLY_PER_TURN = 5;
+const QUIET_MARGIN_DB = 3;
 const GONE_QUIET_MS = 800;
+const HEARD_LATELY_MS = 5000;
 
 export function createEndpointer({
   marginDb = 10,
@@ -465,6 +475,7 @@ export function createEndpointer({
   let lastVoicedAt = null;
   let speakingSince = null;
   let quietMs = null;
+  const lately = [];
   const pauseFor = (spokenMs) => {
     if (spokenMs > 4000) return silenceMs + 400;
     return spokenMs < 1500 ? Math.min(silenceMs, 1000) : silenceMs;
@@ -473,8 +484,14 @@ export function createEndpointer({
     get lastVoicedAt() {
       return lastVoicedAt;
     },
+    loudestSince(time) {
+      return Math.max(...lately.filter((heard) => heard.at > time).map((heard) => heard.db));
+    },
     get thresholdDb() {
       return Math.min(LOUD_THRESHOLD_DB, Math.max(QUIET_THRESHOLD_DB, noise.db + marginDb));
+    },
+    get pausedMs() {
+      return inSpeech && speechMs >= minSpeechMs ? silenceMsRun : 0;
     },
     talkingMs(nowMs) {
       return inSpeech && lastVoicedAt === nowMs ? nowMs - speakingSince : 0;
@@ -496,6 +513,8 @@ export function createEndpointer({
     feed(db, nowMs, prospectSpeaking = false) {
       const dt = lastAt === null ? 100 : Math.max(0, nowMs - lastAt);
       lastAt = nowMs;
+      lately.push({ at: nowMs, db });
+      while (lately[0].at < nowMs - HEARD_LATELY_MS) lately.shift();
       noise.feed(db, nowMs);
       const threshold = this.thresholdDb;
       if (quietMs !== null) {
@@ -538,6 +557,22 @@ export function createEndpointer({
       return spokenMs >= minSpeechMs ? "speech_end" : "too_short";
     },
   };
+}
+
+export function earlyDue(turn, endpointer) {
+  if (!turn.partWay || turn.cutIn || (turn.earlyTries ?? 0) >= EARLY_PER_TURN) return false;
+  if (endpointer.pausedMs < EARLY_AFTER_MS) return false;
+  return turn.early?.voicedAt !== endpointer.lastVoicedAt;
+}
+
+export function earlyHolds(early, endpointer) {
+  if (!early?.sent) return false;
+  if (early.voicedAt !== endpointer.lastVoicedAt) return false;
+  return endpointer.loudestSince(early.heardUntil) < endpointer.thresholdDb - QUIET_MARGIN_DB;
+}
+
+export function coversSpeech(audioMs, startedAt, voicedAt) {
+  return audioMs >= voicedAt - startedAt + PREROLL_MS;
 }
 
 export function lineWaitCapMs(text) {

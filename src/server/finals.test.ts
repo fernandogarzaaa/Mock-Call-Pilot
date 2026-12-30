@@ -1033,14 +1033,16 @@ describe("feedback and readiness", () => {
     const practice = (await (await app.request("/api/practice", json({ code: CODE }))).json()) as {
       state: unknown;
     };
-    const turn = () => {
+    const turn = (path = "/api/practice/turn") => {
       const form = new FormData();
+      form.append("early", "head-start-1");
       form.append("audio", new Blob(["hello"], { type: "audio/webm" }), "t.webm");
       form.append("clientMs", "1");
       form.append("code", CODE);
       form.append("state", JSON.stringify(practice.state));
-      return app.request("/api/practice/turn", { method: "POST", body: form });
+      return app.request(path, { method: "POST", body: form });
     };
+    expect((await turn("/api/practice/early")).status).toBe(204);
     expect((await turn()).status).toBe(200);
     expect((await turn()).status).toBe(429);
   });

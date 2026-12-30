@@ -172,6 +172,11 @@ export interface TurnManifestEntry {
     turnMs?: number;
     sttMs?: number;
     replyMs?: number;
+    headStartMs?: number;
+    firstWordsMs?: number;
+    saveMs?: number;
+    voiceWaitMs?: number;
+    serverMs?: number;
     voiceMs?: number;
     falseEndpoint?: boolean;
     bargeInStopMs?: number;

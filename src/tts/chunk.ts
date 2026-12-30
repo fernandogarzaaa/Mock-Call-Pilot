@@ -29,7 +29,7 @@ export function sentencesOf(text: string): string[] {
   return sentences;
 }
 
-const LEAD_MIN_CHARS = 25;
+export const LEAD_MIN_CHARS = 25;
 
 export function splitSpeechText(
   text: string,

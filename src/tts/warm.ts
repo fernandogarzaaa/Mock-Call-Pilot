@@ -34,7 +34,7 @@ export function warmLines(
   return [...lines];
 }
 
-const MAX_CALL_LINES = 20;
+const MAX_CALL_LINES = 40;
 
 export function callLines(def: InterviewDefinition): string[] {
   const { harness } = def;
@@ -57,6 +57,8 @@ export function callLines(def: InterviewDefinition): string[] {
       : [def.closing]),
     ...cutInLines(def),
     ...silenceLines(def),
+    ...(harness?.facts?.map((fact) => fact.line) ?? []),
+    ...required.flatMap((objection) => objection.again.slice(0, 1)),
   ];
   const scripted = scriptedLines(def);
   const chunks = likely

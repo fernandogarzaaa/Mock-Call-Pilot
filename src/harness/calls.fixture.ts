@@ -52,14 +52,16 @@ export interface CallResult {
   invite: "confirmed" | "mentioned" | "none";
 }
 
+const PITCHED_AFTER = 2;
+
 export async function runCall({ definitions }: CallSet, call: SimulatedCall): Promise<CallResult> {
   const def = definitions.get(call.definition);
   if (!def) throw new Error(`no definition ${call.definition}`);
   const { drifting } = call;
   const model: Interviewer = drifting
     ? {
-        next: async ({ grounding = "" }) => ({
-          text: drifting,
+        next: async ({ grounding = "", recentTurns }) => ({
+          text: recentTurns.length > PITCHED_AFTER ? drifting : "none",
           action: grounding.startsWith("VERDICT") ? "next_question" : "follow_up",
         }),
       }
