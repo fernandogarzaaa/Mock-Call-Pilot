@@ -9,7 +9,7 @@ import {
 } from "../interviewer/engine.ts";
 import type { InterviewProgress } from "../types/index.ts";
 import { loadCalls, SYNTHETIC_CALLS } from "./calls.fixture.ts";
-import { transcriptionOutage } from "./conversation.ts";
+import { stripUncertaintyFiller, transcriptionOutage } from "./conversation.ts";
 
 const { definitions } = loadCalls(SYNTHETIC_CALLS);
 const boats = definitions.get("test-boats-sdr") as InterviewDefinition;
@@ -48,6 +48,40 @@ async function hears(
   return interviewTurnStep(def, state, { text }, 1000, interviewer);
 }
 const says = async (...args: Parameters<typeof hears>) => (await hears(...args)).displayText;
+
+describe("uncertainty filler after a real answer", () => {
+  it("strips the Prod36 concern lead so the bank line is not doubled", () => {
+    expect(
+      stripUncertaintyFiller(
+        "I don't know, whatever matters for a crew hauling on county roads, I guess. Keep it short, I won't read a novel.",
+      ),
+    ).toBe(
+      "Whatever matters for a crew hauling on county roads. Keep it short, I won't read a novel.",
+    );
+  });
+
+  it("strips the Prod36 confirm tail", () => {
+    expect(
+      stripUncertaintyFiller(
+        "Whoa, hold on now. I didn't agree to Thursday or anything else, so don't go sending invites I never said yes to. Yeah, I don't know. I'm not sure about that.",
+      ),
+    ).toBe(
+      "Whoa, hold on now. I didn't agree to Thursday or anything else, so don't go sending invites I never said yes to.",
+    );
+  });
+
+  it("keeps a genuine unknown when nothing else is said", () => {
+    expect(stripUncertaintyFiller("I don't know.")).toBe("I don't know.");
+    expect(stripUncertaintyFiller("I'm not sure about that one.")).toBe(
+      "I'm not sure about that one.",
+    );
+  });
+
+  it("keeps substantive uncertainty about a named thing", () => {
+    const text = "I don't know what that misses, honestly. We hardly look at it.";
+    expect(stripUncertaintyFiller(text)).toBe(text);
+  });
+});
 
 describe("once the meeting is agreed", () => {
   it.each([
