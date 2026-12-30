@@ -191,6 +191,10 @@ export class ScriptScorer implements Scorer {
     this.#others = others;
   }
 
+  get model(): string | undefined {
+    return this.#others.model;
+  }
+
   async score(
     def: InterviewDefinition,
     turns: CallTurn[],

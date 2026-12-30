@@ -173,6 +173,9 @@ async function openCall({
     lineMs: noise === "pausing" ? 400 : 1500,
     mics: 0,
     wired: [],
+    steady: [],
+    heardMs: 0,
+    hiccup: null,
     voiceFailures: 0,
     silences: 0,
     sent: [],
@@ -230,6 +233,12 @@ async function openCall({
       return node({ connect: (to) => wired.push(to.stream?.kind ?? "speakers") });
     };
     createDelay = () => node({ delayTime: { value: 0 } });
+    createConstantSource = () =>
+      node({
+        offset: { value: 1 },
+        connect: (to) => room.steady.push(to.stream.kind),
+        start() {},
+      });
     createMediaStreamDestination = () => node({ stream: { kind: kinds.shift() } });
   }
   const makeNoise = () => {
@@ -245,6 +254,7 @@ async function openCall({
       setTimeout(() => this.dispatchEvent(new Event("playing")), 40);
       this.end = setTimeout(() => {
         room.playing--;
+        room.heardMs += room.lineMs;
         this.end = null;
         this.dispatchEvent(new Event("ended"));
       }, room.lineMs + 40);
@@ -260,9 +270,10 @@ async function openCall({
     decodeAudioData = async (bytes) => {
       const kind = bytes.byteLength === 600_000 ? "mix" : "prospect";
       const wired = room.wired.every((to) => to.includes(kind));
+      const seconds = kind === "mix" || room.steady.includes(kind) ? 60 : room.heardMs / 1000;
       return {
-        duration: 60,
-        getChannelData: () => new Float32Array(8000 * 60).fill(wired ? trackLevel : 0.01),
+        duration: seconds,
+        getChannelData: () => new Float32Array(8000 * seconds).fill(wired ? trackLevel : 0.01),
       };
     };
   }
@@ -324,6 +335,14 @@ async function openCall({
       await new Promise((done) => setTimeout(done, room.slowLines));
     }
     if (room.offline) throw new TypeError("network");
+    if (room.hiccup && url.endsWith(room.hiccup.url)) {
+      const { status } = room.hiccup;
+      room.hiccup = null;
+      if (status === 429) return new Response("Rate exceeded.", { status });
+      const { headers } = await app.request(url, init);
+      const body = new ReadableStream({ start: (cut) => cut.error(new TypeError("cut off")) });
+      return new Response(body, { headers });
+    }
     if (room.refusesEnd && url.endsWith("/end")) return new Response("", { status: 403 });
     if (room.refuses && url.endsWith("/turn")) {
       const [status, error] = room.refuses;
@@ -506,6 +525,45 @@ describe("a final call in the browser client", () => {
     expect(audio.bytes.byteLength).toBe(600_000);
     expect(call.room.requests.filter((url) => url.includes("/chunks/")).length).toBe(4);
   }, 30_000);
+
+  it("keeps every line in its place in the prospect's own recording, through the silences", async () => {
+    const call = await openCall();
+    await call.speak(PITCH, 2500);
+    await call.quiet();
+    await call.wait(8000);
+    await call.speak(ANSWER, 2500);
+    await call.quiet();
+    await call.press("End Call");
+    await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+    const state = await call.saved();
+    expect(state.voice.map((line) => line.status)).toEqual(["played", "played", "played"]);
+    expect(state.recordingCheck.silentTurns).toEqual([]);
+    expect(state.harnessIncompleteReasons).toEqual([]);
+  }, 30_000);
+
+  it.each([
+    ["a line", "a busy host", "/api/speech", 429],
+    ["a line", "a reply cut off halfway", "/api/speech", 200],
+    ["an answer", "a busy host", "/turn", 429],
+    ["an answer", "a reply cut off halfway", "/turn", 200],
+  ])(
+    "sends for %s again by itself after %s, and the receipt stays whole",
+    async (_what, _why, url, status) => {
+      const call = await openCall();
+      call.room.hiccup = { url, status };
+      await call.speak(PITCH, 2500);
+      await call.until(() => call.room.playing === 1, "the reply");
+      await call.quiet();
+      expect(call.room.hiccup).toBe(null);
+      await call.press("End Call");
+      await call.until(() => call.root.textContent.includes("Call complete"), "the last screen");
+      const state = await call.saved();
+      expect(state.voice.map((line) => line.status)).toEqual(["played", "played"]);
+      expect(state.harnessIncompleteReasons).toEqual([]);
+      expect(state.line).toBe("held");
+    },
+    30_000,
+  );
 
   it("measures the wait from the candidate's last sound, with each part of it", async () => {
     const call = await openCall();

@@ -68,12 +68,15 @@ export interface ScoreCard {
   humanOverride?: HumanOverride;
   overrideHistory?: HumanOverride[];
   definitionRevision?: string;
+  /** The model that wrote this card, so cards from different servers can be told apart. */
+  scoredBy?: string;
   meeting?: Meeting | null;
   heldFor?: Verdict["heldFor"];
   transcriptConfidence?: number | null;
 }
 
 export interface Scorer {
+  readonly model?: string;
   score(def: InterviewDefinition, turns: CallTurn[], facts?: CallFacts | null): Promise<ScoreCard>;
 }
 

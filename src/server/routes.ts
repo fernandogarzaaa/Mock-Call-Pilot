@@ -673,7 +673,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const own = state.interview ? await store.get(state.interview.definitionId) : null;
     return own ? registry.codeOpens(own.accessCodeHash, given) : false;
   };
-  app.get("/readyz", (c) => {
+  // Cloud Run keeps some paths that end in z for itself, so the same answer is on /ready too.
+  app.on("GET", ["/readyz", "/ready"], (c) => {
     const problems = deps.readinessProblems ?? [];
     return problems.length > 0
       ? c.json({ ready: false, problems }, 503)
@@ -1474,7 +1475,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (!loaded) return c.notFound();
     if (access.reviewer) await auditRead(id, access.reviewer, "scorecard");
     if (access.reviewer === "admin") return c.json(loaded.value);
-    const { overrideHistory: _history, humanOverride, ...card } = loaded.value;
+    const { overrideHistory: _history, scoredBy: _model, humanOverride, ...card } = loaded.value;
     return c.json(
       humanOverride
         ? { ...card, humanOverride: { recommendation: humanOverride.recommendation } }

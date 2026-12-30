@@ -10,6 +10,7 @@ import {
   fetchWithin,
   formatRemaining,
   HEARD_DB,
+  hostTurnedAway,
   initials,
   lineWaitCapMs,
   meterFraction,
@@ -51,6 +52,7 @@ const LINE_GAP_MS = 5000;
 const RETRY_CAP_MS = 30_000;
 const SAVE_TIMEOUT_MS = 120_000;
 const BUSY_WAIT_MS = 20_000;
+const SPEECH_TRIES = 4;
 const QUIET_TURN = "We did not hear you in that turn. Check that your microphone is not muted.";
 const LOST_PRACTICE = "Connection lost. Press Done to send that turn again, or Redo to start over.";
 const LOST_TYPED = "Connection lost. Press Send to send that turn again, or Redo to start over.";
@@ -1034,6 +1036,11 @@ async function requestMic(deviceId) {
     state.mixDest = state.audioCtx.createMediaStreamDestination();
     state.mixStream = state.mixDest.stream;
     state.prospectDest = state.audioCtx.createMediaStreamDestination();
+    // A recorder skips time while nothing feeds its stream, which slides later lines out of place.
+    const steady = state.audioCtx.createConstantSource();
+    steady.offset.value = 0;
+    steady.connect(state.prospectDest);
+    steady.start();
     const preroll = state.audioCtx.createDelay(1);
     preroll.delayTime.value = PREROLL_MS / 1000;
     const turnDest = state.audioCtx.createMediaStreamDestination();
@@ -1382,29 +1389,33 @@ async function fetchSpeech(text, token, index) {
   if (state.screen === "call" && state.id) form.append("session", state.id);
   if (cfg.voiceHarness) form.append("lead", "1");
   if (cfg.definitionId) form.append("definition", cfg.definitionId);
-  let response;
-  for (let attempt = 0; !response; attempt++) {
-    try {
-      response = await fetchWithin(TURN_TIMEOUT_MS)("/api/speech", {
-        method: "POST",
-        body: form,
-      });
-    } catch {
-      if (attempt === 2) throw new Error("network");
-      await sleep(500 * (attempt + 1));
-    }
-    if (response?.status >= 500 && attempt < 2) {
-      response = undefined;
-      await sleep(500 * (attempt + 1));
-    }
+  for (let attempt = 1; ; attempt++) {
+    const { failure, lasting, ...line } = await askForSpeech(form);
+    if (!failure) return line;
+    if (lasting || attempt === SPEECH_TRIES) throw new Error(failure);
+    await sleep(500 * attempt);
   }
-  if (!response.ok) {
-    const body = await response.json().catch(() => null);
-    throw new Error(voiceErrorCode(response.status, body?.detail));
+}
+
+async function askForSpeech(form) {
+  try {
+    const response = await fetchWithin(TURN_TIMEOUT_MS)("/api/speech", {
+      method: "POST",
+      body: form,
+    });
+    if (!response.ok) {
+      const body = await response.json().catch(() => null);
+      return {
+        failure: voiceErrorCode(response.status, body?.detail),
+        lasting: !hostTurnedAway(response),
+      };
+    }
+    const blob = await response.blob().catch(() => null);
+    if (!blob || blob.size === 0) return { failure: "empty_audio" };
+    return { blob, chunks: Number(response.headers.get("x-speech-chunks")) };
+  } catch {
+    return { failure: "network" };
   }
-  const blob = await response.blob().catch(() => null);
-  if (!blob || blob.size === 0) throw new Error("empty_audio");
-  return { blob, chunks: Number(response.headers.get("x-speech-chunks")) };
 }
 
 async function playBlob(blob, onPlaying, onInterrupt) {
@@ -1791,7 +1802,7 @@ async function submitPending() {
     await submitPending();
   } else {
     state.lineLost = true;
-    state.outage = status === 0 || status >= 500;
+    state.outage = status < 400 || status >= 500 || (status === 429 && !body?.error);
     if (state.outage) retryLater();
     else state.retryAt = null;
     setStatus(next.message);
@@ -1834,7 +1845,7 @@ async function sendLastWords() {
     form,
     2,
   ).catch(() => null);
-  if (!response || response.status >= 500) state.lineLost = true;
+  if (!response || hostTurnedAway(response)) state.lineLost = true;
 }
 
 async function beginFinish(reason) {

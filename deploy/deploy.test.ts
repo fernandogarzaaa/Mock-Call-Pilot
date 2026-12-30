@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { readinessProblems } from "../src/config/readiness.ts";
 
 const run = promisify(execFile);
 const dirs: string[] = [];
@@ -24,6 +25,7 @@ case "$*" in
     ;;
   *"versions add"*) echo "stdin $(cat)" >> "$STUB_LOG" ;;
 esac
+[ -n "$STUB_FAILS" ] && case "$*" in *"$STUB_FAILS"*) exit 7 ;; esac
 case "$*" in
   "secrets describe "*) name=$3; case " $STUB_SECRETS " in *" $name "*) exit 0 ;; *) exit 1 ;; esac ;;
   "iam service-accounts describe "*) [ "$STUB_SA_EXISTS" = "1" ] ;;
@@ -45,6 +47,7 @@ interface Scenario {
   serviceAccountExists?: boolean;
   bucketExists?: boolean;
   httpCode?: string;
+  fails?: string;
 }
 
 interface Outcome {
@@ -54,12 +57,18 @@ interface Outcome {
   calls: string[];
 }
 
-const SECRET_NAMES = ["anthropic-key", "elevenlabs-key", "access-code"];
-const SECRET_ENV = {
-  ANTHROPIC_API_KEY: "sk-ant-TESTVALUE",
-  ELEVENLABS_API_KEY: "el-TESTVALUE",
-  ACCESS_CODE: "code-TESTVALUE",
-};
+const SECRET_NAMES = [
+  "ANTHROPIC_API_KEY",
+  "DEEPGRAM_API_KEY",
+  "GROQ_API_KEY",
+  "ACCESS_CODE",
+  "ADMIN_CODE",
+  "SPEECH_SECRET",
+  "REVIEWER_GRANT_SECRET",
+];
+const SECRET_ENV: Record<string, string> = Object.fromEntries(
+  SECRET_NAMES.map((name) => [name, `${name}-TESTVALUE`]),
+);
 
 async function deploy(scenario: Scenario = {}): Promise<Outcome> {
   const dir = await mkdtemp(join(tmpdir(), "mock-call-deploy-"));
@@ -88,6 +97,9 @@ async function deploy(scenario: Scenario = {}): Promise<Outcome> {
     STUB_SA_EXISTS: scenario.serviceAccountExists ? "1" : "0",
     STUB_BUCKET_EXISTS: scenario.bucketExists ? "1" : "0",
     STUB_HTTP_CODE: scenario.httpCode ?? "200",
+    STUB_FAILS: scenario.fails ?? "",
+    VOICE_HARNESS_DEFINITIONS: "acme-sdr,other-sdr",
+    GIT_COMMIT: "abc123",
     ...(scenario.env ?? SECRET_ENV),
   };
   const args = scenario.args ?? ["my-project", "us-central1", "demo"];
@@ -117,20 +129,65 @@ describe("deploy.sh", () => {
     expect(o.stdout).toContain("deployed: https://mock-call-abc.a.run.app");
 
     const [deployCall] = find(o, "run deploy");
-    expect(deployCall).toContain("mock-call --source . --region us-central1");
+    expect(deployCall).toContain("mock-call-pilot --source . --region us-central1");
     expect(deployCall).toContain(
       "--service-account mock-call-run@my-project.iam.gserviceaccount.com",
     );
     expect(deployCall).toContain("--allow-unauthenticated");
     expect(deployCall).toContain("--concurrency 40");
-    expect(deployCall).toContain("--max-instances 5");
     expect(deployCall).toContain(
-      "--set-env-vars MODE=demo,STORAGE=gcs,BUCKET=my-project-mock-call-sessions,STT=scribe,PICKER=claude,SCRIBE_MODEL=scribe_v1",
+      "--set-env-vars ^@^MODE=demo@STORAGE=gcs@BUCKET=my-project-mock-call-sessions@STT=deepgram@TTS=deepgram@PROSPECT=generative@VOICE_HARNESS_DEFINITIONS=acme-sdr,other-sdr@GIT_COMMIT=abc123",
     );
     expect(deployCall).toContain(
-      "--set-secrets ANTHROPIC_API_KEY=anthropic-key:latest,ELEVENLABS_API_KEY=elevenlabs-key:latest,ACCESS_CODE=access-code:latest",
+      `--set-secrets ${SECRET_NAMES.map((name) => `${name}=${name}:latest`).join(",")}`,
     );
     expect(deployCall).not.toContain("PUBLIC_URL");
+  });
+
+  it("runs one server whose CPU stays on after a request, so scoring can finish", async () => {
+    const [deployCall] = find(await deploy({ retentionDays: 30 }), "run deploy");
+    expect(deployCall).toContain("--no-cpu-throttling");
+    expect(deployCall).toContain("--min-instances 0 --max-instances 1");
+  });
+
+  it("gives the server every setting a live one needs", async () => {
+    const o = await deploy({ args: ["my-project", "us-central1", "live"], retentionDays: 30 });
+    const [deployCall] = find(o, "run deploy");
+    const vars = /--set-env-vars \^@\^(\S+)/.exec(deployCall ?? "")?.[1]?.split("@") ?? [];
+    const env = Object.fromEntries(vars.map((pair) => pair.split("=") as [string, string]));
+    expect(readinessProblems({ ...env, ...SECRET_ENV })).toEqual([]);
+  });
+
+  it("names the project in every gcloud command", async () => {
+    for (const bucketExists of [true, false]) {
+      const o = await deploy({ retentionDays: 30, bucketExists });
+      for (const call of gcloudCalls(o)) {
+        expect(call).toMatch(/--project my-project|projects \S+ my-project/);
+      }
+    }
+  });
+
+  it("stops at the first step that fails, before the deploy", async () => {
+    const o = await deploy({ retentionDays: 30, fails: "services enable" });
+    expect(o.code).not.toBe(0);
+    expect(gcloudCalls(o)).toHaveLength(1);
+  });
+
+  it("with MODE=live, refuses to guess which calls are hands free", async () => {
+    const o = await deploy({
+      args: ["my-project", "us-central1", "live"],
+      retentionDays: 30,
+      env: { ...SECRET_ENV, VOICE_HARNESS_DEFINITIONS: "" },
+    });
+    expect(o.code).toBe(1);
+    expect(o.stderr).toContain("VOICE_HARNESS_DEFINITIONS");
+    expect(gcloudCalls(o)).toEqual([]);
+  });
+
+  it("closes a bucket that already exists to the public", async () => {
+    const o = await deploy({ retentionDays: 30, bucketExists: true });
+    const [update] = find(o, "storage buckets update");
+    expect(update).toContain("--uniform-bucket-level-access --public-access-prevention");
   });
 
   it("enables the five APIs", async () => {
@@ -162,9 +219,13 @@ describe("deploy.sh", () => {
   it("applies a deletion rule for the configured retention", async () => {
     const o = await deploy({ retentionDays: 45 });
     expect(find(o, "storage buckets update")[0]).toContain("gs://my-project-mock-call-sessions");
-    expect(find(o, "lifecycle ")).toEqual([
-      'lifecycle {"rule":[{"action":{"type":"Delete"},"condition":{"age":45}}]}',
-    ]);
+    const [rule] = find(o, "lifecycle ").map((call) => JSON.parse(call.slice(10)).rule[0]);
+    expect(rule.action).toEqual({ type: "Delete" });
+    expect(rule.condition.age).toBe(45);
+    expect(rule.condition.matchesPrefix).toContain("sessions/");
+    expect(rule.condition.matchesPrefix.some((p: string) => "definitions/".startsWith(p))).toBe(
+      false,
+    );
   });
 
   it("with MODE=live and no retention, exits 1 before any gcloud call", async () => {
@@ -177,7 +238,7 @@ describe("deploy.sh", () => {
   it("with MODE=live and retention set, deploys with MODE=live", async () => {
     const o = await deploy({ args: ["my-project", "us-central1", "live"], retentionDays: 30 });
     expect(o.code).toBe(0);
-    expect(find(o, "run deploy")[0]).toContain("MODE=live,");
+    expect(find(o, "run deploy")[0]).toContain("MODE=live@");
   });
 
   it("with MODE=demo and no retention, warns and sets no rule", async () => {
@@ -199,10 +260,10 @@ describe("deploy.sh", () => {
     const o = await deploy({
       retentionDays: 30,
       env: { ANTHROPIC_API_KEY: "sk-ant-TESTVALUE", ACCESS_CODE: "code-TESTVALUE" },
-      existingSecrets: ["anthropic-key", "access-code"],
+      existingSecrets: SECRET_NAMES.filter((name) => name !== "DEEPGRAM_API_KEY"),
     });
     expect(o.code).toBe(1);
-    expect(o.stderr).toContain("ELEVENLABS_API_KEY");
+    expect(o.stderr).toContain("DEEPGRAM_API_KEY");
     expect(o.stderr).not.toContain("ANTHROPIC_API_KEY");
     expect(find(o, "secrets create")).toEqual([]);
     expect(find(o, "secrets versions add")).toEqual([]);
@@ -219,19 +280,15 @@ describe("deploy.sh", () => {
   it("creates missing secrets and adds each value as a version over stdin, not argv", async () => {
     const o = await deploy({ retentionDays: 30 });
     expect(find(o, "secrets create").map((c) => c.split(" ")[3])).toEqual(SECRET_NAMES);
-    expect(find(o, "secrets versions add")).toHaveLength(3);
-    expect(find(o, "stdin ")).toEqual([
-      "stdin sk-ant-TESTVALUE",
-      "stdin el-TESTVALUE",
-      "stdin code-TESTVALUE",
-    ]);
+    expect(find(o, "secrets versions add")).toHaveLength(SECRET_NAMES.length);
+    expect(find(o, "stdin ")).toEqual(SECRET_NAMES.map((name) => `stdin ${name}-TESTVALUE`));
     for (const call of gcloudCalls(o)) expect(call).not.toContain("TESTVALUE");
   });
 
   it("adds a new version to a secret that exists when its key is set", async () => {
     const o = await deploy({ retentionDays: 30, existingSecrets: SECRET_NAMES });
     expect(find(o, "secrets create")).toEqual([]);
-    expect(find(o, "secrets versions add")).toHaveLength(3);
+    expect(find(o, "secrets versions add")).toHaveLength(SECRET_NAMES.length);
   });
 
   it("creates the service account when missing and binds its roles", async () => {
@@ -268,21 +325,21 @@ describe("deploy.sh", () => {
     for (const call of gcloudCalls(o)) expect(call).not.toMatch(/\b(delete|remove|destroy)\b/);
   });
 
-  it("checks /healthz without credentials", async () => {
+  it("checks /ready without credentials", async () => {
     const o = await deploy({ retentionDays: 30 });
     const [check] = find(o, "curl ");
-    expect(check).toContain("https://mock-call-abc.a.run.app/healthz");
+    expect(check).toContain("https://mock-call-abc.a.run.app/ready");
     expect(check).not.toMatch(/authorization|identity-token|-H /i);
   });
 
-  it("exits 1 and names the organization policy when /healthz answers 403", async () => {
+  it("exits 1 and names the organization policy when /ready answers 403", async () => {
     const o = await deploy({ retentionDays: 30, httpCode: "403" });
     expect(o.code).toBe(1);
     expect(o.stderr).toContain("iam.allowedPolicyMemberDomains");
     expect(find(o, "run deploy")).toHaveLength(1);
   });
 
-  it("exits 1 when /healthz answers anything but 200", async () => {
+  it("exits 1 when /ready answers anything but 200", async () => {
     const o = await deploy({ retentionDays: 30, httpCode: "500" });
     expect(o.code).toBe(1);
     expect(o.stderr).toContain("500");

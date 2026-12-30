@@ -227,4 +227,5 @@ No public R2 URL is needed: a signed-in reviewer is sent to a presigned link tha
 Demo mode needs only the R2 variables and `ACCESS_CODE`. Recordings need R2 even in demo
 mode, because Render's free disk is wiped on every restart and sleep.
 
-`deploy/deploy.sh` (Google Cloud) is the superseded deploy path and is not used.
+`deploy/deploy.sh` deploys the same app to Google Cloud Run, beside Render. It runs one server
+with its CPU always on. `MODE=live` needs `VOICE_HARNESS_DEFINITIONS` set.

@@ -387,12 +387,12 @@ export class ClaudeInterviewer implements Interviewer {
  *  the end-of-call path never fails because scoring did. */
 export class ClaudeScorer implements Scorer {
   readonly #client: GeneratorClient;
-  readonly #model: string;
+  readonly model: string;
   readonly #effort: string;
 
   constructor(client: GeneratorClient, model: string, effort: string) {
     this.#client = client;
-    this.#model = model;
+    this.model = model;
     this.#effort = effort;
   }
 
@@ -405,7 +405,7 @@ export class ClaudeScorer implements Scorer {
     try {
       raw = await askJson(
         this.#client,
-        this.#model,
+        this.model,
         this.#effort,
         scorerSystemPrompt(def),
         scorerUserMessage(def, turns, facts),
