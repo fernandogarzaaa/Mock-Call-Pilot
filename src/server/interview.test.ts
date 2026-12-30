@@ -51,6 +51,7 @@ async function harness(scorer?: Scorer) {
     definitions: new Map([[def.id, def]]),
     interviewer: new FakeInterviewer(),
     scorer,
+    adminCode: "admin-secret",
   });
   return { app, def };
 }
@@ -135,11 +136,17 @@ describe("interview mode routes", () => {
     const transcriptBody = (await transcript.json()) as { definitionId?: string };
     expect(transcriptBody.definitionId).toBe("demo-va");
 
-    const card = await app.request(`/r/${session.id}/scorecard.json`);
+    const login = await app.request("/admin/login", {
+      method: "POST",
+      body: new URLSearchParams({ adminCode: "admin-secret" }),
+    });
+    const headers = { cookie: (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "" };
+    expect((await app.request(`/r/${session.id}/scorecard.json`)).status).toBe(404);
+    const card = await app.request(`/r/${session.id}/scorecard.json`, { headers });
     expect(card.status).toBe(200);
     expect(((await card.json()) as ScoreCard).overallScore).toBe(8);
 
-    const review = await app.request(`/r/${session.id}`);
+    const review = await app.request(`/r/${session.id}`, { headers });
     const reviewHtml = await review.text();
     expect(reviewHtml).toContain("Interview recording");
     expect(reviewHtml).toContain("Scorecard");

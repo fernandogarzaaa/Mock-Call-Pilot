@@ -684,7 +684,7 @@ describe("who can open a recording", () => {
     }
   });
 
-  it("opens page, audio and scorecard for a review link, for that call only", async () => {
+  it("opens page and audio, and no scorecard, for a review link, for that call only", async () => {
     const { app, clock, storage } = await harness();
     const call = await booked(app);
     await end(app, call.id, endForm(call.turns));
@@ -699,9 +699,11 @@ describe("who can open a recording", () => {
     const set = opened.headers.get("set-cookie") ?? "";
     expect(set).toMatch(/HttpOnly; SameSite=Lax/);
     const headers = { cookie: set.split(";")[0] ?? "" };
-    expect(await (await app.request(`/r/${call.id}`, { headers })).text()).toContain("Scorecard");
+    const shown = await (await app.request(`/r/${call.id}`, { headers })).text();
+    expect(shown).toContain(BOOKING[0]);
+    expect(shown).not.toContain("Scorecard");
     expect((await app.request(`/r/${call.id}/audio`, { headers })).status).toBe(302);
-    expect((await app.request(`/r/${call.id}/scorecard.json`, { headers })).status).toBe(200);
+    expect((await app.request(`/r/${call.id}/scorecard.json`, { headers })).status).toBe(404);
     expect((await app.request(`/r/${other.id}/audio`, { headers })).status).toBe(403);
     const tampered = `${link.pathname}?reviewer=${link.searchParams.get("reviewer")}x`;
     expect((await app.request(tampered)).status).toBe(403);
@@ -727,9 +729,9 @@ describe("who can open a recording", () => {
     );
     const reads = audit?.value.entries.filter((entry) => entry.action === "read") ?? [];
     expect(new Set(reads.map((entry) => entry.detail))).toEqual(
-      new Set(["page", "audio", "prospect-audio", "transcript", "scorecard"]),
+      new Set(["page", "audio", "prospect-audio", "transcript"]),
     );
-    expect(reads.length).toBe(13);
+    expect(reads.length).toBe(10);
     expect(clock.now).toBe(START);
   });
 
