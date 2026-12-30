@@ -91,11 +91,13 @@ export class RequestLimits {
   };
   readonly #unknownClient = new WindowLimiter(600, MINUTE);
   readonly #practiceDay: WindowLimiter;
+  readonly #headStartDay: WindowLimiter;
   readonly #wrongCodes = new WindowLimiter(15, 10 * MINUTE);
   readonly #wrongAdmin = new WindowLimiter(50, 10 * MINUTE);
 
   constructor(practiceTurnsPerDay = 5000) {
     this.#practiceDay = new WindowLimiter(practiceTurnsPerDay, DAY);
+    this.#headStartDay = new WindowLimiter(2 * practiceTurnsPerDay, DAY);
   }
 
   allow(ip: string | null, path: string, now: number): boolean {
@@ -107,6 +109,10 @@ export class RequestLimits {
 
   allowPracticeTurn(now: number): boolean {
     return this.#practiceDay.hit("all", now);
+  }
+
+  allowPracticeHeadStart(now: number): boolean {
+    return !this.#practiceDay.full("all", now) && this.#headStartDay.hit("all", now);
   }
 
   codeLocked(ip: string | null, now: number): boolean {

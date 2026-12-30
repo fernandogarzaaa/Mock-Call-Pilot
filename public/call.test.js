@@ -1505,6 +1505,18 @@ describe("a head start on the reply", () => {
     expect(turns[1].candidateText).toBe(`${PITCH} Right?`);
   }, 30_000);
 
+  it("listens to the whole recording again when something soft was said just before the early reply", async () => {
+    const call = await openCall({ hears: (said) => said, sttMs: 300, partWay: true });
+    await call.talk(PITCH, 2500);
+    await call.wait(400);
+    call.room.level = 0.0028;
+    await call.wait(200);
+    call.room.level = 0.0005;
+    await call.until(() => call.root.textContent.includes("hail"), "the answer");
+    expect(early(call)).toHaveLength(1);
+    expect(call.room.transcribed).toEqual([PITCH, PITCH]);
+  }, 30_000);
+
   it("sends nothing early when the recording so far stops short of the last word", async () => {
     const call = await openCall({ hears: (said) => said, partWay: true });
     call.room.partWaySeconds = 2;

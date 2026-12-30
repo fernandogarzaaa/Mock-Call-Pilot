@@ -930,8 +930,6 @@ function hearCandidate(db) {
   const now = performance.now();
   if (!state.busy && !state.speech && !state.cuttingIn) state.endpointer.stopWaiting();
   const event = state.endpointer.feed(db, now, state.speech !== null || state.cuttingIn !== null);
-  const early = state.turn?.early;
-  if (early) early.loudestDb = Math.max(early.loudestDb, db);
   if (state.finishing || state.cuttingIn) return;
   if (event === "barge_in" && state.speech) {
     state.harnessInterrupted = true;
@@ -1722,12 +1720,14 @@ async function audioLengthMs(blob) {
 
 async function startEarly(recording) {
   const voicedAt = state.endpointer.lastVoicedAt;
-  const early = { id: crypto.randomUUID(), voicedAt, loudestDb: Number.NEGATIVE_INFINITY };
+  const early = { id: crypto.randomUUID(), voicedAt, heardUntil: voicedAt };
   recording.early = early;
   recording.earlyTries = (recording.earlyTries ?? 0) + 1;
   try {
     const blob = await recording.soFar();
-    if (!coversSpeech(await audioLengthMs(blob), recording.startedAt, voicedAt)) return;
+    const lengthMs = await audioLengthMs(blob);
+    if (!coversSpeech(lengthMs, recording.startedAt, voicedAt)) return;
+    early.heardUntil = Math.min(performance.now(), recording.startedAt + lengthMs) - PREROLL_MS;
     if (state.turn !== recording || state.endpointer.lastVoicedAt !== voicedAt) return;
     const clientMs = Math.round(performance.now() - state.startedAt);
     const turn = { index: state.turnIndex, clientMs, blob, early: early.id };

@@ -297,11 +297,13 @@ async function send(
 ) {
   const { messages } = client.beta;
   if (!onText || !messages.stream) return messages.create(params, options);
+  const signal = AbortSignal.timeout(options.timeout);
   try {
-    const stream = messages.stream(params, options);
+    const stream = messages.stream(params, { ...options, signal });
     stream.on("text", (_delta, soFar) => onText(soFar));
     return await stream.finalMessage();
   } catch (err) {
+    if (signal.aborted) throw signal.reason;
     if ((err as { status?: number }).status !== 400) throw err;
     return messages.create(params, options);
   }

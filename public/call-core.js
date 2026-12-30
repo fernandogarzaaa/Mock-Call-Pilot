@@ -459,6 +459,7 @@ export const EARLY_AFTER_MS = 700;
 const EARLY_PER_TURN = 5;
 const QUIET_MARGIN_DB = 3;
 const GONE_QUIET_MS = 800;
+const HEARD_LATELY_MS = 5000;
 
 export function createEndpointer({
   marginDb = 10,
@@ -474,6 +475,7 @@ export function createEndpointer({
   let lastVoicedAt = null;
   let speakingSince = null;
   let quietMs = null;
+  const lately = [];
   const pauseFor = (spokenMs) => {
     if (spokenMs > 4000) return silenceMs + 400;
     return spokenMs < 1500 ? Math.min(silenceMs, 1000) : silenceMs;
@@ -481,6 +483,9 @@ export function createEndpointer({
   return {
     get lastVoicedAt() {
       return lastVoicedAt;
+    },
+    loudestSince(time) {
+      return Math.max(...lately.filter((heard) => heard.at > time).map((heard) => heard.db));
     },
     get thresholdDb() {
       return Math.min(LOUD_THRESHOLD_DB, Math.max(QUIET_THRESHOLD_DB, noise.db + marginDb));
@@ -508,6 +513,8 @@ export function createEndpointer({
     feed(db, nowMs, prospectSpeaking = false) {
       const dt = lastAt === null ? 100 : Math.max(0, nowMs - lastAt);
       lastAt = nowMs;
+      lately.push({ at: nowMs, db });
+      while (lately[0].at < nowMs - HEARD_LATELY_MS) lately.shift();
       noise.feed(db, nowMs);
       const threshold = this.thresholdDb;
       if (quietMs !== null) {
@@ -561,7 +568,7 @@ export function earlyDue(turn, endpointer) {
 export function earlyHolds(early, endpointer) {
   if (!early?.sent) return false;
   if (early.voicedAt !== endpointer.lastVoicedAt) return false;
-  return early.loudestDb < endpointer.thresholdDb - QUIET_MARGIN_DB;
+  return endpointer.loudestSince(early.heardUntil) < endpointer.thresholdDb - QUIET_MARGIN_DB;
 }
 
 export function coversSpeech(audioMs, startedAt, voicedAt) {

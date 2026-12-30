@@ -105,4 +105,19 @@ describe("asking for a reply piece by piece", () => {
     await expect(failed).rejects.toThrow("interviewer_error");
     expect(down.create).not.toHaveBeenCalled();
   });
+
+  it("gives up on a reply that stops coming halfway", async () => {
+    const reason = new DOMException("too slow", "TimeoutError");
+    const spy = vi.spyOn(AbortSignal, "timeout").mockReturnValue(AbortSignal.abort(reason));
+    const stalled = client((_params: unknown, { signal }: { signal: AbortSignal }) => ({
+      on: () => {},
+      finalMessage: async () => {
+        signal.throwIfAborted();
+      },
+    }));
+    const reply = new ClaudeInterviewer(stalled.api, "m", "low").next(input, () => {});
+    await expect(reply).rejects.toThrow("interviewer_timeout");
+    expect(spy).toHaveBeenCalledWith(12_000);
+    spy.mockRestore();
+  });
 });

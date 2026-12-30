@@ -700,6 +700,21 @@ describe("a turn the AI is slow on", () => {
     expect(await wait({ ...pitched, ...open, openBankIds: [] }, words(0, 1, 2))).toMatch(unsure);
   });
 
+  it("goes on when its concern was answered, instead of saying it doesn't know", async () => {
+    const answers = [
+      "We only take the greasy loads, so your own washer keeps the small stuff.",
+      "How does that sound to you?",
+    ].join(" ");
+    const slow = words(0, 1, 2);
+    vi.useFakeTimers();
+    const step = hears(cafe, open, answers, slow);
+    await vi.advanceTimersByTimeAsync(9000);
+    vi.useRealTimers();
+    const { displayText, state } = await step;
+    expect(state.interview?.handledBankIds).toContain("own-washer");
+    expect(displayText).not.toMatch(/in front of me|top of my head|something I'd know|not sure/);
+  });
+
   it("leaves room to answer every question while it judges an answer", async () => {
     const { interviewer, prompts } = model({ text: "Hard to say.", pick: "none" });
     await says(cafe, open, asks, interviewer);

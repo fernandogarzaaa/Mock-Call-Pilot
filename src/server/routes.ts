@@ -621,7 +621,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const early = await headStarts.take(turn, id);
     if (!early) return null;
     const { input, step, timing, clip } = early.made;
-    if ("text" in input && input.text.trim() === "") return null;
+    const missed = "text" in input ? input.text.trim() === "" : input.sttError !== "stt_timeout";
+    if (missed) return null;
     const turns = step.state.turns.map((entry) =>
       entry.index === index ? { ...entry, clientMs } : entry,
     );
@@ -1002,7 +1003,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.json({ error: "bad_request" }, 422);
     }
     if (practice.endReason !== undefined) return c.json({ error: "ended" }, 409);
-    if (!limits.allowPracticeTurn(Date.now())) {
+    if (ahead && !limits.allowPracticeHeadStart(Date.now())) return c.body(null, 204);
+    if (!ahead && !limits.allowPracticeTurn(Date.now())) {
       return c.json({ error: "practice_paused" }, 429, { "retry-after": "3600" });
     }
     const mime = typeof form.mime === "string" && form.mime !== "" ? form.mime : "audio/webm";
@@ -1230,6 +1232,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
           await storage.putJson(stateKey(id), quiet.state, generation),
         );
       } catch (error) {
+        recentCalls.drop(id);
         if (!(error instanceof PreconditionFailed)) throw error;
         return c.json({ error: "conflict" }, 409);
       }
@@ -1298,8 +1301,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     try {
       recentCalls.keep(id, next, await storage.putJson(stateKey(id), next, generation));
     } catch (error) {
-      if (!(error instanceof PreconditionFailed)) throw error;
       recentCalls.drop(id);
+      if (!(error instanceof PreconditionFailed)) throw error;
       const again = await storage.getJson<SessionState>(stateKey(id));
       const winner = again?.value.turns[turnIndex];
       if (again && winner && !winner.silent) return replay(winner, again.value);

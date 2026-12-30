@@ -306,6 +306,7 @@ export class Turn {
   reaction: string | null = null;
   verdict: boolean | null = null;
   failed = false;
+  settled = false;
   #asked = false;
 
   constructor(
@@ -378,6 +379,7 @@ export class Turn {
 
   settle(objection: Objection): void {
     this.mark("handledBankIds", objection.topic);
+    this.settled = true;
     this.progress.openBankIds = [];
   }
 
@@ -806,7 +808,9 @@ async function answer(turn: Turn): Promise<Answer | null> {
   if (told && !progress.agreed) {
     const reply = strays && chats > limit ? null : await turn.respond();
     if (reply) return { text: reply, from: null, own: true };
-    return turn.failed ? { text: say(turn.spoken, UNKNOWN), from: null, unsure: true } : null;
+    return turn.failed && !turn.settled
+      ? { text: say(turn.spoken, UNKNOWN), from: null, unsure: true }
+      : null;
   }
   if (strays) {
     const reply = progress.introduced && chats <= limit ? await turn.respond() : null;

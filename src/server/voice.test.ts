@@ -12,7 +12,13 @@ import { fixtureScript } from "../script/fixture.ts";
 import { FsStorage } from "../storage/fs.ts";
 import { FakeTranscriber } from "../stt/fake.ts";
 import { CachedSynthesizer } from "../tts/cache.ts";
-import type { SessionState, Transcriber, VoiceChoice } from "../types/index.ts";
+import {
+  PreconditionFailed,
+  type SessionState,
+  TranscribeError,
+  type Transcriber,
+  type VoiceChoice,
+} from "../types/index.ts";
 import { buildApp } from "./app.ts";
 
 const CODE = "client-code";
@@ -475,15 +481,30 @@ describe("a head start on the reply", () => {
     expect(turns.map((entry) => entry.candidateText)).toEqual(["", HELLO, PITCH, WASH]);
   });
 
-  it("answers a failed provider once, not twice", async () => {
-    const { heard, transcriber } = counting();
-    const call = await open({ transcriber });
-    const { id } = await call.start("/api/sessions");
-    const body = { ...turn, turnIndex: "1", early: "head-start-1", audio: "broken" };
-    await call.post(`/api/s/${id}/early`, body);
-    await call.post(`/api/s/${id}/turn`, body);
-    expect(heard).toEqual(["broken"]);
-    expect((await call.saved(id)).turns[1]?.fallbackCause).toBe("stt_error");
+  it("listens to the whole recording when the head start could not be read, but not after a long wait", async () => {
+    const failed = async (kind: "stt_error" | "stt_timeout") => {
+      const heard: string[] = [];
+      const transcriber: Transcriber = {
+        async transcribe(audio) {
+          heard.push(new TextDecoder().decode(audio));
+          if (heard.length === 1) throw new TranscribeError(kind);
+          return HELLO;
+        },
+      };
+      const call = await open({ transcriber });
+      const { id } = await call.start("/api/sessions");
+      const body = { ...turn, turnIndex: "1", early: "head-start-1" };
+      await call.post(`/api/s/${id}/early`, { ...body, audio: "part" });
+      await call.post(`/api/s/${id}/turn`, { ...body, audio: "whole" });
+      return { heard, saved: (await call.saved(id)).turns[1] };
+    };
+    const error = await failed("stt_error");
+    expect(error.heard).toEqual(["part", "whole"]);
+    expect(error.saved).toMatchObject({ candidateText: HELLO });
+    expect(error.saved?.fallbackCause).toBeUndefined();
+    const timeout = await failed("stt_timeout");
+    expect(timeout.heard).toEqual(["part"]);
+    expect(timeout.saved?.fallbackCause).toBe("stt_timeout");
   });
 
   it("begins only a few per turn, and none without sound, a name or a live call", async () => {
@@ -644,4 +665,20 @@ it("goes by the saved call when another server took a turn in between", async ()
   const next = await call.post(`/api/s/${id}/turn`, { ...turn, turnIndex: "4", audio: PITCH });
   expect(next.status).toBe(200);
   expect((await call.saved(id)).turns).toHaveLength(5);
+});
+
+it("reads the saved call again after a save that was refused, for a silent turn too", async () => {
+  const call = await open();
+  const { id } = await call.start("/api/sessions");
+  const real = call.storage.putJson.bind(call.storage);
+  const put = vi.spyOn(call.storage, "putJson").mockImplementationOnce(async (...args) => {
+    await real(...args);
+    throw new PreconditionFailed("saved, but the answer got lost");
+  });
+  const silent = { silent: "1", clientMs: "10", voice: "male" };
+  expect((await call.post(`/api/s/${id}/turn`, { ...silent, turnIndex: "1" })).status).toBe(409);
+  put.mockRestore();
+  const next = await call.post(`/api/s/${id}/turn`, { ...silent, turnIndex: "1" });
+  expect(next.status).toBe(200);
+  expect((await call.saved(id)).turns).toHaveLength(2);
 });

@@ -15,6 +15,7 @@ interface GeneratorResponse {
 interface RequestOptions {
   timeout: number;
   maxRetries: number;
+  signal?: AbortSignal;
 }
 
 /**
