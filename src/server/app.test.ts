@@ -589,8 +589,7 @@ describe("turns", () => {
       });
     };
     const h = await harness({ wrapStorage: brokenReads });
-    const id = await start(h);
-    const res = await postTurn(h, id, "hello", 0);
+    const res = await postTurn(h, "startedOnAnotherServer", "hello", 0);
     spy.mockRestore();
     expect(res.status).toBe(500);
     expect(await res.json()).toEqual({ error: "internal" });

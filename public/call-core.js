@@ -10,6 +10,12 @@ export const NOT_SAVED_MESSAGE = "That turn could not be saved. Press Done to tr
 // Chrome and Safari record MP4 and its duration is readable; Chrome's WebM has none.
 const MIME_PREFERENCE = ["audio/mp4", "audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
 
+const PART_WAY_PREFERENCE = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus"];
+
+export function pickPartWayMimeType(isTypeSupported) {
+  return PART_WAY_PREFERENCE.find((type) => isTypeSupported(type)) ?? null;
+}
+
 const EXTENSIONS = { "audio/mp4": "mp4", "audio/webm": "webm", "audio/ogg": "ogg" };
 
 /** The first supported recording type, or null when the browser supports none of them. */
@@ -449,6 +455,9 @@ export function createNoiseFloor(startDb = -52) {
 
 export const CUT_IN_AFTER_MS = 40_000;
 export const SILENCE_AFTER_MS = 9000;
+export const EARLY_AFTER_MS = 700;
+const EARLY_PER_TURN = 5;
+const QUIET_MARGIN_DB = 3;
 const GONE_QUIET_MS = 800;
 
 export function createEndpointer({
@@ -475,6 +484,9 @@ export function createEndpointer({
     },
     get thresholdDb() {
       return Math.min(LOUD_THRESHOLD_DB, Math.max(QUIET_THRESHOLD_DB, noise.db + marginDb));
+    },
+    get pausedMs() {
+      return inSpeech && speechMs >= minSpeechMs ? silenceMsRun : 0;
     },
     talkingMs(nowMs) {
       return inSpeech && lastVoicedAt === nowMs ? nowMs - speakingSince : 0;
@@ -538,6 +550,22 @@ export function createEndpointer({
       return spokenMs >= minSpeechMs ? "speech_end" : "too_short";
     },
   };
+}
+
+export function earlyDue(turn, endpointer) {
+  if (!turn.partWay || turn.cutIn || (turn.earlyTries ?? 0) >= EARLY_PER_TURN) return false;
+  if (endpointer.pausedMs < EARLY_AFTER_MS) return false;
+  return turn.early?.voicedAt !== endpointer.lastVoicedAt;
+}
+
+export function earlyHolds(early, endpointer) {
+  if (!early?.sent) return false;
+  if (early.voicedAt !== endpointer.lastVoicedAt) return false;
+  return early.loudestDb < endpointer.thresholdDb - QUIET_MARGIN_DB;
+}
+
+export function coversSpeech(audioMs, startedAt, voicedAt) {
+  return audioMs >= voicedAt - startedAt + PREROLL_MS;
 }
 
 export function lineWaitCapMs(text) {

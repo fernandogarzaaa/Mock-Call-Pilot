@@ -28,6 +28,13 @@ export interface GeneratorClient {
   beta: {
     messages: {
       create(params: CreateParams, options: RequestOptions): Promise<GeneratorResponse>;
+      stream?(
+        params: CreateParams,
+        options: RequestOptions,
+      ): {
+        on(event: "text", listener: (delta: string, soFar: string) => void): unknown;
+        finalMessage(): Promise<GeneratorResponse>;
+      };
     };
   };
 }

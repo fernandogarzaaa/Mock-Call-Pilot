@@ -56,7 +56,15 @@ export class WindowLimiter {
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 
-export type Budget = "session" | "practice" | "turn" | "speech" | "upload" | "here" | "other";
+export type Budget =
+  | "session"
+  | "practice"
+  | "turn"
+  | "early"
+  | "speech"
+  | "upload"
+  | "here"
+  | "other";
 
 export function budgetFor(path: string): Budget {
   if (path === "/api/sessions") return "session";
@@ -64,6 +72,7 @@ export function budgetFor(path: string): Budget {
   if (path === "/api/speech") return "speech";
   if (path.startsWith("/api/uploads/")) return "upload";
   if (/^\/api\/s\/[\w-]{22}\/here$/.test(path)) return "here";
+  if (path.endsWith("/early")) return "early";
   if (path === "/api/practice/turn" || path.endsWith("/turn")) return "turn";
   return "other";
 }
@@ -73,6 +82,7 @@ export class RequestLimits {
     session: new WindowLimiter(20, 10 * MINUTE),
     practice: new WindowLimiter(60, 10 * MINUTE),
     turn: new WindowLimiter(60, MINUTE),
+    early: new WindowLimiter(240, MINUTE),
     speech: new WindowLimiter(600, MINUTE),
     upload: new WindowLimiter(300, MINUTE),
     // Each call checks in 30 times a minute, so this holds 40 calls behind one address.

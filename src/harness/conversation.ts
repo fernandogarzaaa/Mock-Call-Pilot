@@ -51,10 +51,18 @@ export interface MockStep {
 
 export type Phrase = (
   grounding: string,
+  options?: { withinMs?: number; wordsOnly?: boolean },
 ) => Promise<{ text: string; action: string; pick?: string }>;
 
 const REPEAT_LIMIT = 0.7;
-const ACK_WORDS = 16;
+const SAME_ANSWER = 0.4;
+const REPLY_WORDS = 45;
+const LEAD_WORDS = 32;
+const VERDICT_WORDS = 25;
+const OPENER_WORDS = 20;
+const FULL_TURN = 15;
+const OPENER_WITHIN_MS = 2000;
+const ANSWER_WITHIN_MS = 5500;
 
 const UNHEARD = [
   UNHEARD_LINE,
@@ -112,6 +120,11 @@ const WON_OVER =
 
 const LIMITS_OF_A_REACTION =
   "Raise no concern of your own, do not agree to anything, do not mention a meeting, a time, an invite, a price or a figure, and do not suggest what they should say or do next.";
+
+const WHOLE_TURN =
+  "Take in everything they said in this turn, not only the last sentence. If they asked more than one thing, answer each one. If they made more than one point, react to what matters most to you.";
+const MATCH_LENGTH =
+  "Match their length: a quick remark gets a few words, a long turn gets two or three short spoken sentences.";
 
 const CHAT_LIMIT = 2;
 export const OFFER_LIMIT = 300;
@@ -222,6 +235,14 @@ export function unheardStep(
 
 const join = (...parts: (string | null | undefined)[]): string => parts.filter(Boolean).join(" ");
 
+const without = (text: string, line: string): string =>
+  splitSentences(text)
+    .filter((said) => !splitSentences(line).some((told) => similarity(said, told) >= SAME_ANSWER))
+    .join(" ");
+
+const leadInto = (lead: string | null | undefined, line: string): string =>
+  lead?.includes(line) ? lead : join(without(lead ?? "", line), line);
+
 export interface Heard {
   text: string;
   sentences: string[];
@@ -284,6 +305,7 @@ export class Turn {
   lead: string[] = [];
   reaction: string | null = null;
   verdict: boolean | null = null;
+  failed = false;
   #asked = false;
 
   constructor(
@@ -394,7 +416,7 @@ export class Turn {
 
   async compose(
     task: string,
-    limits: { words: number; question: boolean; about?: string },
+    limits: { words: number; question: boolean; about?: string; opener?: boolean },
     prepared = "",
   ): Promise<string | null> {
     if (!this.#phrase || this.#asked) return null;
@@ -404,22 +426,56 @@ export class Turn {
       const reply = await this.#phrase(
         [
           task,
-          `At most ${limits.words} words, one or two short spoken sentences.`,
+          WHOLE_TURN,
+          limits.opener ? "One short spoken sentence." : MATCH_LENGTH,
+          `At most ${this.#most(limits.words)} words.`,
           limits.question && !this.scenario.close ? "" : "Do not ask a question.",
           this.#limits(),
           prepared,
         ]
           .filter(Boolean)
           .join(" "),
+        {
+          wordsOnly: !prepared,
+          ...(limits.opener ? { withinMs: OPENER_WITHIN_MS } : {}),
+          ...(prepared ? { withinMs: ANSWER_WITHIN_MS } : {}),
+        },
       );
-      const picked = prepared && this.#picked(reply.pick);
-      if (picked) return picked;
-      const text = this.#told(reply.text);
-      if (text === "" || reply.action === "close") return null;
-      return this.#keeps(text, persona, limits) ? text : null;
+      const picked = prepared ? this.#picked(reply.pick) : null;
+      if (picked) return this.#withRest(picked, reply.text, persona, limits);
+      return reply.action === "close" ? null : this.#usable(reply.text, persona, limits);
     } catch {
+      this.failed = true;
       return null;
     }
+  }
+
+  #most(words: number): number {
+    return Math.min(words, this.scenario.profile.maxWords);
+  }
+
+  #usable(
+    said: string,
+    persona: string[],
+    limits: { words: number; question: boolean; about?: string },
+  ): string | null {
+    if (/^none\W*$/i.test(said.trim())) return null;
+    const sentences = splitSentences(this.#told(said));
+    for (let end = sentences.length; end > 0; end--) {
+      const text = sentences.slice(0, end).join(" ");
+      if (this.#keeps(text, persona, limits)) return text;
+    }
+    return null;
+  }
+
+  #withRest(
+    picked: string,
+    said: string,
+    persona: string[],
+    limits: { words: number; question: boolean; about?: string },
+  ): string {
+    const rest = this.#full ? this.#usable(said, persona, limits) : null;
+    return join(picked, without(rest ?? "", picked));
   }
 
   #told(text: string): string {
@@ -449,7 +505,7 @@ export class Turn {
   #prepared(): string {
     const { facts } = this.scenario;
     if (facts.length === 0) return "";
-    return `Prepared answers: ${facts.map((fact) => `${fact.id}: "${fact.line}"`).join(" ")} If one of them answers what they asked, whatever words they used, set pick to its id. Otherwise set pick to none.`;
+    return `Prepared answers: ${facts.map((fact) => `${fact.id}: "${fact.line}"`).join(" ")} If one of them answers what they asked, whatever words they used, set pick to its id. It is then said first, word for word, and text is only what it leaves out: the rest of what they asked, or your reaction to the rest of what they said. If it leaves nothing out, text is only the word none. Otherwise set pick to none.`;
   }
 
   #picked(pick: string | undefined): string | null {
@@ -462,7 +518,11 @@ export class Turn {
     const agreed = this.progress.agreed === true;
     return this.compose(
       "They asked you something. Answer it the way a busy real person would, from what you know. If you do not know, say so in your own words.",
-      { words: 20, question: true, ...(this.open && !agreed ? { about: this.open.topic } : {}) },
+      {
+        words: REPLY_WORDS,
+        question: true,
+        ...(this.open && !agreed ? { about: this.open.topic } : {}),
+      },
       this.#prepared(),
     );
   }
@@ -498,6 +558,7 @@ export class Turn {
     if (!this.#phrase || this.#asked || !objection.goodAnswer) return null;
     this.#asked = true;
     const asked = this.heard.questions.length > 0;
+    const words = asked ? REPLY_WORDS : VERDICT_WORDS;
     try {
       const reply = await this.#phrase(
         [
@@ -506,44 +567,76 @@ export class Turn {
           "It is not answered by a promise that it is worth it, by repeating the pitch, by asking for the meeting without dealing with the concern, by changing the subject, or by pressure or insults. Speech-to-text may have garbled words, so go by the meaning.",
           "Set action to next_question if it is answered and follow_up if it is not.",
           asked
-            ? `They also asked you something. text answers that question the way a busy real person would, in at most ${ACK_WORDS} words. If you do not know, say so in your own words.`
-            : `text is one short reaction, at most ${ACK_WORDS} words, that shows you heard the specific thing they said.`,
+            ? "They also asked you something. text answers everything they asked the way a busy real person would, and shows you heard the rest. If you do not know, say so in your own words."
+            : "text is your reaction, and shows you heard the specific things they said.",
+          WHOLE_TURN,
+          `text is ${asked ? "one to three" : "one or two"} short spoken sentences, at most ${this.#most(words)} words.`,
           "No question. You are not won over. Do not repeat the concern, raise another, agree to anything, or mention a meeting, a time, a price or a figure.",
           asked ? this.#prepared() : "",
         ]
           .filter(Boolean)
           .join(" "),
+        asked ? { withinMs: ANSWER_WITHIN_MS } : {},
       );
       if (reply.action === "close") return null;
-      const text = this.#told(reply.text);
-      const limits = { words: ACK_WORDS, question: false, about: objection.topic };
+      const limits = { words, question: false, about: objection.topic };
       const persona = this.scenario.config?.persona ?? [];
       const picked = asked ? this.#picked(reply.pick) : null;
-      if (picked) this.reaction = picked;
-      else if (text !== "" && this.#keeps(text, persona, limits)) this.reaction = text;
+      this.reaction = picked
+        ? this.#withRest(picked, reply.text, persona, limits)
+        : this.#usable(reply.text, persona, limits);
       this.verdict = reply.action === "next_question";
       return this.verdict;
     } catch {
+      this.failed = true;
       return null;
     }
   }
 
   async acknowledge(settled: Objection): Promise<string> {
     if (this.reaction) return this.reaction;
-    if (settled.goodAnswer) return say(this.spoken, ACKS);
+    if (settled.goodAnswer && !this.#full) return say(this.spoken, ACKS);
     const reply = await this.compose(
-      `They just answered your concern about ${settled.label}. In one short sentence, show you heard the specific thing they said. You are neither convinced nor won over.`,
-      { words: ACK_WORDS, question: false, about: settled.topic },
+      `They just answered your concern about ${settled.label}. Show you heard the specific things they said. You are neither convinced nor won over.`,
+      { words: LEAD_WORDS, question: false, about: settled.topic },
     );
     return reply ?? say(this.spoken, ACKS);
   }
 
   async listen(): Promise<string> {
     const reply = await this.compose(
-      "React briefly and in character to what they just said, then let them carry on.",
-      { words: 20, question: true, ...(this.open ? { about: this.open.topic } : {}) },
+      "React in character to what they just said, then let them carry on.",
+      { words: LEAD_WORDS, question: true, ...(this.open ? { about: this.open.topic } : {}) },
     );
     return reply ?? say(this.spoken, LISTEN);
+  }
+
+  get #full(): boolean {
+    return wordsOf(this.heard.text).length >= FULL_TURN;
+  }
+
+  async remark(): Promise<string | null> {
+    if (!this.#full) return null;
+    return this.compose("React in character to what they just said.", {
+      words: LEAD_WORDS,
+      question: false,
+    });
+  }
+
+  async follow(line: string): Promise<MockStep> {
+    const { reaction } = this;
+    if (reaction && line.includes(reaction)) return this.speak(line);
+    if (reaction || !this.#full) return this.speak(leadInto(reaction, line));
+    const lead = await this.compose(
+      `Right after your words you will say this line, word for word: "${line}" Give only the part that comes before it: react to what they said, and answer anything they asked that the line does not. Do not repeat the line, give it away or argue with it. If the line already covers everything they said, text is only the word none.`,
+      {
+        words: OPENER_WORDS,
+        question: false,
+        opener: true,
+        ...(this.open ? { about: this.open.topic } : {}),
+      },
+    );
+    return this.speak(leadInto(lead, line));
   }
 }
 
@@ -712,7 +805,8 @@ async function answer(turn: Turn): Promise<Answer | null> {
   if (strays) progress.chatTurns = chats;
   if (told && !progress.agreed) {
     const reply = strays && chats > limit ? null : await turn.respond();
-    return reply ? { text: reply, from: null, own: true } : null;
+    if (reply) return { text: reply, from: null, own: true };
+    return turn.failed ? { text: say(turn.spoken, UNKNOWN), from: null, unsure: true } : null;
   }
   if (strays) {
     const reply = progress.introduced && chats <= limit ? await turn.respond() : null;
@@ -884,7 +978,7 @@ export async function mockTurn(
     const count = (progress.materialTurns ?? 0) + 1;
     progress.materialTurns = count;
     const due = open ? undefined : nextUp(turn);
-    return turn.speak(
+    return turn.follow(
       join(
         say(spoken, lines),
         open && count % 2 === 1 ? turn.restate(open) : null,
@@ -896,9 +990,9 @@ export async function mockTurn(
   const answered = await answer(turn);
   const raise = async (objection: Objection): Promise<MockStep> => {
     const lead = answered?.text ?? (settled ? await turn.acknowledge(settled) : null);
-    const brief = lead && !(answered && !answered.own) ? splitSentences(lead)[0] : lead;
     rememberOffer(turn);
-    return turn.speak(join(brief, turn.voice(objection)));
+    const line = turn.voice(objection);
+    return lead ? turn.speak(leadInto(lead, line)) : turn.follow(line);
   };
   const agree = (): Promise<MockStep> | MockStep => {
     if (scenario.close) {
@@ -918,9 +1012,12 @@ export async function mockTurn(
     spokenSlots(candidateText).some((slot) => slot.day && slot.time);
   if (offersTimes) progress.asked = true;
   if (heard.ask || offersTimes || progress.awaitingSlot) {
-    if (answered?.from) return turn.speak(answered.text);
+    if (answered?.from) return turn.follow(answered.text);
     const still = turn.open;
-    if (still) return turn.speak(join(answered?.text ?? heardAs, turn.restate(still)));
+    if (still) {
+      const line = turn.restate(still);
+      return answered ? turn.speak(leadInto(answered.text, line)) : turn.follow(line);
+    }
     const due = nextUp(turn);
     if (due) return raise(due);
     if (heard.ask || scenario.close || spokenSlots(candidateText, true).length > 0 || heard.ack) {
@@ -930,7 +1027,7 @@ export async function mockTurn(
   if (answered) {
     const pitch = !turn.open && wordsOf(heard.statements).length >= 5;
     const due = pitch ? nextUp(turn) : undefined;
-    return due ? raise(due) : turn.speak(answered.text);
+    return due ? raise(due) : turn.follow(answered.text);
   }
   if (settled) {
     const due = nextUp(turn);
@@ -957,7 +1054,7 @@ export async function mockTurn(
     if (heard.ack && progress.reaskedBankIds?.includes(still.topic)) {
       return turn.speak(say(spoken, LISTEN));
     }
-    return turn.speak(join(heardAs, turn.restate(still)));
+    return turn.follow(turn.restate(still));
   }
 
   if (

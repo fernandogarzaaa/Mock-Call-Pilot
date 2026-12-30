@@ -206,6 +206,11 @@ const LATENCY_FIELDS = [
   "turnMs",
   "sttMs",
   "replyMs",
+  "headStartMs",
+  "firstWordsMs",
+  "saveMs",
+  "voiceWaitMs",
+  "serverMs",
   "voiceMs",
   "bargeInStopMs",
 ] as const;

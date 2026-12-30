@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { InterviewDefinition } from "../interviewer/definition.ts";
 import {
   FakeInterviewer,
@@ -327,6 +327,82 @@ describe("judging an answer", () => {
   });
 });
 
+describe("a reply to the whole turn", () => {
+  const LONG =
+    "We make a booking page for small tour shops, and it stops two families landing on one boat. My brother runs a kayak shop, so I know the morning rush.";
+
+  it("reacts before a prepared line that would ignore most of what was said", async () => {
+    const text = "A kayak shop, huh, then you know what our mornings look like.";
+    const { interviewer, prompts } = model({ text });
+    const shown = { introduced: true };
+    const plain = await says(boats, shown, LONG);
+    expect(await says(boats, shown, LONG, interviewer)).toBe(`${text} ${plain}`);
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).toContain(plain);
+    expect(prompts[0]).toContain("not only the last sentence");
+  });
+
+  it("says the prepared line alone after a quick remark, or when there is nothing to add", async () => {
+    const quick = model({ text: "Kayaks, huh." });
+    const short = "We make a booking page for tour shops.";
+    expect(await says(boats, { introduced: true }, short, quick.interviewer)).toBe(
+      await says(boats, { introduced: true }, short),
+    );
+    expect(quick.prompts).toHaveLength(0);
+    const none = model({ text: "None." });
+    expect(await says(boats, { introduced: true }, LONG, none.interviewer)).toBe(
+      await says(boats, { introduced: true }, LONG),
+    );
+  });
+
+  it("keeps the good start of a reply when a later sentence breaks the rules", async () => {
+    const start = "Mornings are the worst of it, and the phone never stops.";
+    const { interviewer } = model({ text: `${start} We lose 400 dollars a week on it.` });
+    const said = await says(boats, { introduced: true }, LONG, interviewer);
+    expect(said).toContain(start);
+    expect(said).not.toContain("400");
+  });
+
+  it("does not wait long for words it can do without", async () => {
+    vi.useFakeTimers();
+    const slow: Interviewer = { next: () => new Promise(() => {}) };
+    const reply = says(boats, { introduced: true }, LONG, slow);
+    await vi.advanceTimersByTimeAsync(2000);
+    vi.useRealTimers();
+    expect(await reply).toBe(await says(boats, { introduced: true }, LONG));
+  });
+});
+
+describe("a prepared answer to part of a longer turn", () => {
+  const heard = {
+    ...pitched,
+    raisedBankIds: ["launching", "own-spreadsheet"],
+    handledBankIds: ["launching", "own-spreadsheet"],
+  };
+  const asks =
+    "I was reading about your shop this morning. And your little navy, is it big or small, and who paints the hulls when they get scratched?";
+
+  it("is followed by what it leaves out", async () => {
+    const { interviewer } = model({
+      pick: "boat-count",
+      text: "My nephew does the painting, badly.",
+    });
+    expect(await says(boats, heard, asks, interviewer)).toBe(
+      "Thirty kayaks and a canoe nobody likes. My nephew does the painting, badly.",
+    );
+  });
+
+  it("stands alone when the rest only says it again", async () => {
+    const { interviewer } = model({
+      pick: "boat-count",
+      text: "We have thirty kayaks and a canoe that nobody likes.",
+    });
+    expect(await says(boats, heard, asks, interviewer)).toBe(
+      "Thirty kayaks and a canoe nobody likes.",
+    );
+  });
+});
+
 describe("picking up", () => {
   it.each(["Theo? Theo Marsh?", "Theo Marsh?"])("knows its own name: %s", async (text) => {
     expect(await says(boats, {}, text)).toBe("That's me. Who've I got?");
@@ -533,5 +609,104 @@ describe("another time offered beside the agreed one", () => {
   ])("keeps the meeting: %s", async (line) => {
     const { state } = await hears(cafe, set, line);
     expect(state.interview?.slot).toEqual({ day: "Wednesday", time: "ten" });
+  });
+});
+
+it("answers as soon as the words are written, without waiting for the rest of the reply", async () => {
+  const pitch =
+    "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.";
+  const slow: Interviewer = {
+    next: (_input, onSpoken) => {
+      onSpoken?.("Overnight,", false);
+      onSpoken?.("Overnight, huh.", true);
+      return new Promise(() => {});
+    },
+  };
+  expect(await says(cafe, { introduced: true }, pitch, slow)).toBe(
+    "Overnight, huh. We wash everything here, in the back.",
+  );
+});
+
+describe("each thing is said once in a turn", () => {
+  const asks =
+    "We take the heavy stuff and the oven cloths too, so your machine only sees light work. How many loads a night are you doing right now?";
+  const baskets = "Couple of baskets a night, if I had to guess.";
+  const times = (line: string, text: string) => text.split(line).length - 1;
+  const verdict = (action: InterviewerReply["action"], text: string, pick = "load-size") =>
+    model({ action, text, pick }).interviewer;
+
+  it("does not give a prepared answer twice when the AI picked it too", async () => {
+    const said = "Huh, I figured you only did aprons, not the oven cloths.";
+    for (const action of ["follow_up", "next_question"] as const) {
+      const text = await says(cafe, about("own-washer"), asks, verdict(action, said));
+      expect(times(baskets, text)).toBe(1);
+    }
+    const text = await says(cafe, about("own-washer"), asks, verdict("follow_up", said));
+    expect(text).toContain(said);
+  });
+
+  it.each([
+    `${baskets} Oven cloths too, huh.`,
+    "Oven cloths too, huh. A couple of baskets a night, I guess.",
+  ])("drops the part of the AI's words that gives the answer away: %s", async (said) => {
+    const text = await says(cafe, about("own-washer"), asks, verdict("follow_up", said, "none"));
+    expect(text.match(/baskets/g)).toHaveLength(1);
+    expect(text).toContain("Oven cloths too, huh.");
+  });
+
+  it("does not say a concern twice when the AI says it first", async () => {
+    const pitch =
+      "We pick up dirty aprons and towels from bakeries, launder them overnight and hang them back on your hooks by dawn.";
+    const line = "We wash everything here, in the back.";
+    const said = model({ text: `Overnight, huh. ${line}` }).interviewer;
+    expect(await says(cafe, { introduced: true }, pitch, said)).toBe(`Overnight, huh. ${line}`);
+  });
+});
+
+describe("a turn the AI is slow on", () => {
+  const open = about("own-washer");
+  const asks =
+    "We take the heavy stuff, so your machine only sees light work. Who does the folding today, and what happens when somebody calls in sick?";
+  const answer = "Whoever is closest does the folding. If somebody is sick, I do it myself.";
+  const words = (limit: number, startsAt: number, endsAt: number): Interviewer => ({
+    next: (_input, onSpoken) =>
+      new Promise((resolve) => {
+        if (startsAt > limit) return;
+        setTimeout(() => onSpoken?.("Whoever is closest", false), startsAt);
+        setTimeout(() => resolve({ text: answer, action: "follow_up", pick: "none" }), endsAt);
+      }),
+  });
+  const wait = async (progress: Partial<InterviewProgress>, interviewer: Interviewer) => {
+    vi.useFakeTimers();
+    const reply = says(cafe, progress, asks, interviewer);
+    await vi.advanceTimersByTimeAsync(9000);
+    vi.useRealTimers();
+    return reply;
+  };
+
+  it.each([
+    [3900, 4300],
+    [5400, 6500],
+  ])("keeps an answer it has begun at %i ms and finished at %i ms", async (began, done) => {
+    expect(await wait(open, words(9000, began, done))).toContain(answer);
+    expect(
+      await wait({ ...pitched, ...open, openBankIds: [] }, words(9000, began, done)),
+    ).toContain(answer);
+  });
+
+  it("says it doesn't know, instead of passing over the questions, when no answer comes", async () => {
+    const unsure = /in front of me|top of my head|something I'd know|not sure about that/;
+    expect(await wait(open, words(0, 1, 2))).toMatch(unsure);
+    expect(await wait({ ...pitched, ...open, openBankIds: [] }, words(0, 1, 2))).toMatch(unsure);
+  });
+
+  it("leaves room to answer every question while it judges an answer", async () => {
+    const { interviewer, prompts } = model({ text: "Hard to say.", pick: "none" });
+    await says(cafe, open, asks, interviewer);
+    expect(prompts[0]).toContain("VERDICT");
+    expect(prompts[0]).toContain("answers everything they asked");
+    const long =
+      "Whoever is closest does the folding, honestly. If somebody calls in sick, I end up doing it myself before we open, and then the bread runs late.";
+    expect(await says(cafe, open, asks, model({ text: long }).interviewer)).toContain(long);
   });
 });
