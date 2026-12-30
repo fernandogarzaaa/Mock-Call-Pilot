@@ -90,6 +90,27 @@ const UNKNOWN = [
   "I'm not sure about that one.",
 ];
 
+const FILLER_SENTENCE =
+  /^(?:yeah|yep|well|honestly|look)?[,.]?\s*(?:i (?:don'?t|do not) know|i'?m not sure(?: about (?:that|it|that one))?|couldn'?t tell you|not sure)[.!]?$/i;
+const FILLER_LEAD = /^(?:yeah|yep|well|honestly|look)?[,.]?\s*i (?:don'?t|do not) know,\s+/i;
+
+/** Model hedging ("I don't know") is filler once the same reply already
+ * answers. Drop it only when a substantive sentence remains, so a genuine
+ * unknown still says so. Bank objection lines are added after this, so the
+ * scripted "I don't know. Let me think about it." is never doubled. */
+export function stripUncertaintyFiller(text: string): string {
+  const kept = splitSentences(text)
+    .filter((sentence) => !FILLER_SENTENCE.test(sentence.trim()))
+    .map((sentence) => {
+      const stripped = sentence.replace(FILLER_LEAD, "").replace(/,\s*i guess([.!]?)$/i, "$1");
+      return stripped === sentence
+        ? sentence
+        : stripped.charAt(0).toUpperCase() + stripped.slice(1);
+    })
+    .filter((sentence) => sentence.trim().length > 0);
+  return kept.length > 0 ? kept.join(" ") : text;
+}
+
 const HERE = ["Yeah, I'm here.", "Yep, still here.", "I can hear you."];
 const LINE_CHECK =
   /^(?:(?:hello|hi|hey|sorry|okay|ok)[\s,.!?]*)*(?:[a-z]+[\s,]+)?(?:(?:are )?you (?:still )?there|(?:can|do) you (?:still )?hear me(?: (?:okay|ok|now|clearly|well))?|hello)[\s.?!]*$/i;
@@ -462,7 +483,7 @@ export class Turn {
     limits: { words: number; question: boolean; about?: string },
   ): string | null {
     if (/^none\W*$/i.test(said.trim())) return null;
-    const sentences = splitSentences(this.#told(said));
+    const sentences = splitSentences(stripUncertaintyFiller(this.#told(said)));
     for (let end = sentences.length; end > 0; end--) {
       const text = sentences.slice(0, end).join(" ");
       if (this.#keeps(text, persona, limits)) return text;
@@ -519,7 +540,7 @@ export class Turn {
     if (this.reaction) return this.reaction;
     const agreed = this.progress.agreed === true;
     return this.compose(
-      "They asked you something. Answer it the way a busy real person would, from what you know. If you do not know, say so in your own words.",
+      "They asked you something. Answer it the way a busy real person would, from what you know. If you truly do not know, say so in your own words, and only then: never add an I-don't-know as filler before or after an answer you did give.",
       {
         words: REPLY_WORDS,
         question: true,
@@ -569,7 +590,7 @@ export class Turn {
           "It is not answered by a promise that it is worth it, by repeating the pitch, by asking for the meeting without dealing with the concern, by changing the subject, or by pressure or insults. Speech-to-text may have garbled words, so go by the meaning.",
           "Set action to next_question if it is answered and follow_up if it is not.",
           asked
-            ? "They also asked you something. text answers everything they asked the way a busy real person would, and shows you heard the rest. If you do not know, say so in your own words."
+            ? "They also asked you something. text answers everything they asked the way a busy real person would, and shows you heard the rest. If you truly do not know, say so in your own words, and only then: never add an I-don't-know as filler before or after an answer you did give."
             : "text is your reaction, and shows you heard the specific things they said.",
           WHOLE_TURN,
           `text is ${asked ? "one to three" : "one or two"} short spoken sentences, at most ${this.#most(words)} words.`,
