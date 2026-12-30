@@ -216,6 +216,22 @@ describe("postWithRetry", () => {
     expect(waits).toEqual([1000]);
   });
 
+  it("retries when the host is too busy to pass the request on, but not when the app refuses", async () => {
+    const busy = (type) => ({
+      ...respond(429),
+      headers: new Headers(type ? { "content-type": type } : {}),
+    });
+    for (const [answer, calls] of [
+      [busy("text/html"), 2],
+      [busy(null), 2],
+      [busy("application/json"), 1],
+    ]) {
+      const fetchFn = vi.fn().mockResolvedValueOnce(answer).mockResolvedValueOnce(respond(200));
+      await postWithRetry(fetchFn, "/x", form, 3, noSleep().sleep);
+      expect(fetchFn).toHaveBeenCalledTimes(calls);
+    }
+  });
+
   it("retries network errors, waiting 1 s then 2 s", async () => {
     const fetchFn = vi
       .fn()
@@ -315,6 +331,7 @@ describe("onTurnError", () => {
     expect(onTurnError(0, null)).toEqual(lost);
     expect(onTurnError(399, null)).toEqual(lost);
     expect(onTurnError(503, null)).toEqual(lost);
+    expect(onTurnError(429, null)).toEqual(lost);
     expect(onTurnError(200, { error: "gap" })).toEqual(lost);
     expect(onTurnError(500, { error: "ended" })).toEqual(lost);
     expect(NOT_SAVED_MESSAGE).toBe("That turn could not be saved. Press Done to try again.");

@@ -231,7 +231,7 @@ ${from === "record" ? html`<p class="field-hint">This comes from the app's own n
 ${recordDiffers ? html`<p class="field-hint">The app's own notes of the call say the opposite, so listen before deciding.</p>` : ""}`;
 }
 
-export function scoreCardView(card: ScoreCard | null) {
+export function scoreCardView(card: ScoreCard | null, admin = false) {
   if (card === null) return "";
   if (card.status === "unavailable") {
     return card.unavailableReason === undefined
@@ -252,7 +252,7 @@ ${quotes(c)}
   return html`<section class="scorecard">
 <h2>Scorecard (machine)</h2>
 <p class="scorecard-head">${scoreChip(card.overallScore, card.recommendation)}
-<span class="cell-muted">Coverage ${String(Math.round(card.coverage * 100))}% of questions answered.</span></p>
+<span class="cell-muted">Coverage ${String(Math.round(card.coverage * 100))}% of questions answered.${admin && card.scoredBy ? ` Scored by ${card.scoredBy}.` : ""}</span></p>
 ${card.heldFor === "no_meeting" ? html`<p><strong>Held because no meeting was booked.</strong> The score alone would say advance.</p>` : ""}
 ${card.heldFor === "made_up_claim" ? html`<p><strong>Held because of a claim the script does not back up.</strong> The score alone would say advance.</p>` : ""}
 <p>${card.summary}</p>
@@ -418,7 +418,7 @@ ${incompleteView(state)}
 ${state.duplicateFinal ? html`<p class="voice voice-failed">A finished call already had this name, so this one was kept but not scored. Check whether it is the same person.${sameNameId ? html` <a href="/r/${sameNameId}">Open the other call</a>` : ""}</p>` : ""}
 ${overrideView(scoreCard, admin)}
 ${finished && unscored !== null ? html`<h2>Scorecard</h2><p>${unscored}.</p>` : ""}
-${scoreCardView(scoreCard)}
+${scoreCardView(scoreCard, admin)}
 ${admin ? reviewerTools(state, scoreCard, finished) : ""}
 <ol class="turns">${turns}</ol>
 ${finished ? html`<script>${raw(RECORDING_SCRIPT)}</script>` : ""}

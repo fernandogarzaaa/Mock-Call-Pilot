@@ -163,7 +163,12 @@ export class ScoringWorker {
           : entry,
       ),
     );
-    await this.#save(id, { ...card, definitionRevision: definitionRevision(def) });
+    const { model } = this.#scorer;
+    await this.#save(id, {
+      ...card,
+      definitionRevision: definitionRevision(def),
+      ...(model ? { scoredBy: model } : {}),
+    });
     if (card.retryable) throw new Error(card.unavailableReason ?? "scoring_unavailable");
   }
 

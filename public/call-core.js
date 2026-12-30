@@ -87,8 +87,15 @@ export function callControls(screen, typed = false) {
 
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** True for a 5xx, or for the host's own 429: the app answers its refusals in JSON. */
+export function hostTurnedAway(response) {
+  if (response.status >= 500) return true;
+  const type = response.headers?.get?.("content-type") ?? "";
+  return response.status === 429 && !type.includes("json");
+}
+
 /**
- * POSTs the form, retrying only network errors and 5xx answers, waiting 1 s then 2 s.
+ * POSTs the form, retrying only network errors, a busy host and 5xx answers, waiting 1 s then 2 s.
  * Returns the last response (a 5xx one if every attempt got a 5xx) or throws the last network error.
  */
 export async function postWithRetry(fetchFn, url, form, attempts = 3, sleep = defaultSleep) {
@@ -101,7 +108,7 @@ export async function postWithRetry(fetchFn, url, form, attempts = 3, sleep = de
       await sleep(1000 * 2 ** (attempt - 1));
       continue;
     }
-    if (response.status < 500 || attempt >= attempts) return response;
+    if (!hostTurnedAway(response) || attempt >= attempts) return response;
     await sleep(1000 * 2 ** (attempt - 1));
   }
 }
@@ -115,8 +122,10 @@ export function onTurnError(status, body, resent = false) {
   const retryable = body?.error === "gap" || body?.error === "conflict";
   if (status === 409 && retryable && !resent) return { action: "resend" };
   // The server answered, so the connection is fine: say the turn was not saved.
-  if (status === 429) return { action: "lost", message: BUSY_MESSAGE };
-  if (status >= 400 && status < 500) return { action: "lost", message: NOT_SAVED_MESSAGE };
+  if (status === 429 && body?.error) return { action: "lost", message: BUSY_MESSAGE };
+  if (status >= 400 && status < 500 && status !== 429) {
+    return { action: "lost", message: NOT_SAVED_MESSAGE };
+  }
   return { action: "lost", message: LOST_MESSAGE };
 }
 

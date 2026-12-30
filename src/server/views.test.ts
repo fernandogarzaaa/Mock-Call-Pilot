@@ -55,6 +55,13 @@ describe("the meeting on a scorecard", () => {
     },
   };
 
+  it("tells an admin, and nobody else, which model scored it", () => {
+    const scored = { ...card, scoredBy: "model-a" };
+    expect(String(scoreCardView(scored, true))).toContain("Scored by model-a.");
+    expect(String(scoreCardView(scored))).not.toContain("model-a");
+    expect(String(scoreCardView(card, true))).not.toContain("Scored by");
+  });
+
   it("says why a high score is held, with the prospect's words", () => {
     const shown = String(scoreCardView(card));
     expect(shown).toContain("Held because no meeting was booked");

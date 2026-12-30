@@ -262,6 +262,16 @@ describe("one completed final", () => {
     expect(state?.value.audio).toBeDefined();
   });
 
+  it("keeps the name of the model that scored the call", async () => {
+    const { app, storage } = await harness({
+      scorer: { model: "model-a", score: async () => card() },
+    });
+    const call = await booked(app);
+    await end(app, call.id, endForm(call.turns));
+    const saved = await storage.getJson<ScoreCard>(`sessions/${call.id}/scorecard.json`);
+    expect(saved?.value.scoredBy).toBe("model-a");
+  });
+
   it("applies to the pilot call too when the voice harness is on", async () => {
     const { app, storage } = await harness();
     expect((await start(app, "Ada", null)).status).toBe(201);
@@ -1009,9 +1019,11 @@ describe("feedback and readiness", () => {
 
   it("answers not ready, and names what is missing", async () => {
     const { app } = await harness({ readinessProblems: ["TTS: no real voice is set"] });
-    const res = await app.request("/readyz");
-    expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ ready: false, problems: ["TTS: no real voice is set"] });
+    for (const path of ["/readyz", "/ready"]) {
+      const res = await app.request(path);
+      expect(res.status).toBe(503);
+      expect(await res.json()).toEqual({ ready: false, problems: ["TTS: no real voice is set"] });
+    }
   });
 
   it("stops practice at the daily cap", async () => {
