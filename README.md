@@ -2,8 +2,9 @@
 
 A browser page where a sales candidate runs one mock cold call against a scripted AI prospect.
 The prospect's lines appear as text. The candidate speaks. The call is recorded and transcribed,
-and the candidate gets a link to keep at the end. In live mode only a signed-in admin or a reviewer
-with a review link can open the recording, transcript and scorecard.
+and the candidate gets a link to keep at the end. In live mode a signed-in admin or
+reviewer opens the recording, transcript and scorecard. A review link, made for a client, opens the
+recording and transcript of one call and never shows how the call was scored.
 
 This is a pilot, not a production system. The design and its review are in
 [docs/designs/mock-call-pilot.md](docs/designs/mock-call-pilot.md). What still blocks real

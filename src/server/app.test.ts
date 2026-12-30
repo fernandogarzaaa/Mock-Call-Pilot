@@ -29,6 +29,7 @@ import { buildApp } from "./app.ts";
 import { DEMO_BANNER } from "./views.ts";
 
 const CODE = "open-sesame";
+const ADMIN = "admin-secret";
 const MINUTE = 60_000;
 const MEGABYTE = 1024 * 1024;
 const WALK = ["who is this", "tell me more", "we run trucks", "sounds fine", "see the invite"];
@@ -105,6 +106,7 @@ async function harness(options: Options = {}) {
     picker: options.picker ?? new FakePicker(script),
     speechSecret: "test-speech-secret",
     now: () => new Date(clock.ms),
+    adminCode: ADMIN,
   });
   return { app, storage, clock };
 }
@@ -187,6 +189,16 @@ async function getTranscript(h: Harness, id: string): Promise<Transcript> {
 
 async function pageText(h: Harness, path: string): Promise<string> {
   return (await h.app.request(path)).text();
+}
+
+/** The page as staff see it. Without a sign-in the page is the client's: recording and words. */
+async function staffText(h: Harness, path: string): Promise<string> {
+  const login = await h.app.request("/admin/login", {
+    method: "POST",
+    body: new URLSearchParams({ adminCode: ADMIN }),
+  });
+  const cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  return (await h.app.request(path, { headers: { cookie } })).text();
 }
 
 async function walkToBooked(h: Harness, id: string): Promise<TurnBody[]> {
@@ -274,7 +286,8 @@ describe("a full call", () => {
     const html = await page.text();
     for (const text of [...WALK, ...WALK_REPLIES]) expect(html).toContain(text);
     expect(html).toContain("Ada Candidate");
-    expect(html).toContain("booked");
+    expect(html).not.toContain("booked");
+    expect(await staffText(h, `/r/${id}`)).toContain("booked");
     expect(html).toContain(`<audio controls src="/r/${id}/audio">`);
     expect(html).not.toContain("<form");
 
@@ -610,7 +623,7 @@ describe("turns", () => {
     expect(state.turns[0]).toMatchObject({ candidateText: "", fallbackCause: "stt_timeout" });
 
     await postEnd(h, id);
-    const html = await pageText(h, `/r/${id}`);
+    const html = await staffText(h, `/r/${id}`);
     expect(html).toContain('data-cause="stt_timeout"');
     expect(html).toContain("[not understood: stt_timeout]");
   });
@@ -643,7 +656,7 @@ describe("turns", () => {
     const id = await start(h);
     await postTurn(h, id, "can you hear me", 0);
     await postEnd(h, id);
-    const html = await pageText(h, `/r/${id}`);
+    const html = await staffText(h, `/r/${id}`);
     expect(html).toContain('data-cause="picker_timeout"');
     expect(html).toContain("can you hear me");
     expect(html).not.toContain("not understood");
@@ -897,7 +910,7 @@ describe("the recording page", () => {
     expect(await pageText(h, `/call?code=${CODE}`)).not.toContain("CALLER-REPLY");
 
     await postEnd(h, id);
-    const html = await pageText(h, `/r/${id}`);
+    const html = await staffText(h, `/r/${id}`);
     expect(html).toContain("Approved reply (for reviewer)");
     expect(html).toContain("TEST sendinfo CALLER-REPLY");
 
@@ -1565,7 +1578,7 @@ describe("voice correctness", () => {
       { turnIndex: 0, status: "played", chunks: 1, fetchMs: 120, playMs: 600 },
       { turnIndex: 1, status: "failed", chunks: 2, reason: "tts_502" },
     ]);
-    const page = await pageText(h, `/r/${id}`);
+    const page = await staffText(h, `/r/${id}`);
     expect(page).toContain("Voice failed for this line (tts_502)");
     expect(page).toContain("voice ready in 120 ms");
   });

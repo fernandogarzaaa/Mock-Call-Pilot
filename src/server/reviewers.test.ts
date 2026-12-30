@@ -299,7 +299,7 @@ describe("the reviewer sign-in", () => {
     const guest = (landed.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
     const seen = await open(app, link.pathname, guest);
     expect(seen.text).toContain("Cam Example");
-    expect(seen.text).not.toMatch(/<form|Private reason/);
+    expect(seen.text).not.toMatch(/<form|Private reason|A good call|8\/10|advance|hold/);
     expect((await open(app, "/admin", guest)).status).toBe(403);
     expect(await audit()).toEqual(
       expect.arrayContaining([

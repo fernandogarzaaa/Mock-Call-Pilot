@@ -95,6 +95,7 @@ import {
   startAdminSession,
   startReviewerSession,
 } from "./access.ts";
+import { clientCall, clientTranscript } from "./client.ts";
 import { type CallStatus, callGlance, callStatus, unscoredReason } from "./glance.ts";
 import { HeadStarts } from "./headStarts.ts";
 import { clientIp, RequestLimits } from "./limits.ts";
@@ -127,6 +128,7 @@ import {
   adminNewPage,
   adminScriptReadyPage,
   callShell,
+  clientPage,
   INLINE_SCRIPT_HASHES,
   messagePage,
   recordingPage,
@@ -1620,6 +1622,9 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     }
     return recordingAuth ? denied(c, "auth_required") : { role: "anyone" };
   };
+  /** Who may see how a call was judged. Everybody else gets the recording and the words. */
+  const staffRole = ({ role }: Viewer): Staff["role"] | null =>
+    role === "admin" || role === "reviewer" ? role : null;
   const staffName = (who: Staff): string =>
     who.role === "admin" ? "admin" : `${who.reviewer.name} (reviewer sign-in)`;
   const auditRead = async (id: string, viewer: Viewer, what: string) => {
@@ -1672,7 +1677,7 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       }
     }
     const status = await statusOf(loaded.value);
-    const signedIn = access.role === "admin" || access.role === "reviewer" ? access.role : null;
+    const signedIn = staffRole(access);
     if (status === "live") {
       const waiting = await messagePage("Call in progress", "Check back after the call.", demo);
       return c.html(waiting);
@@ -1682,12 +1687,13 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
       return c.html(await messagePage("Call not finished", text, demo));
     }
     await auditRead(id, access, "page");
+    if (!signedIn) return c.html(await clientPage(clientCall(loaded.value), demo));
     const card = await storage.getJson<ScoreCard>(scoreCardKey(id));
     return c.html(
       await recordingPage(loaded.value, demo, card?.value ?? null, signedIn, {
         status,
         unscored: unscoredReason(loaded.value, card?.value ?? null, nowMs()),
-        sameNameId: signedIn && loaded.value.duplicateFinal ? await firstFinal(loaded.value) : null,
+        sameNameId: loaded.value.duplicateFinal ? await firstFinal(loaded.value) : null,
       }),
     );
   });
@@ -1697,6 +1703,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     if (access instanceof Response) return access;
     const id = c.req.param("id");
     if (!ID_PATTERN.test(id)) return c.notFound();
+    // The same answer whether or not the call has a score, and before looking.
+    if (!staffRole(access)) return c.notFound();
     const loaded = await storage.getJson<ScoreCard>(scoreCardKey(id));
     if (!loaded) return c.notFound();
     await auditRead(id, access, "scorecard");
@@ -1742,7 +1750,8 @@ export function registerRoutes(app: Hono, deps: AppDeps): void {
     const loaded = await storage.getJson<Transcript>(transcriptKey(id));
     if (!loaded) return c.notFound();
     await auditRead(id, access, "transcript");
-    return c.json(loaded.value);
+    // Demo mode without sign-in keeps the whole file: the load test counts its fallbacks there.
+    return c.json(access.role === "guest" ? clientTranscript(loaded.value) : loaded.value);
   });
 
   // Admin: ingestion, activation and the reviewer dashboard. ADMIN_CODE gates all of
